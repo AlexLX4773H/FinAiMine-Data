@@ -37,11 +37,27 @@ def get_spark():
             .appName("FinAIMine")
             .master(SPARK_MASTER)
             .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
-            .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalogExtension")
+            .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
             .config("spark.driver.memory", SPARK_DRIVER_MEMORY)
             .config("spark.sql.warehouse.dir", str(DELTA_WAREHOUSE_PATH))
             .config("spark.driver.host", "127.0.0.1")
             .config("spark.driver.bindAddress", "127.0.0.1")
+            .config("spark.pyspark.python", sys.executable)
+            .config("spark.pyspark.driver.python", sys.executable)
+            .config(
+                "spark.driver.extraJavaOptions",
+                "-Duser.timezone=Asia/Kolkata "
+                "--add-opens=java.base/java.lang=ALL-UNNAMED "
+                "--add-opens=java.base/java.lang.invoke=ALL-UNNAMED "
+                "--add-opens=java.base/java.lang.reflect=ALL-UNNAMED "
+                "--add-opens=java.base/java.io=ALL-UNNAMED "
+                "--add-opens=java.base/java.net=ALL-UNNAMED "
+                "--add-opens=java.base/java.nio=ALL-UNNAMED "
+                "--add-opens=java.base/java.util=ALL-UNNAMED "
+                "--add-opens=java.base/java.util.concurrent=ALL-UNNAMED "
+                "--add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED "
+                "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED"
+            )
         )
         _spark_session = configure_spark_with_delta_pip(builder).getOrCreate()
         return _spark_session

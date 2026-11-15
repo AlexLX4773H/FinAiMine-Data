@@ -35,6 +35,8 @@ build/
 delta_warehouse/
 
 # Spark
+.ivy2/
+hadoop/
 spark-warehouse/
 metastore_db/
 derby.log

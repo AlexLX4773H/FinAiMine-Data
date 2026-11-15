@@ -10,6 +10,25 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
+# Ensure JAVA_HOME is configured for PySpark
+if not os.getenv("JAVA_HOME"):
+    for jdk_candidate in [Path("C:/Program Files/Java/jdk-21"), Path("C:/Program Files/Java/jdk-17"), Path("C:/Program Files/Eclipse Adoptium/jdk-17")]:
+        if jdk_candidate.exists():
+            os.environ["JAVA_HOME"] = str(jdk_candidate)
+            break
+
+# Ensure HADOOP_HOME is configured for Windows
+hadoop_dir = BASE_DIR / "hadoop"
+if hadoop_dir.exists():
+    os.environ["HADOOP_HOME"] = str(hadoop_dir)
+    hadoop_bin = str(hadoop_dir / "bin")
+    if hadoop_bin not in os.environ.get("PATH", ""):
+        os.environ["PATH"] = f"{hadoop_bin};{os.environ.get('PATH', '')}"
+
+# Explicitly set PYSPARK_PYTHON to system python without spaces
+os.environ["PYSPARK_PYTHON"] = "C:/Users/Alex/AppData/Local/Programs/Python/Python312/python.exe"
+os.environ["PYSPARK_DRIVER_PYTHON"] = "C:/Users/Alex/AppData/Local/Programs/Python/Python312/python.exe"
+
 # Delta Lake Warehouse Path
 warehouse_env = os.getenv("DELTA_WAREHOUSE_PATH", "./delta_warehouse")
 if os.path.isabs(warehouse_env):
