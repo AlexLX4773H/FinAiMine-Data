@@ -9,9 +9,11 @@ venv/
 ENV/
 env/
 
-# Environment variables
+# Environment variables: every .env file at any depth (incl. deploy/casaos/.env),
+# except the committed templates
 .env
-.env.local
+.env.*
+!.env.example
 
 # IDE
 .vscode/
@@ -70,3 +72,24 @@ coverage.xml
 
 # Local test data for the CasaOS compose stack
 deploy/casaos/_local/
+
+# Model files saved outside artifacts/
+*.joblib
+*.pkl
+
+# SQLite state (job runner run history, NEW_PLAN_03)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+
+# Keys and credentials (SSH keys, tokens for the server)
+*.pem
+*.key
+*.p12
+credentials.json
+secrets/
+
+# AI assistant / workflow scratch
+.superpowers/
+.claude/settings.local.json
