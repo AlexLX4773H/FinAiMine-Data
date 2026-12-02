@@ -1,0 +1,90 @@
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from jobrunner.db import RunRow
+from jobrunner.scheduler import JobScheduler, format_ist, housekeeping, next_fire_time, validate_cron
+
+
+def test_cron_rejects_numeric_day_of_week():
+    with pytest.raises(ValueError, match="day names"):
+        validate_cron("0 19 * * 1-5")
+
+
+def test_cron_accepts_names_and_star():
+    for cron in ("0 19 * * mon-fri", "0 7 * * *", "0 9 * * sat,sun"):
+        validate_cron(cron)
+
+
+def test_cron_rejects_wrong_field_count():
+    with pytest.raises(ValueError, match="invalid cron"):
+        validate_cron("0 19 * *")
+
+
+def test_next_fire_skips_weekend():
+    ist = ZoneInfo("Asia/Kolkata")
+    nxt = next_fire_time("0 19 * * mon-fri", datetime(2026, 12, 5, 10, 0, tzinfo=ist))   # Saturday
+    assert nxt == datetime(2026, 12, 7, 19, 0, tzinfo=ist)                             # Monday
+    assert format_ist(nxt) == "Mon 07 Dec 19:00 IST"
+
+
+@pytest.mark.anyio
+async def test_defaults_seeded_once(db, fake_queue, settings):
+    for _ in range(2):
+        s = JobScheduler(db, fake_queue, settings)
+        s.start()
+        s.shutdown()
+    assert [x.cron for x in db.list_schedules()] == ["0 19 * * mon-fri", "0 9 * * sat", "0 8 * * sun"]
+
+
+@pytest.mark.anyio
+async def test_run_now_uses_schedule_trigger(db, fake_queue, settings):
+    s = JobScheduler(db, fake_queue, settings)
+    s.start()
+    try:
+        sid = db.list_schedules()[0].id
+        assert s.run_now(sid) == "run000000001"
+        assert fake_queue.enqueued[-1] == ("pipeline_daily", {}, "schedule")
+    finally:
+        s.shutdown()
+
+
+@pytest.mark.anyio
+async def test_scheduled_fire_enqueues_enabled_schedule_only(db, fake_queue, settings):
+    s = JobScheduler(db, fake_queue, settings)
+    s.start()
+    try:
+        first, second = db.list_schedules()[:2]
+        s.upsert(second.id, second.name, second.job_id, second.cron, second.params, False)
+        s._fire(first.id)
+        s._fire(second.id)
+        assert fake_queue.enqueued == [("pipeline_daily", {}, "schedule")]
+        assert s.next_run(second.id) is None and s.next_run(first.id) is not None
+    finally:
+        s.shutdown()
+
+
+@pytest.mark.anyio
+async def test_upsert_rejects_bad_params(db, fake_queue, settings):
+    s = JobScheduler(db, fake_queue, settings)
+    s.start()
+    try:
+        before = len(db.list_schedules())
+        with pytest.raises(ValueError, match="invalid tickers"):
+            s.upsert(None, "Bad", "pipeline_daily", "0 19 * * mon-fri", {"tickers": "A;B"}, True)
+        assert len(db.list_schedules()) == before
+    finally:
+        s.shutdown()
+
+
+def test_housekeeping_deletes_old_runs_and_logs(db, tmp_path):
+    old_log, new_log = tmp_path / "old.log", tmp_path / "new.log"
+    old_log.write_text("x")
+    new_log.write_text("y")
+    for rid, queued, log in [("old", "2026-08-01T00:00:00+00:00", old_log), ("new", "2026-12-01T00:00:00+00:00", new_log)]:
+        db.insert_run(RunRow(id=rid, job_id="qa_checks", params={}, status="SUCCEEDED", trigger="manual",
+                             queued_at=queued, log_path=str(log)))
+    assert housekeeping(db, tmp_path, 90, now=datetime(2026, 12, 2, tzinfo=timezone.utc)) == 1
+    assert not old_log.exists() and new_log.exists()
+    assert db.get_run("old") is None and db.get_run("new") is not None
