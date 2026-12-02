@@ -11,32 +11,47 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
-if not os.getenv("JAVA_HOME"):
-    for jdk_candidate in [
-        Path("C:/Program Files/Eclipse Adoptium/jdk-17"),
-        Path("C:/Program Files/Java/jdk-17"),
-        Path("C:/Program Files/Java/jdk-21"),
-    ]:
-        if jdk_candidate.exists():
-            os.environ["JAVA_HOME"] = str(jdk_candidate)
-            break
+if os.name == "nt":
+    # Windows dev machine only: find a local JDK and the bundled winutils.
+    if not os.getenv("JAVA_HOME"):
+        for jdk_candidate in [
+            Path("C:/Program Files/Eclipse Adoptium/jdk-17"),
+            Path("C:/Program Files/Java/jdk-17"),
+            Path("C:/Program Files/Java/jdk-21"),
+        ]:
+            if jdk_candidate.exists():
+                os.environ["JAVA_HOME"] = str(jdk_candidate)
+                break
 
-hadoop_dir = BASE_DIR / "hadoop"
-if hadoop_dir.exists():
-    os.environ["HADOOP_HOME"] = str(hadoop_dir)
-    hadoop_bin = str(hadoop_dir / "bin")
-    if hadoop_bin not in os.environ.get("PATH", ""):
-        os.environ["PATH"] = f"{hadoop_bin};{os.environ.get('PATH', '')}"
+    hadoop_dir = BASE_DIR / "hadoop"
+    if hadoop_dir.exists():
+        os.environ["HADOOP_HOME"] = str(hadoop_dir)
+        hadoop_bin = str(hadoop_dir / "bin")
+        if hadoop_bin not in os.environ.get("PATH", ""):
+            os.environ["PATH"] = f"{hadoop_bin}{os.pathsep}{os.environ.get('PATH', '')}"
 
 # Use the interpreter that is running this process (venv-safe).
 os.environ["PYSPARK_PYTHON"] = sys.executable
 os.environ["PYSPARK_DRIVER_PYTHON"] = sys.executable
 
-warehouse_env = os.getenv("DELTA_WAREHOUSE_PATH", "./delta_warehouse")
-if os.path.isabs(warehouse_env):
-    DELTA_WAREHOUSE_PATH = Path(warehouse_env)
-else:
-    DELTA_WAREHOUSE_PATH = (BASE_DIR / warehouse_env).resolve()
+
+def env_bool(name: str, default: bool = False) -> bool:
+    """True for 1 / true / yes (any case); default when unset or empty."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes"}
+
+
+def _env_path(name: str, default: str) -> Path:
+    """An absolute path, or one relative to the repo root."""
+    raw = os.getenv(name, default)
+    if os.path.isabs(raw):
+        return Path(raw)
+    return (BASE_DIR / raw).resolve()
+
+
+DELTA_WAREHOUSE_PATH = _env_path("DELTA_WAREHOUSE_PATH", "./delta_warehouse")
 
 MARKET = os.getenv("MARKET", "IN").upper()
 CURRENCY = "INR" if MARKET == "IN" else "USD"
@@ -75,13 +90,27 @@ NEWSAPI_KEY = os.getenv("NEWSAPI_KEY", "")
 FMP_KEY = os.getenv("FMP_KEY", "")
 ALPHA_VANTAGE_KEY = os.getenv("ALPHA_VANTAGE_KEY", "")
 
+# Delta engine: "deltalake" (Rust, default; Windows dev) or "spark" (the CasaOS cluster).
+DELTA_ENGINE = os.getenv("DELTA_ENGINE", "deltalake").strip().lower() or "deltalake"
+if DELTA_ENGINE not in {"deltalake", "spark"}:
+    raise ValueError("DELTA_ENGINE must be 'deltalake' or 'spark'")
+# True inside the Docker image, where the Delta jars ship in PySpark's jars/ folder.
+DELTA_JARS_BAKED = env_bool("DELTA_JARS_BAKED", False)
+
 SPARK_MASTER = os.getenv("SPARK_MASTER", "local[*]")
 SPARK_DRIVER_MEMORY = os.getenv("SPARK_DRIVER_MEMORY", "4g")
+SPARK_DRIVER_HOST = os.getenv("SPARK_DRIVER_HOST", "127.0.0.1")  # "auto" = this container's IP
+SPARK_DRIVER_BIND_ADDRESS = os.getenv("SPARK_DRIVER_BIND_ADDRESS", "127.0.0.1")
+SPARK_UI_PORT = int(os.getenv("SPARK_UI_PORT", "4040"))
+SPARK_EXECUTOR_MEMORY = os.getenv("SPARK_EXECUTOR_MEMORY", "2g")
+SPARK_CORES_MAX = os.getenv("SPARK_CORES_MAX", "")  # "" = not set
+SPARK_SHUFFLE_PARTITIONS = int(os.getenv("SPARK_SHUFFLE_PARTITIONS", "8"))
+SPARK_EVENT_LOG_DIR = os.getenv("SPARK_EVENT_LOG_DIR", "")  # "" = event logs off
 
 BRONZE_DIR = DELTA_WAREHOUSE_PATH / "bronze"
 SILVER_DIR = DELTA_WAREHOUSE_PATH / "silver"
 GOLD_DIR = DELTA_WAREHOUSE_PATH / "gold"
-ARTIFACTS_DIR = BASE_DIR / "artifacts" / "models"
+ARTIFACTS_DIR = _env_path("ARTIFACTS_DIR", str(Path("artifacts") / "models"))
 
 TABLE_PATHS = {
     "bronze_prices": str(BRONZE_DIR / "prices"),
