@@ -1,6 +1,8 @@
 # FinAiMine Job Runner (black · gold · silver) — Implementation Plan
 
-> 🆕 **NEW PLAN** · Status: **Not started** · Created: 2026-12-02 · Implementer: **Gemini 4 Hydrogen** · Order: 01 → **03** (02 any time)
+> 🆕 **NEW PLAN** · Status: **Tasks 1–7 implemented** (branch `feat/job-runner`, 2026-12-03; checklist passed on Docker Desktop) · **Server deploy (Task 7 step 5) pending — owner** · Order: 01 → **03** (02 any time)
+>
+> **Changed while implementing** (the code is the reference): strict Content-Security-Policy, so the job-row refresh lives in `app.js` and pauses while an options form is open; the `trigger` SQL column is quoted; Stop on the Jobs page returns the job rows and Run/Stop show a toast; a job ended by a graceful restart is recorded as "interrupted by restart"; `login`/`post_with_csrf` are pytest fixtures.
 
 > **For the implementing agent:** start only after **NEW_PLAN_01 Tasks 1–5** are done (image, compose file, env names, `scripts/spark_smoke_test.py`, `scripts/delta_maintenance.py`). Work on a branch (`feat/job-runner`), task by task, ticking the checkboxes as you go. Every task ends with a test run and a commit. Steps marked **👤 Owner** happen on the CasaOS server. If your environment has the superpowers skills, use `superpowers:executing-plans`.
 
