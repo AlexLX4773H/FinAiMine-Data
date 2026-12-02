@@ -67,3 +67,6 @@ coverage.xml
 # mypy / type checking
 .mypy_cache/
 .dmypy.json
+
+# Local test data for the CasaOS compose stack
+deploy/casaos/_local/

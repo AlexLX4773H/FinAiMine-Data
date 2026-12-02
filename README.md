@@ -70,6 +70,30 @@ Bronze tables **MERGE** on natural keys (first prices run is 5y, later runs last
 
 ---
 
+## Run on the CasaOS server (Spark)
+
+On the server the same pipeline runs on a Spark standalone cluster in Docker, and Spark writes every Delta table (`DELTA_ENGINE=spark`). Setup and server steps: [`docs/NEW_PLAN_01_SPARK_ON_CASAOS.md`](docs/NEW_PLAN_01_SPARK_ON_CASAOS.md). Stack: [`deploy/casaos/docker-compose.yml`](deploy/casaos/docker-compose.yml).
+
+```bash
+cd deploy/casaos
+cp .env.example .env                       # set SERVER_HOST and sizing
+docker compose build
+docker compose up -d spark-master spark-worker spark-history
+docker compose run --rm pipeline python -m scripts.spark_smoke_test
+docker compose run --rm pipeline python run_pipeline.py
+```
+
+| Port | What |
+|------|------|
+| 9080 | Spark master UI |
+| 9081 | Spark worker UI |
+| 9180 | Spark History Server (finished runs) |
+| 9041 | Live UI of a command-line run (`docker compose run --service-ports pipeline …`) |
+
+Windows dev keeps using `deltalake` (no JVM). Only the server writes the shared warehouse; Windows reads it through a read-only share.
+
+---
+
 ## Model
 
 - **Target:** next-session **return** (`adj_close`), not raw close.

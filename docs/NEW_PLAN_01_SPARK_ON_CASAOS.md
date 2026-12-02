@@ -1,6 +1,8 @@
 # Spark on CasaOS — Implementation Plan
 
-> 🆕 **NEW PLAN** · Status: **Not started** · Created: 2026-12-02 · Implementer: **Gemini 4 Hydrogen** · Order: **01** → 03 (02 any time)
+> 🆕 **NEW PLAN** · Status: **Tasks 1–6 implemented** (branch `feat/spark-casaos`, 2026-12-02) · **Task 7 (server deploy) pending — owner** · Order: **01** → 03 (02 any time)
+>
+> **Changed while implementing** (the code is the reference): the image also caps `pyarrow<26` (26+ needs NumPy 2), installs `setuptools` (PySpark 3.5 imports `distutils`, removed in Python 3.12) and checks those imports at build time; `/app` is owned by `app`; source columns are cast to the existing table's types before MERGE/append; the MERGE join is null-safe (`<=>`); `deltalake` 1.7's `history()` returns a generator.
 
 > **For the implementing agent:** work on a branch (`feat/spark-casaos`), task by task, in order. Steps use checkbox (`- [ ]`) syntax: tick them as you go. Every task ends with a check you must run and a commit. Steps marked **👤 Owner** happen on the CasaOS server; skip them unless you have been given SSH access, and hand them to the owner. If your environment has the superpowers skills, use `superpowers:executing-plans`.
 
@@ -35,6 +37,7 @@
 | D11 | Spark **event logs are on** (`/data/state/spark-events`), so the History Server shows every finished run. |
 | D12 | Weekly **Delta maintenance** script: OPTIMIZE (file compaction), then VACUUM keeping **168 hours** (7 days of time travel). |
 | D13 | In cluster mode, every Delta path must live under `/data/…` (the shared mount). A `/tmp` path in the driver container is invisible to the worker. |
+| D14 | Sized for the owner's server: Ubuntu 24.04.4 x86_64, Intel i5-4590T (**4 cores**), **12 GB RAM** with ~3 GB already used by other apps. Spark gets 3 cores (one is left for the OS, CasaOS and the driver) and peaks at about 7 GB while a job runs. |
 
 ## Global Constraints
 
@@ -560,13 +563,13 @@ FINAIMINE_STATE_DIR=/DATA/AppData/finaimine
 # The server's LAN IP or hostname (used in links inside Spark's UIs). Local test: localhost
 SERVER_HOST=192.168.1.50
 
-# ---- Sizing for an 8 GB server (see "Sizing" in NEW_PLAN_01) ----
+# ---- Sizing for a 12 GB / 4-core server (see Task 7 step 2 in NEW_PLAN_01) ----
 SPARK_DAEMON_MEMORY=512m
 SPARK_WORKER_CORES=3
-SPARK_WORKER_MEMORY=3g
-SPARK_EXECUTOR_MEMORY=2g
-SPARK_DRIVER_MEMORY=1g
-SPARK_SHUFFLE_PARTITIONS=8
+SPARK_WORKER_MEMORY=4g
+SPARK_EXECUTOR_MEMORY=3g
+SPARK_DRIVER_MEMORY=1536m
+SPARK_SHUFFLE_PARTITIONS=6
 
 # ---- Optional data API keys (see NEW_PLAN_02). Leave empty. ----
 NEWSAPI_KEY=
@@ -737,17 +740,19 @@ lsb_release -ds; uname -m; nproc; free -h; df -h /DATA
 docker version --format '{{.Server.Version}}'; docker compose version
 sudo ss -tulpn | grep -E ':(8090|9040|9041|9080|9081|9180)\b' || echo "ports free"
 ```
-Expect: Ubuntu 24.04, `x86_64` or `aarch64`, Docker 24+ with Compose v2, `ports free`, and at least 10 GB free on `/DATA`. If a port is taken, change both numbers of that port in the compose file.
+Expect: Ubuntu 24.04, `x86_64`, `nproc` = 4, about 11.6 GiB total memory, Docker 24+ with Compose v2, `ports free`, and at least 10 GB free on `/DATA`. If a port is taken, change both numbers of that port in the compose file.
 
-- [ ] **2. Choose sizing** for `deploy/casaos/.env`:
+- [ ] **2. Choose sizing** for `deploy/casaos/.env`. Your server (12 GB, 4 cores) uses the first row, which is what `.env.example` already contains:
 
-| Server RAM | `SPARK_DAEMON_MEMORY` | `SPARK_WORKER_MEMORY` | `SPARK_EXECUTOR_MEMORY` | `SPARK_DRIVER_MEMORY` | `SPARK_WORKER_CORES` |
-|---|---|---|---|---|---|
-| 4 GB (the floor; stop other heavy apps) | 384m | 1536m | 1g | 768m | `nproc` − 1 |
-| 8 GB | 512m | 3g | 2g | 1g | `nproc` − 1 |
-| 16 GB or more | 1g | 8g | 6g | 2g | `nproc` − 1 |
+| Server | `SPARK_DAEMON_MEMORY` | `SPARK_WORKER_MEMORY` | `SPARK_EXECUTOR_MEMORY` | `SPARK_DRIVER_MEMORY` | `SPARK_WORKER_CORES` | `SPARK_SHUFFLE_PARTITIONS` |
+|---|---|---|---|---|---|---|
+| **12 GB, 4 cores (this server)** | 512m | 4g | 3g | 1536m | 3 | 6 |
+| 8 GB | 512m | 3g | 2g | 1g | `nproc` − 1 | 2 × cores |
+| 16 GB or more | 1g | 8g | 6g | 2g | `nproc` − 1 | 2 × cores |
 
 Executor memory must be no more than worker memory.
+
+**Memory budget on this server while a job runs:** ~3 GB your other apps already use + about 1 GB for the three Spark services + up to 3.4 GB for the executor + about 2.5 GB for the driver (JVM + Python/pandas) ≈ 10 GB of 11.6 GB. When no job is running, Spark needs about 1 GB. If `free -h` ever shows swap in use during a run, set `SPARK_EXECUTOR_MEMORY=2g` and `SPARK_WORKER_MEMORY=3g`, then `docker compose up -d`.
 
 - [ ] **3. Create the folders**
 ```bash
