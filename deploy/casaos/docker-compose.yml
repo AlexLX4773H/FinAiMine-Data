@@ -1,0 +1,113 @@
+# FinAiMine on CasaOS: Spark standalone cluster + command-line pipeline runner.
+# See docs/NEW_PLAN_01_SPARK_ON_CASAOS.md. Build first: docker compose build
+name: finaimine
+
+x-finaimine: &finaimine
+  image: finaimine-data:spark-3.5.3
+  env_file: .env
+  environment: &base-env
+    TZ: Asia/Kolkata
+    SPARK_PUBLIC_DNS: ${SERVER_HOST:-localhost}
+  volumes:
+    - ${FINAIMINE_WAREHOUSE_DIR:-/DATA/FinAiMine/delta_warehouse}:/data/delta_warehouse
+    - ${FINAIMINE_STATE_DIR:-/DATA/AppData/finaimine}:/data/state
+  networks: [finaimine]
+
+services:
+  spark-master:
+    <<: *finaimine
+    build:
+      context: ../..
+      dockerfile: docker/Dockerfile
+    hostname: spark-master
+    command: ["spark-class", "org.apache.spark.deploy.master.Master",
+              "--host", "spark-master", "--port", "7077", "--webui-port", "9080"]
+    environment:
+      <<: *base-env
+      SPARK_DAEMON_MEMORY: ${SPARK_DAEMON_MEMORY:-512m}
+    ports: ["9080:9080"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9080/json/"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  spark-worker:
+    <<: *finaimine
+    hostname: spark-worker
+    depends_on:
+      spark-master: { condition: service_healthy }
+    command: ["spark-class", "org.apache.spark.deploy.worker.Worker",
+              "--cores", "${SPARK_WORKER_CORES:-2}", "--memory", "${SPARK_WORKER_MEMORY:-3g}",
+              "--webui-port", "9081", "--work-dir", "/data/state/spark-work",
+              "spark://spark-master:7077"]
+    environment:
+      <<: *base-env
+      SPARK_DAEMON_MEMORY: ${SPARK_DAEMON_MEMORY:-512m}
+      SPARK_WORKER_OPTS: "-Dspark.worker.cleanup.enabled=true -Dspark.worker.cleanup.appDataTtl=86400"
+    ports: ["9081:9081"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9081/json/"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  spark-history:
+    <<: *finaimine
+    hostname: spark-history
+    command: ["spark-class", "org.apache.spark.deploy.history.HistoryServer"]
+    environment:
+      <<: *base-env
+      SPARK_DAEMON_MEMORY: ${SPARK_DAEMON_MEMORY:-512m}
+      SPARK_HISTORY_OPTS: >-
+        -Dspark.history.fs.logDirectory=file:///data/state/spark-events
+        -Dspark.history.ui.port=9180
+        -Dspark.history.fs.cleaner.enabled=true
+        -Dspark.history.fs.cleaner.maxAge=30d
+    ports: ["9180:9180"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9180/"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  pipeline:
+    <<: *finaimine
+    profiles: ["manual"]
+    depends_on:
+      spark-master: { condition: service_healthy }
+      spark-worker: { condition: service_started }
+    entrypoint: ["/usr/bin/tini", "--", "sh", "/app/docker/entrypoint.sh",
+                 "flock", "--wait", "600", "/data/state/locks/writer.lock"]
+    command: ["python", "run_pipeline.py"]
+    environment:
+      <<: *base-env
+      DELTA_ENGINE: spark
+      DELTA_WAREHOUSE_PATH: /data/delta_warehouse
+      ARTIFACTS_DIR: /data/state/artifacts/models
+      SPARK_MASTER: spark://spark-master:7077
+      SPARK_MASTER_UI_URL: http://spark-master:9080
+      SPARK_DRIVER_HOST: auto
+      SPARK_DRIVER_BIND_ADDRESS: 0.0.0.0
+      SPARK_UI_PORT: "9041"
+      SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-1g}
+      SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-2g}
+      SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-8}
+      SPARK_EVENT_LOG_DIR: file:///data/state/spark-events
+    ports: ["9041:9041"]
+
+networks:
+  finaimine: {}
+
+x-casaos:
+  architectures: [amd64, arm64]
+  main: spark-master
+  category: Developer
+  title: { en_us: FinAiMine }
+  tagline: { en_us: Spark + Delta warehouse for Indian stocks }
+  port_map: "9080"
+  scheme: http
+  index: /
