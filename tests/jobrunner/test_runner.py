@@ -1,0 +1,135 @@
+import dataclasses
+import os
+
+import pytest
+
+from jobrunner import jobs
+from jobrunner.db import RunRow
+from jobrunner.jobs import JobSpec
+
+
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.skipif(os.name == "nt", reason="needs flock and process groups; run in the container"),
+]
+
+async def wait_status(db, run_id, status, timeout=30.0):
+    """Poll until the run reaches `status` (0.1 s steps)."""
+    import anyio
+
+    with anyio.fail_after(timeout):
+        while db.get_run(run_id).status != status:
+            await anyio.sleep(0.1)
+
+
+async def wait_done(db, run_id, timeout=30.0):
+    """Poll until the run is no longer QUEUED or RUNNING."""
+    import anyio
+
+    with anyio.fail_after(timeout):
+        while db.get_run(run_id).status in ("QUEUED", "RUNNING"):
+            await anyio.sleep(0.1)
+
+
+FAKE = {
+    "hello": JobSpec("hello", "Test", "Hello", "", ("python", "-c", "print('hi', flush=True); import time; time.sleep(1)"), (), 1),
+    "fail3": JobSpec("fail3", "Test", "Fail", "", ("python", "-c", "import sys; sys.exit(3)"), (), 1),
+    "sleepy": JobSpec("sleepy", "Test", "Sleepy", "", ("python", "-c", "import time; time.sleep(60)"), (), 1),
+    "slow": JobSpec("slow", "Test", "Slow", "", ("python", "-c", "import time; time.sleep(60)"), (), 0.05),
+}
+
+
+@pytest.fixture
+async def queue(db, settings, monkeypatch):
+    from jobrunner.runner import RunQueue
+
+    monkeypatch.setattr(jobs, "JOBS", FAKE)
+    q = RunQueue(db, settings, grace_s=2)
+    await q.start()
+    yield q
+    await q.stop()
+
+
+async def test_runs_execute_one_at_a_time(queue, db):
+    a = queue.enqueue("hello", {}, "manual")
+    b = queue.enqueue("hello", {}, "manual")
+    assert db.get_run(b).status == "QUEUED"
+    await wait_done(db, b)
+    assert db.get_run(a).status == db.get_run(b).status == "SUCCEEDED"
+    assert db.get_run(b).started_at >= db.get_run(a).finished_at
+
+
+async def test_nonzero_exit_marks_failed(queue, db):
+    r = queue.enqueue("fail3", {}, "manual")
+    await wait_done(db, r)
+    run = db.get_run(r)
+    assert (run.status, run.exit_code, run.message) == ("FAILED", 3, "exit code 3")
+
+
+async def test_cancel_running_job(queue, db):
+    r = queue.enqueue("sleepy", {}, "manual")
+    await wait_status(db, r, "RUNNING")
+    assert await queue.cancel(r) is True
+    await wait_done(db, r, timeout=10)
+    assert (db.get_run(r).status, db.get_run(r).message) == ("CANCELLED", "cancelled by user")
+
+
+async def test_cancel_queued_job_never_starts(queue, db):
+    running = queue.enqueue("sleepy", {}, "manual")
+    waiting = queue.enqueue("hello", {}, "manual")
+    await wait_status(db, running, "RUNNING")
+    assert await queue.cancel(waiting) is True
+    assert (db.get_run(waiting).status, db.get_run(waiting).started_at) == ("CANCELLED", None)
+    await queue.cancel(running)
+    await wait_done(db, running, timeout=10)
+
+
+async def test_timeout_marks_timed_out(queue, db):
+    r = queue.enqueue("slow", {}, "manual")
+    await wait_done(db, r, timeout=20)
+    assert (db.get_run(r).status, db.get_run(r).message) == ("TIMED_OUT", "timed out after 0.05 min")
+
+
+async def test_start_marks_interrupted_runs_failed(db, settings, monkeypatch):
+    from jobrunner.runner import RunQueue
+
+    monkeypatch.setattr(jobs, "JOBS", FAKE)
+    db.insert_run(RunRow(id="r1", job_id="hello", params={}, status="RUNNING", trigger="manual",
+                         queued_at="2026-12-02T13:30:00+00:00", log_path=str(settings.logs_dir / "r1.log")))
+    q = RunQueue(db, settings, grace_s=2)
+    await q.start()
+    try:
+        assert (db.get_run("r1").status, db.get_run("r1").message) == ("FAILED", "interrupted by restart")
+        r = q.enqueue("hello", {}, "manual")
+        await wait_done(db, r)
+        assert db.get_run(r).status == "SUCCEEDED"
+    finally:
+        await q.stop()
+
+
+async def test_lock_busy_is_reported(db, settings, monkeypatch):
+    import fcntl
+
+    from jobrunner.runner import RunQueue
+
+    monkeypatch.setattr(jobs, "JOBS", FAKE)
+    quick = dataclasses.replace(settings, lock_wait_s=1)
+    quick.lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(quick.lock_path, "w") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        q = RunQueue(db, quick, grace_s=2)
+        await q.start()
+        try:
+            r = q.enqueue("hello", {}, "manual")
+            await wait_done(db, r)
+            run = db.get_run(r)
+            assert (run.status, run.message) == ("FAILED", "writer lock busy (another write job is running)")
+        finally:
+            await q.stop()
+
+
+async def test_follow_log_streams_until_done(queue, db):
+    r = queue.enqueue("hello", {}, "manual")
+    lines = [line async for line in queue.follow_log(r, poll_s=0.1)]
+    assert lines[0].startswith(f"# run={r} job=hello") and "hi" in lines
+    assert lines[-1].startswith("# finished status=SUCCEEDED exit=0")

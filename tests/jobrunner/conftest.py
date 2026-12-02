@@ -35,3 +35,31 @@ def db(tmp_path):
     database = Db(tmp_path / "t.db")
     database.init()
     return database
+
+
+class FakeQueue:
+    """Stands in for RunQueue in scheduler and web tests."""
+
+    def __init__(self):
+        self.enqueued = []
+        self.cancelled = []
+        self.lines = []
+        self.current_run_id = None
+        self.queue_length = 0
+
+    def enqueue(self, job_id, params, trigger):
+        self.enqueued.append((job_id, dict(params), trigger))
+        return "run000000001"
+
+    async def cancel(self, run_id):
+        self.cancelled.append(run_id)
+        return True
+
+    async def follow_log(self, run_id, poll_s=0.5):
+        for line in self.lines:
+            yield line
+
+
+@pytest.fixture
+def fake_queue():
+    return FakeQueue()

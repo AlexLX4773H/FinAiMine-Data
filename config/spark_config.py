@@ -93,6 +93,7 @@ def get_spark(required: bool = False):
             .config("spark.ui.port", str(SPARK_UI_PORT))
             .config("spark.sql.shuffle.partitions", str(SPARK_SHUFFLE_PARTITIONS))
             .config("spark.sql.execution.arrow.pyspark.enabled", "true")
+            .config("spark.ui.showConsoleProgress", "false")  # keeps run logs readable
             .config("spark.databricks.delta.schema.autoMerge.enabled", "true")
             .config("spark.databricks.delta.properties.defaults.enableDeletionVectors", "false")
             .config("spark.pyspark.python", sys.executable)
