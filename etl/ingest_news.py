@@ -6,14 +6,25 @@ IST applied to published_at_ist only.
 
 import datetime
 import logging
+import time
 import xml.etree.ElementTree as ET
 from typing import List, Optional
+from urllib.error import HTTPError
+from urllib.parse import quote_plus
 from urllib.request import Request, urlopen
 
 import pandas as pd
 import yfinance as yf
 
-from config.settings import NEWSAPI_KEY, TABLE_PATHS, TRACKED_TICKERS, equity_tickers, new_run_id, ticker_to_nse_symbol
+from config.settings import (
+    GOOGLE_NEWS_RSS_ENABLED,
+    NEWSAPI_KEY,
+    TABLE_PATHS,
+    TRACKED_TICKERS,
+    equity_tickers,
+    new_run_id,
+    ticker_to_nse_symbol,
+)
 from config.spark_config import upsert_delta_table
 from etl.meta import attach_meta
 
@@ -117,16 +128,89 @@ def fetch_rss_news(tickers: List[str]) -> List[dict]:
     return articles
 
 
+GOOGLE_NEWS_SEARCH = "https://news.google.com/rss/search?q="
+GOOGLE_NEWS_LOCALE = "&hl=en-IN&gl=IN&ceid=IN:en"
+
+
+def google_news_url(ticker: str) -> str:
+    """Google News RSS search for one ticker, Indian English edition, last 7 days."""
+    symbol = ticker_to_nse_symbol(ticker)
+    return GOOGLE_NEWS_SEARCH + quote_plus(f"{symbol} share price when:7d") + GOOGLE_NEWS_LOCALE
+
+
+def parse_google_news_rss(xml_bytes: bytes, ticker: str) -> List[dict]:
+    """One article per <item>, linked to the queried ticker. Malformed XML -> []."""
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError as e:
+        logger.warning("Google News RSS for %s could not be parsed: %s", ticker, e)
+        return []
+    articles = []
+    for item in root.findall(".//item"):
+        title = (item.findtext("title") or "").strip()
+        if not title:
+            continue
+        publisher = (item.findtext("source") or "").strip()
+        published_at, published_at_ist = _stamp_times(item.findtext("pubDate") or "")
+        articles.append({
+            "ticker": ticker.upper(),
+            "headline": title,
+            "source": f"GoogleNews:{publisher}" if publisher else "GoogleNews",
+            "url": (item.findtext("link") or "").strip(),
+            "published_at": published_at,
+            "published_at_ist": published_at_ist,
+            "content": title,
+        })
+    return articles
+
+
+def fetch_google_news(tickers: List[str], pause_s: float = 1.0) -> List[dict]:
+    """Free, keyless, unofficial. Index tickers skipped; one failing ticker never stops the run.
+
+    If Google rate-limits us (HTTP 429), stop asking for the rest of this run.
+    """
+    names = [t for t in tickers if not t.startswith("^")]
+    articles: List[dict] = []
+    requested = 0
+    for i, ticker in enumerate(names):
+        if requested and pause_s:
+            time.sleep(pause_s)
+        requested += 1
+        try:
+            req = Request(google_news_url(ticker), headers={"User-Agent": "FinAiMine-Data/1.0"})
+            with urlopen(req, timeout=15) as resp:
+                rows = parse_google_news_rss(resp.read(), ticker)
+            articles.extend(rows)
+        except HTTPError as e:
+            if e.code == 429:
+                logger.warning(
+                    "Google News rate-limited this client (HTTP 429); skipping the remaining %d tickers this run",
+                    len(names) - i - 1,
+                )
+                break
+            logger.warning("Google News RSS failed for %s: %s", ticker, e)
+        except Exception as e:
+            logger.warning("Google News RSS failed for %s: %s", ticker, e)
+    logger.info("Google News RSS: %d articles for %d tickers", len(articles), requested)
+    return articles
+
+
 def fetch_newsapi(ticker: str, api_key: str) -> List[dict]:
+    """NewsAPI (optional; NEWSAPI_KEY in .env). The key is sent as a header and never logged."""
     if not api_key:
         return []
     import requests
 
     q = ticker_to_nse_symbol(ticker)
-    url = f"https://newsapi.org/v2/everything?q={q}+stock&sortBy=publishedAt&pageSize=10&language=en&apiKey={api_key}"
     try:
-        resp = requests.get(url, timeout=10)
+        resp = requests.get(
+            "https://newsapi.org/v2/everything",
+            params={"q": f"{q} stock", "sortBy": "publishedAt", "pageSize": 10, "language": "en"},
+            headers={"X-Api-Key": api_key},
+            timeout=10,
+        )
         if resp.status_code != 200:
+            logger.warning("NewsAPI returned HTTP %s for %s", resp.status_code, ticker)
             return []
         articles = []
         for a in resp.json().get("articles", []):
@@ -142,7 +226,8 @@ def fetch_newsapi(ticker: str, api_key: str) -> List[dict]:
             })
         return articles
     except Exception as e:
-        logger.warning("NewsAPI failed for %s: %s", ticker, e)
+        # Only the exception type: requests errors can embed the request URL.
+        logger.warning("NewsAPI failed for %s (%s)", ticker, type(e).__name__)
         return []
 
 
@@ -191,6 +276,8 @@ def run_ingest_news(tickers: Optional[List[str]] = None, run_id: Optional[str] =
     logger.info("Starting bronze news ingest for %d equity tickers.", len(names))
 
     all_articles = fetch_rss_news(names)
+    if GOOGLE_NEWS_RSS_ENABLED:
+        all_articles.extend(fetch_google_news(names))
 
     for ticker in names:
         if NEWSAPI_KEY:
@@ -205,7 +292,10 @@ def run_ingest_news(tickers: Optional[List[str]] = None, run_id: Optional[str] =
     df["url"] = df["url"].fillna("").astype(str)
     df = df.drop_duplicates(subset=["ticker", "headline", "url"])
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    article_sources = df["source"].tolist()
     df = attach_meta(df, source="rss+yfinance", run_id=rid, ingested_at=now_iso)
+    # Keep each article's own source (feed, "GoogleNews:<publisher>", yfinance publisher).
+    df["source"] = article_sources
 
     key_cols = _news_keys(df)
     if key_cols == ["url"]:

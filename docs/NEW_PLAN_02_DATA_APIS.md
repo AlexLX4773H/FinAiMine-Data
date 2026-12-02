@@ -1,6 +1,8 @@
 # Data APIs (free vs paid) — Implementation Plan
 
-> 🆕 **NEW PLAN** · Status: **Not started** · Created: 2026-12-02 · Implementer: **Gemini 4 Hydrogen** · Order: 01 → 03 (**02 any time**)
+> 🆕 **NEW PLAN** · Status: **Part B implemented** (branch `feat/data-sources`, 2026-12-03) · **Part A (sign-ups) is the owner's, whenever you want keys** · Order: 01 → 03 (**02 any time**)
+>
+> **Changed while implementing** (the code is the reference): FMP now calls the stable endpoint `https://financialmodelingprep.com/stable/income-statement`; a refused key (HTTP error *or* an `Error Message` body) warns once and falls back to yfinance; keys are never logged (NewsAPI key goes in the `X-Api-Key` header); `bronze/news` keeps each article's own `source`; Google News stops for the run on HTTP 429. **Adding a key later:** put it in `.env` (PC) or `deploy/casaos/.env` (server, then `docker compose up -d`), then run `python -m scripts.check_sources`; the key's row changes from SKIP to OK.
 
 > **For the implementing agent:** **Part A** is for the owner (which APIs to get and how). **Part B** is your work. Do it on a branch (`feat/data-sources`), task by task, ticking the checkboxes as you go. Each task ends with a test run and a commit. If NEW_PLAN_01 Task 1 isn't done yet, first create `requirements-dev.txt`, `pytest.ini` and the `env_bool` helper exactly as that task describes. If your environment has the superpowers skills, use `superpowers:executing-plans`.
 
