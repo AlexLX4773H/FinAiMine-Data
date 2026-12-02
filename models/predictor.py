@@ -1,135 +1,167 @@
 """
-FinAiMine-Data — Machine Learning Stock Predictor
-Predicts next-day stock price and confidence score using Gradient Boosting / Random Forest.
+Next-session return model. Reports MAE vs naive baseline (0 return) and direction accuracy.
 """
 
 import logging
-from typing import Dict, Any, Tuple
+from typing import Any, Dict, List, Optional
+
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
-from sklearn.metrics import mean_absolute_percentage_error
 
 logger = logging.getLogger(__name__)
 
+MODEL_VERSION = "v2.0-return-gb"
+
 
 class StockPredictor:
-    """
-    ML model for next-day close prediction with confidence estimation.
-    """
-
     def __init__(self, model_type: str = "gradient_boosting"):
         self.model_type = model_type
         if model_type == "random_forest":
             self.model = RandomForestRegressor(n_estimators=100, max_depth=6, random_state=42)
         else:
-            self.model = GradientBoostingRegressor(n_estimators=100, learning_rate=0.05, max_depth=4, random_state=42)
-        self.feature_cols = [
-            "close_lag1", "close_lag2", "close_lag3", "close_lag5",
-            "return_lag1", "return_lag2",
+            self.model = GradientBoostingRegressor(
+                n_estimators=100, learning_rate=0.05, max_depth=4, random_state=42
+            )
+        self.feature_cols: List[str] = [
+            "return_lag1", "return_lag2", "return_lag3", "return_lag5",
             "ratio_sma20", "ratio_sma50",
-            "rsi_14", "macd", "macd_signal", "macd_hist",
-            "bb_position", "volatility_20d"
+            "rsi_14", "macd_hist", "bb_pct_b", "volatility_20d",
+            "excess_return", "delivery_spike", "avg_sentiment", "news_present",
         ]
         self.is_fitted = False
-        self.mape_score = 0.05  # Default 5% error
+        self.test_mae_return = np.nan
+        self.test_direction_accuracy = np.nan
+        self.baseline_mae_return = np.nan
+        self.baseline_direction_accuracy = np.nan
+        self.beats_baseline = False
+        self.train_end_date = None
 
     def prepare_features(self, df_ticker: pd.DataFrame) -> pd.DataFrame:
-        """
-        Engineers feature vectors from gold_stock_features for training/inference.
-        """
         df = df_ticker.sort_values(by="date").copy()
+        px = df["adj_close"] if "adj_close" in df.columns else df["close"]
+        px = px.where(px.notna(), df["close"])
+        df["_px"] = px
+        df["fwd_return"] = df["_px"].shift(-1) / df["_px"] - 1.0
 
-        # Lag features
-        df["close_lag1"] = df["close"].shift(1)
-        df["close_lag2"] = df["close"].shift(2)
-        df["close_lag3"] = df["close"].shift(3)
-        df["close_lag5"] = df["close"].shift(5)
+        df["return_lag1"] = df["daily_return"]
+        df["return_lag2"] = df["daily_return"].shift(1)
+        df["return_lag3"] = df["daily_return"].shift(2)
+        df["return_lag5"] = df["daily_return"].shift(4)
 
-        df["return_lag1"] = df["daily_return"].shift(1)
-        df["return_lag2"] = df["daily_return"].shift(2)
+        if "sma_20" in df.columns:
+            df["ratio_sma20"] = df["_px"] / df["sma_20"].replace(0, np.nan)
+        else:
+            df["ratio_sma20"] = np.nan
+        if "sma_50" in df.columns:
+            df["ratio_sma50"] = df["_px"] / df["sma_50"].replace(0, np.nan)
+        else:
+            df["ratio_sma50"] = np.nan
 
-        # Ratios
-        sma20 = df["sma_20"].replace(0, np.nan)
-        sma50 = df["sma_50"].replace(0, np.nan)
-        df["ratio_sma20"] = (df["close"] / sma20).fillna(1.0)
-        df["ratio_sma50"] = (df["close"] / sma50).fillna(1.0)
+        if "bb_pct_b" not in df.columns and {"bb_upper", "bb_lower", "close"}.issubset(df.columns):
+            span = (df["bb_upper"] - df["bb_lower"]).replace(0, np.nan)
+            df["bb_pct_b"] = (df["close"] - df["bb_lower"]) / span
 
-        # Bollinger position (0 to 1)
-        bb_span = (df["bb_upper"] - df["bb_lower"]).replace(0, np.nan)
-        df["bb_position"] = ((df["close"] - df["bb_lower"]) / bb_span).clip(0, 1).fillna(0.5)
-
-        # Target (next day close)
-        df["target_next_close"] = df["close"].shift(-1)
+        for col in ["excess_return", "delivery_spike", "avg_sentiment", "macd_hist", "volatility_20d", "rsi_14"]:
+            if col not in df.columns:
+                df[col] = np.nan
+        if "news_present" not in df.columns:
+            df["news_present"] = df["avg_sentiment"].notna().astype(int) if "avg_sentiment" in df.columns else 0
 
         return df
 
-    def train(self, df_features: pd.DataFrame) -> Dict[str, Any]:
-        """
-        Trains the model on historical features.
-        """
-        prepared = self.prepare_features(df_features)
-        # Drop rows with NaN (from shifts)
-        train_df = prepared.dropna(subset=self.feature_cols + ["target_next_close"])
+    def _available_features(self, df: pd.DataFrame) -> List[str]:
+        cols = []
+        for c in self.feature_cols:
+            if c in df.columns and df[c].notna().any():
+                cols.append(c)
+        return cols
 
-        if len(train_df) < 20:
-            logger.warning("Insufficient data to train robust model (%d rows)", len(train_df))
+    def _metrics(self, y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, float]:
+        mae = float(np.mean(np.abs(y_true - y_pred)))
+        dir_acc = float(np.mean(np.sign(y_pred) == np.sign(y_true)))
+        return {"mae": mae, "direction_accuracy": dir_acc}
+
+    def train(self, df_features: pd.DataFrame) -> Dict[str, Any]:
+        prepared = self.prepare_features(df_features)
+        feat_cols = self._available_features(prepared)
+        if not feat_cols:
+            return {"status": "no_features"}
+
+        train_df = prepared.dropna(subset=feat_cols + ["fwd_return"])
+        if len(train_df) < 80:
+            logger.warning("Insufficient rows to train (%d).", len(train_df))
             return {"status": "insufficient_data", "rows": len(train_df)}
 
-        X = train_df[self.feature_cols]
-        y = train_df["target_next_close"]
-
-        # Train / test split (80/20 time-based)
-        split_idx = int(len(train_df) * 0.8)
+        X = train_df[feat_cols].fillna(0.0)
+        y = train_df["fwd_return"].values
+        n = len(train_df)
+        # Last 20% is the walk-forward test fold.
+        split_idx = int(n * 0.8)
         X_train, X_test = X.iloc[:split_idx], X.iloc[split_idx:]
-        y_train, y_test = y.iloc[:split_idx], y.iloc[split_idx:]
+        y_train, y_test = y[:split_idx], y[split_idx:]
 
         self.model.fit(X_train, y_train)
         self.is_fitted = True
+        self.feature_cols = feat_cols
+        self.train_end_date = str(train_df.iloc[split_idx - 1]["date"])
 
-        # Evaluate
-        preds_test = self.model.predict(X_test)
-        self.mape_score = float(mean_absolute_percentage_error(y_test, preds_test))
-        accuracy_pct = round(max(0.0, (1.0 - self.mape_score) * 100), 1)
+        preds = self.model.predict(X_test)
+        model_m = self._metrics(y_test, preds)
+        baseline_m = self._metrics(y_test, np.zeros_like(y_test))
+        self.test_mae_return = model_m["mae"]
+        self.test_direction_accuracy = model_m["direction_accuracy"]
+        self.baseline_mae_return = baseline_m["mae"]
+        self.baseline_direction_accuracy = baseline_m["direction_accuracy"]
+        self.beats_baseline = (
+            self.test_mae_return < self.baseline_mae_return
+            and self.test_direction_accuracy > self.baseline_direction_accuracy
+        )
 
-        logger.info("Model trained successfully. MAPE: %.4f | Accuracy: %.1f%%", self.mape_score, accuracy_pct)
+        logger.info(
+            "Return model MAE=%.5f (baseline %.5f) dir_acc=%.3f (baseline %.3f) beats=%s",
+            self.test_mae_return,
+            self.baseline_mae_return,
+            self.test_direction_accuracy,
+            self.baseline_direction_accuracy,
+            self.beats_baseline,
+        )
         return {
             "status": "success",
-            "mape": self.mape_score,
-            "accuracy_pct": accuracy_pct,
+            "test_mae_return": self.test_mae_return,
+            "test_direction_accuracy": self.test_direction_accuracy,
+            "baseline_mae_return": self.baseline_mae_return,
+            "baseline_direction_accuracy": self.baseline_direction_accuracy,
+            "beats_baseline": self.beats_baseline,
             "train_samples": len(X_train),
             "test_samples": len(X_test),
+            "train_end_date": self.train_end_date,
         }
 
-    def predict_next(self, df_features: pd.DataFrame) -> Dict[str, Any]:
-        """
-        Generates next-day price prediction for the most recent observation.
-        """
+    def predict_next(self, df_features: pd.DataFrame) -> Optional[Dict[str, Any]]:
+        if not self.is_fitted:
+            return None
         prepared = self.prepare_features(df_features)
-        latest_row = prepared.iloc[-1:]
-
-        current_close = float(latest_row["close"].values[0])
-
-        if not self.is_fitted or latest_row[self.feature_cols].isna().any().any():
-            # Fallback heuristic if not enough data
-            momentum = float(latest_row.get("daily_return", 0.0) or 0.0)
-            pred_close = round(current_close * (1 + momentum * 0.5), 2)
-            confidence = 72.0
-        else:
-            X_latest = latest_row[self.feature_cols]
-            pred_close = round(float(self.model.predict(X_latest)[0]), 2)
-            # Confidence based on MAPE and volatility
-            confidence = round(max(55.0, min(95.0, (1.0 - self.mape_score) * 100)), 1)
-
-        change_pct = round(((pred_close - current_close) / (current_close + 1e-9)) * 100, 2)
-        direction = "BULLISH" if change_pct >= 0 else "BEARISH"
-
+        latest = prepared.iloc[-1:]
+        current_close = float(latest["close"].values[0])
+        X_latest = latest[self.feature_cols].fillna(0.0)
+        pred_return = float(self.model.predict(X_latest)[0])
+        implied_close = current_close * (1.0 + pred_return)
+        direction = "BULLISH" if pred_return >= 0 else "BEARISH"
+        as_of = str(latest["date"].values[0])[:10]
         return {
+            "as_of_date": as_of,
             "current_close": current_close,
-            "predicted_close": pred_close,
-            "change_pct": change_pct,
+            "predicted_return": round(pred_return, 6),
+            "implied_close": round(implied_close, 2),
+            "baseline_return": 0.0,
             "direction": direction,
-            "confidence": confidence,
-            "horizon": "1-Day",
-            "model_version": f"v1.0-{self.model_type}",
+            "horizon": "1-session",
+            "model_version": MODEL_VERSION,
+            "test_mae_return": self.test_mae_return,
+            "test_direction_accuracy": self.test_direction_accuracy,
+            "baseline_mae_return": self.baseline_mae_return,
+            "baseline_direction_accuracy": self.baseline_direction_accuracy,
+            "beats_baseline": self.beats_baseline,
+            "train_end_date": self.train_end_date,
         }

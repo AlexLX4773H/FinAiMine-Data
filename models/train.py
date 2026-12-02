@@ -1,58 +1,73 @@
-"""
-FinAiMine-Data — Model Training Pipeline
-Trains StockPredictor models on gold_stock_features and outputs predictions to gold_predictions Delta table.
-"""
+"""Train per-ticker return models and append Gold predictions."""
 
 import datetime
 import logging
-from typing import Optional, List
+from typing import List, Optional
+
 import pandas as pd
 
-from config.settings import TABLE_PATHS, TRACKED_TICKERS
-from config.spark_config import read_delta_table, write_delta_table
-from models.predictor import StockPredictor
+from config.settings import ARTIFACTS_DIR, TABLE_PATHS, is_index_ticker
+from config.spark_config import read_delta_table, upsert_delta_table
+from models.predictor import MODEL_VERSION, StockPredictor
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
 
 def train_and_predict_all(tickers: Optional[List[str]] = None) -> pd.DataFrame:
-    """
-    Trains models for all tracked tickers and writes predictions to gold_predictions.
-    """
-    logger.info("=== Starting Model Training Pipeline ===")
+    logger.info("=== Starting return-model training ===")
     df_features = read_delta_table(TABLE_PATHS["gold_stock_features"])
-
     if df_features.empty:
-        logger.warning("No data in gold_stock_features table to train on.")
+        logger.warning("No gold_stock_features to train on.")
         return pd.DataFrame()
 
     target_tickers = tickers or df_features["ticker"].unique().tolist()
     prediction_records = []
-    today_str = datetime.date.today().strftime("%Y-%m-%d")
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
 
     for ticker in target_tickers:
+        if is_index_ticker(str(ticker)):
+            continue
         ticker_data = df_features[df_features["ticker"] == ticker]
-        if len(ticker_data) < 10:
-            logger.warning("Skipping %s (only %d records)", ticker, len(ticker_data))
+        if len(ticker_data) < 80:
+            logger.warning("Skipping %s (%d rows).", ticker, len(ticker_data))
             continue
 
-        logger.info("Training predictor for ticker: %s (%d records)...", ticker, len(ticker_data))
+        logger.info("Training %s (%d rows)...", ticker, len(ticker_data))
         predictor = StockPredictor(model_type="gradient_boosting")
-        train_result = predictor.train(ticker_data)
+        result = predictor.train(ticker_data)
+        if result.get("status") != "success":
+            logger.warning("Train skipped for %s: %s", ticker, result)
+            continue
         prediction = predictor.predict_next(ticker_data)
+        if not prediction:
+            continue
+
+        try:
+            import joblib
+
+            safe = str(ticker).replace("^", "").replace("/", "_")
+            joblib.dump(predictor, ARTIFACTS_DIR / f"{safe}.joblib")
+        except Exception as e:
+            logger.info("Could not persist model for %s: %s", ticker, e)
 
         prediction_records.append({
-            "ticker": ticker.upper(),
-            "date": today_str,
+            "ticker": str(ticker).upper(),
+            "as_of_date": prediction["as_of_date"],
             "current_close": prediction["current_close"],
-            "predicted_close": prediction["predicted_close"],
-            "change_pct": prediction["change_pct"],
+            "predicted_return": prediction["predicted_return"],
+            "implied_close": prediction["implied_close"],
+            "baseline_return": prediction["baseline_return"],
             "direction": prediction["direction"],
-            "confidence": prediction["confidence"],
             "model_version": prediction["model_version"],
             "horizon": prediction["horizon"],
+            "test_mae_return": prediction["test_mae_return"],
+            "test_direction_accuracy": prediction["test_direction_accuracy"],
+            "baseline_mae_return": prediction["baseline_mae_return"],
+            "baseline_direction_accuracy": prediction["baseline_direction_accuracy"],
+            "beats_baseline": prediction["beats_baseline"],
+            "train_end_date": prediction["train_end_date"],
             "_predicted_at": now_iso,
         })
 
@@ -61,10 +76,13 @@ def train_and_predict_all(tickers: Optional[List[str]] = None) -> pd.DataFrame:
         return pd.DataFrame()
 
     preds_df = pd.DataFrame(prediction_records)
-    table_path = TABLE_PATHS["gold_predictions"]
-    logger.info("Writing %d predictions to Delta table: %s", len(preds_df), table_path)
-    write_delta_table(preds_df, table_path, mode="overwrite")
-    logger.info("=== Model Training & Prediction Pipeline Complete ===")
+    upsert_delta_table(
+        preds_df,
+        TABLE_PATHS["gold_predictions"],
+        key_cols=["ticker", "as_of_date", "model_version"],
+    )
+    n_beat = int(preds_df["beats_baseline"].sum())
+    logger.info("Wrote %d predictions (%d beat baseline). version=%s", len(preds_df), n_beat, MODEL_VERSION)
     return preds_df
 
 

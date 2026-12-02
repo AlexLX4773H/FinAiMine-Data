@@ -1,111 +1,85 @@
 """
-FinAiMine-Data — Bronze Layer: Ingest Mutual Funds & Index Funds
-Source: mftool (Indian MFs) / yfinance (Global/US Mutual Funds & ETFs)
-Target Table: bronze_mutual_funds
-Schema: scheme_code, scheme_name, nav, date, _ingested_at
+Bronze Indian mutual fund NAVs via mftool.
+MERGE on (scheme_code, date).
 """
 
 import datetime
 import logging
 from typing import List, Optional
-import pandas as pd
-import yfinance as yf
 
-from config.settings import TABLE_PATHS
-from config.spark_config import write_delta_table
+import pandas as pd
+
+from config.settings import TABLE_PATHS, TRACKED_MF_SCHEMES, new_run_id
+from config.spark_config import upsert_delta_table
+from etl.meta import attach_meta
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
-DEFAULT_MFS = [
-    # Prominent US mutual funds & ETFs
-    {"symbol": "VFIAX", "name": "Vanguard 500 Index Fund Admiral Shares"},
-    {"symbol": "VTSAX", "name": "Vanguard Total Stock Market Index Fund"},
-    {"symbol": "QQQ", "name": "Invesco QQQ Trust ETF"},
-    {"symbol": "SPY", "name": "SPDR S&P 500 ETF Trust"},
-]
 
-
-def fetch_mf_via_yfinance(funds: List[dict]) -> List[dict]:
-    """
-    Fetches latest NAV/close for mutual funds and ETFs using yfinance.
-    """
-    records = []
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-
-    for item in funds:
-        sym = item["symbol"]
-        name = item["name"]
-        logger.info("Fetching NAV for fund: %s (%s)", sym, name)
+def _parse_nav_date(value) -> str:
+    if not value:
+        return datetime.date.today().strftime("%Y-%m-%d")
+    text = str(value).strip()
+    for fmt in ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d", "%d %b %Y"):
         try:
-            t = yf.Ticker(sym)
-            hist = t.history(period="1mo")
-            if not hist.empty:
-                hist = hist.reset_index()
-                for _, row in hist.iterrows():
-                    dt_val = row["Date"]
-                    date_str = dt_val.strftime("%Y-%m-%d") if hasattr(dt_val, "strftime") else str(dt_val)[:10]
-                    records.append({
-                        "scheme_code": sym,
-                        "scheme_name": name,
-                        "nav": float(row.get("Close", 0.0)),
-                        "date": date_str,
-                        "_ingested_at": now_iso,
-                    })
-        except Exception as e:
-            logger.warning("Error fetching data for %s: %s", sym, e)
-
-    return records
+            return datetime.datetime.strptime(text, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    try:
+        return pd.to_datetime(text).strftime("%Y-%m-%d")
+    except Exception:
+        return datetime.date.today().strftime("%Y-%m-%d")
 
 
-def fetch_mftool_funds() -> List[dict]:
-    """
-    Attempts to fetch Indian Mutual Funds data if mftool is available.
-    """
-    records = []
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+def fetch_mftool_funds(scheme_codes: List[str]) -> List[dict]:
     try:
         from mftool import Mftool
-        obj = Mftool()
-        # Fetch a few top fund codes (e.g. Mirae, SBI, HDFC)
-        sample_codes = ["120716", "119551", "102885"]
-        for code in sample_codes:
-            data = obj.get_scheme_quote(code)
-            if data and "nav" in data:
-                records.append({
-                    "scheme_code": str(code),
-                    "scheme_name": data.get("scheme_name", f"Fund {code}"),
-                    "nav": float(data.get("nav", 0.0)),
-                    "date": data.get("last_updated", str(datetime.date.today())),
-                    "_ingested_at": now_iso,
-                })
     except Exception as e:
-        logger.info("mftool fetch optional notice: %s", e)
+        logger.warning("mftool not available: %s", e)
+        return []
+
+    obj = Mftool()
+    records = []
+    for code in scheme_codes:
+        try:
+            data = obj.get_scheme_quote(code)
+            if not data:
+                continue
+            nav = data.get("nav")
+            try:
+                nav_f = float(str(nav).replace(",", "")) if nav is not None else None
+            except ValueError:
+                nav_f = None
+            records.append({
+                "scheme_code": str(code),
+                "scheme_name": data.get("scheme_name", f"Fund {code}"),
+                "nav": nav_f,
+                "date": _parse_nav_date(data.get("last_updated")),
+            })
+        except Exception as e:
+            logger.warning("mftool failed for %s: %s", code, e)
     return records
 
 
-def run_ingest_mutual_funds():
-    """
-    Ingests mutual fund NAVs and writes to bronze_mutual_funds Delta table.
-    """
-    logger.info("Starting Bronze Mutual Funds ingestion...")
-    all_records = []
-
-    # 1. Fetch yfinance mutual funds / ETFs
-    all_records.extend(fetch_mf_via_yfinance(DEFAULT_MFS))
-
-    # 2. Fetch mftool if possible
-    all_records.extend(fetch_mftool_funds())
-
-    if not all_records:
+def run_ingest_mutual_funds(scheme_codes: Optional[List[str]] = None, run_id: Optional[str] = None):
+    codes = scheme_codes or TRACKED_MF_SCHEMES
+    rid = run_id or new_run_id()
+    logger.info("Starting bronze mutual funds ingest (%d schemes).", len(codes))
+    records = fetch_mftool_funds(codes)
+    if not records:
         logger.warning("No mutual fund data ingested.")
         return pd.DataFrame()
 
-    df = pd.DataFrame(all_records)
-    table_path = TABLE_PATHS["bronze_mutual_funds"]
-    logger.info("Writing %d mutual fund rows to Delta table: %s", len(df), table_path)
-    write_delta_table(df, table_path, mode="overwrite")
-    logger.info("Bronze Mutual Funds ingestion complete.")
+    df = pd.DataFrame(records)
+    df = df[df["nav"].notna() & (df["nav"] > 0)]
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    df = attach_meta(df, source="mftool", run_id=rid, ingested_at=now_iso)
+    df["ticker"] = df["scheme_code"].astype(str)
+    df["symbol"] = df["scheme_code"].astype(str)
+
+    upsert_delta_table(df, TABLE_PATHS["bronze_mutual_funds"], key_cols=["scheme_code", "date"])
+    logger.info("Bronze mutual funds ingest complete (%d rows).", len(df))
     return df
 
 

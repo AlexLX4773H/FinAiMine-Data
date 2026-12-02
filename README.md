@@ -1,81 +1,103 @@
 # FinAiMine-Data
 
-> **PySpark + Delta Lake Medallion Data Pipeline & ML Feature Engineering**
+Local **pandas + Delta Lake** warehouse for Indian cash equities (Nifty 50). Implementation follows [`docs/GROK_PLAN.md`](docs/GROK_PLAN.md).
 
-Part of the [Fin AI Mine](../plan.md) system. FinAiMine-Data ingests financial market data, cleans and scores sentiment in Silver tables, computes technical indicators in Gold tables, and trains ML models for next-day stock price predictions.
+Older docs under `docs/` are historical. Do not follow them for table names, Spark catalog class, or ML target.
+
+FinAiMine-AI / FinAiMine-UI should read Gold tables with `deltalake` → pandas from a shared `DELTA_WAREHOUSE_PATH`. Do not start Spark inside HTTP handlers.
 
 ---
 
-## 🏛 Medallion Architecture
+## Warehouse
 
 ```
 delta_warehouse/
 ├── bronze/
-│   ├── prices/          # Raw OHLCV from yfinance / Alpha Vantage
-│   ├── news/            # Financial news articles (NewsAPI / Yahoo)
-│   ├── fundamentals/    # Balance sheets, P/E, EPS, Margins (FMP / yfinance)
-│   └── mutual_funds/    # NAV time series (mftool / ETFs)
-├── silver/
-│   ├── prices/          # Deduplicated, cleaned, partitioned by ticker
-│   ├── news/            # Scored with VADER sentiment (compound, pos, neg)
-│   ├── fundamentals/    # Normalized schemas & profit margins
-│   └── mutual_funds/    # Return metrics calculated
+│   ├── prices/          # yfinance OHLCV (.NS / ^NSEI)
+│   ├── bhavcopy/        # NSE delivery % (nselib)
+│   ├── news/            # RSS + yfinance news
+│   ├── fundamentals/    # yfinance (FMP optional)
+│   └── mutual_funds/    # mftool NAV
+├── silver/              # typed, keyed, VADER; no OHLCV zero-fill
 └── gold/
-    ├── stock_features/  # SMA(20/50/200), EMA(12/26), RSI, MACD, Bollinger Bands
-    ├── sentiment_agg/   # Daily sentiment score & news volume per ticker
-    ├── predictions/     # Next-day ML model predictions & confidence scores
-    └── portfolio_summary/# Aggregated market stats & top movers
+    ├── stock_features/  # technicals, delivery spike, vs-Nifty, sentiment join
+    ├── sentiment_agg/
+    ├── predictions/     # next-session return (append)
+    └── portfolio_summary/  # one row per ticker
 ```
+
+Default engine: native `deltalake`. PySpark is optional.
 
 ---
 
-## 🚀 Getting Started
+## Setup
 
-### 1. Setup Virtual Environment
 ```bash
 python -m venv .venv
-.venv\Scripts\activate   # Windows
-# source .venv/bin/activate # Linux/Mac
+.venv\Scripts\activate
 pip install -r requirements.txt
+copy .env.example .env
 ```
 
-### 2. Configure Environment
-Copy `.env.example` to `.env` and configure keys if available:
-```bash
-cp .env.example .env
-```
-*(All pipelines have full free-tier fallbacks using `yfinance` when API keys are not supplied).*
+Set `DELTA_WAREHOUSE_PATH` to an **absolute** path if FinAiMine-AI runs from another repo. API keys are optional.
 
-### 3. Run Pipelines
+---
 
-Run the master pipeline:
+## Run
+
 ```bash
+# Ingest + silver + gold + QA (no model)
 python run_pipeline.py
-```
 
-Or run individual steps:
-```bash
-# Bronze Ingestion
+# Subset (faster smoke test)
+python run_pipeline.py --tickers RELIANCE.NS,TCS.NS,HDFCBANK.NS,INFY.NS,^NSEI --skip-news
+
+# Fit return models and MERGE gold_predictions
+python run_pipeline.py --train
+
 python -m etl.ingest_prices
+python -m etl.ingest_bhavcopy
 python -m etl.ingest_news
 python -m etl.ingest_fundamentals
 python -m etl.ingest_mutual_funds
-
-# Silver Transformations
 python -m etl.transform_silver
-
-# Gold Transformations
 python -m etl.transform_gold
-
-# Model Training & Predictions
+python -m etl.qa
 python -m models.train
+```
+
+Bronze tables **MERGE** on natural keys (first prices run is 5y, later runs last 10d).
+
+---
+
+## Model
+
+- **Target:** next-session **return** (`adj_close`), not raw close.
+- **Baseline:** predict `0` return.
+- Metrics on the last 20% time fold: MAE of returns and direction accuracy. `beats_baseline` is true only if both beat naive.
+- No fake “confidence %”. UI should show `test_direction_accuracy`.
+- Artifacts: `artifacts/models/<ticker>.joblib` (gitignored).
+
+---
+
+## Notebooks
+
+| File | Purpose |
+|------|---------|
+| `notebooks/00_verify_pyspark_delta.ipynb` | Optional Spark/Delta round-trip via project helpers |
+| `notebooks/04_delta_explorer.ipynb` | Read Gold with `deltalake` + itables/Plotly |
+
+```bash
+jupyter lab
 ```
 
 ---
 
-## 🤖 Prediction Model
+## Config
 
-- **Algorithm:** Gradient Boosting Regressor / Random Forest Regressor (`sklearn`)
-- **Features:** Price lags (1, 2, 3, 5 days), return momentum, SMA ratios (20, 50), RSI(14), MACD, Bollinger Band position, rolling 20d volatility.
-- **Target:** Next trading day close price.
-- **Output:** Stored in `gold_predictions` Delta table with confidence metric and direction (BULLISH / BEARISH).
+| Env | Default |
+|-----|---------|
+| `DELTA_WAREHOUSE_PATH` | `./delta_warehouse` |
+| `MARKET` | `IN` |
+| `TRACKED_TICKERS` | Nifty 50 + `^NSEI` |
+| `TRACKED_MF_SCHEMES` | small AMFI list |

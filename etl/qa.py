@@ -1,0 +1,69 @@
+"""Minimum data-quality checks. Warns; returns issue list."""
+
+import logging
+from typing import List
+
+import pandas as pd
+
+from config.settings import TABLE_PATHS
+from config.spark_config import read_delta_table
+
+logger = logging.getLogger(__name__)
+
+
+def _issues_prices(df: pd.DataFrame, layer: str) -> List[str]:
+    issues = []
+    if df.empty:
+        issues.append(f"{layer}: empty")
+        return issues
+    key_dups = df.duplicated(subset=["ticker", "date"]).sum()
+    if key_dups:
+        issues.append(f"{layer}: {key_dups} duplicate (ticker, date)")
+    if {"high", "low"}.issubset(df.columns):
+        bad_hl = (df["high"] < df["low"]).sum()
+        if bad_hl:
+            issues.append(f"{layer}: {bad_hl} rows high < low")
+    if {"close", "high", "low"}.issubset(df.columns):
+        outside = ((df["close"] > df["high"]) | (df["close"] < df["low"])).sum()
+        if outside:
+            issues.append(f"{layer}: {outside} rows close outside [low, high]")
+    if "volume" in df.columns:
+        neg_vol = (df["volume"] < 0).sum()
+        if neg_vol:
+            issues.append(f"{layer}: {neg_vol} negative volume")
+    for col in ["open", "high", "low", "close"]:
+        if col in df.columns:
+            zeros = (df[col] == 0).sum()
+            if zeros:
+                issues.append(f"{layer}: {zeros} zero {col} (possible fill)")
+    return issues
+
+
+def run_qa() -> List[str]:
+    logger.info("=== Data quality checks ===")
+    issues: List[str] = []
+    silver = read_delta_table(TABLE_PATHS["silver_prices"])
+    issues.extend(_issues_prices(silver, "silver_prices"))
+
+    gold = read_delta_table(TABLE_PATHS["gold_stock_features"])
+    issues.extend(_issues_prices(gold, "gold_stock_features"))
+
+    preds = read_delta_table(TABLE_PATHS["gold_predictions"])
+    if not preds.empty and not gold.empty and "as_of_date" in preds.columns:
+        last_feat = gold.sort_values("date").groupby("ticker")["date"].max()
+        merged = preds.merge(last_feat.rename("feat_date"), left_on="ticker", right_index=True, how="left")
+        mismatch = (merged["as_of_date"].astype(str) != merged["feat_date"].astype(str)).sum()
+        if mismatch:
+            issues.append(f"gold_predictions: {mismatch} rows as_of_date != last feature date")
+
+    if issues:
+        for msg in issues:
+            logger.warning("QA: %s", msg)
+    else:
+        logger.info("QA: no issues flagged.")
+    return issues
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+    run_qa()
