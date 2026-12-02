@@ -1,6 +1,8 @@
 # Spark on CasaOS — Implementation Plan
 
-> 🆕 **NEW PLAN** · Status: **Not started** · Created: 2026-12-02 · Implementer: **Gemini 4 Hydrogen** · Order: **01** → 03 (02 any time)
+> 🆕 **NEW PLAN** · Status: **Tasks 1–6 implemented** (branch `feat/spark-casaos`, 2026-12-02) · **Task 7 (server deploy) pending — owner** · Order: **01** → 03 (02 any time)
+>
+> **Changed while implementing** (the code is the reference): the image also caps `pyarrow<26` (26+ needs NumPy 2), installs `setuptools` (PySpark 3.5 imports `distutils`, removed in Python 3.12) and checks those imports at build time; `/app` is owned by `app`; source columns are cast to the existing table's types before MERGE/append; the MERGE join is null-safe (`<=>`); `deltalake` 1.7's `history()` returns a generator.
 
 > **For the implementing agent:** work on a branch (`feat/spark-casaos`), task by task, in order. Steps use checkbox (`- [ ]`) syntax: tick them as you go. Every task ends with a check you must run and a commit. Steps marked **👤 Owner** happen on the CasaOS server; skip them unless you have been given SSH access, and hand them to the owner. If your environment has the superpowers skills, use `superpowers:executing-plans`.
 
