@@ -39,7 +39,7 @@ pip install -r requirements.txt
 copy .env.example .env
 ```
 
-Set `DELTA_WAREHOUSE_PATH` to an **absolute** path if FinAiMine-AI runs from another repo. API keys are optional.
+Set `DELTA_WAREHOUSE_PATH` to an **absolute** path if FinAiMine-AI runs from another repo. API keys are optional: every source works without one, and a key added to `.env` later is picked up on the next run (see [`docs/NEW_PLAN_02_DATA_APIS.md`](docs/NEW_PLAN_02_DATA_APIS.md) for which are free and how to get them).
 
 ---
 
@@ -63,6 +63,7 @@ python -m etl.ingest_mutual_funds
 python -m etl.transform_silver
 python -m etl.transform_gold
 python -m etl.qa
+python -m scripts.check_sources   # is every data source reachable? (API keys: SKIP until set)
 python -m models.train
 ```
 
