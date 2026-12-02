@@ -99,15 +99,47 @@ services:
       SPARK_EVENT_LOG_DIR: file:///data/state/spark-events
     ports: ["9041:9041"]
 
+  finaimine-jobs:
+    <<: *finaimine
+    hostname: finaimine-jobs
+    depends_on:
+      spark-master: { condition: service_healthy }
+      spark-worker: { condition: service_started }
+    command: ["uvicorn", "--factory", "jobrunner.main:create_app",
+              "--host", "0.0.0.0", "--port", "8090"]
+    environment:
+      <<: *base-env
+      DELTA_ENGINE: spark
+      DELTA_WAREHOUSE_PATH: /data/delta_warehouse
+      ARTIFACTS_DIR: /data/state/artifacts/models
+      SPARK_MASTER: spark://spark-master:7077
+      SPARK_MASTER_UI_URL: http://spark-master:9080
+      SPARK_DRIVER_HOST: auto
+      SPARK_DRIVER_BIND_ADDRESS: 0.0.0.0
+      SPARK_UI_PORT: "9040"
+      SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-1g}
+      SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-2g}
+      SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-8}
+      SPARK_EVENT_LOG_DIR: file:///data/state/spark-events
+      JOBRUNNER_STATE_DIR: /data/state
+      JOBRUNNER_REPO_DIR: /app
+    ports: ["8090:8090", "9040:9040"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8090/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
 networks:
   finaimine: {}
 
 x-casaos:
   architectures: [amd64, arm64]
-  main: spark-master
+  main: finaimine-jobs
   category: Developer
   title: { en_us: FinAiMine }
-  tagline: { en_us: Spark + Delta warehouse for Indian stocks }
-  port_map: "9080"
+  tagline: { en_us: Run and schedule FinAiMine data jobs }
+  port_map: "8090"
   scheme: http
   index: /

@@ -133,3 +133,10 @@ async def test_follow_log_streams_until_done(queue, db):
     lines = [line async for line in queue.follow_log(r, poll_s=0.1)]
     assert lines[0].startswith(f"# run={r} job=hello") and "hi" in lines
     assert lines[-1].startswith("# finished status=SUCCEEDED exit=0")
+
+
+async def test_graceful_stop_marks_running_job_interrupted(queue, db):
+    r = queue.enqueue("sleepy", {}, "manual")
+    await wait_status(db, r, "RUNNING")
+    await queue.stop()
+    assert (db.get_run(r).status, db.get_run(r).message) == ("FAILED", "interrupted by restart")

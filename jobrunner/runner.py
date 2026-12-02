@@ -35,6 +35,7 @@ class RunQueue:
         self._proc: Optional[asyncio.subprocess.Process] = None
         self._wake: Optional[asyncio.Event] = None
         self._worker: Optional[asyncio.Task] = None
+        self._stopping = False
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
@@ -45,6 +46,7 @@ class RunQueue:
         self._worker = asyncio.create_task(self._work())
 
     async def stop(self) -> None:
+        self._stopping = True  # a job ended by shutdown is recorded as "interrupted by restart"
         if self._proc is not None:
             await self._terminate(self._proc)
         if self._worker is not None:
@@ -164,7 +166,9 @@ class RunQueue:
                         self._proc = None
                     exit_code = proc.returncode
                     if status is None:
-                        if run.id in self._cancel_requested:
+                        if self._stopping:
+                            status, message = "FAILED", "interrupted by restart"
+                        elif run.id in self._cancel_requested:
                             status, message = "CANCELLED", "cancelled by user"
                         elif exit_code == 0:
                             status = "SUCCEEDED"
