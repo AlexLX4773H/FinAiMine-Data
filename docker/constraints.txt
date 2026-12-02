@@ -1,0 +1,6 @@
+# PySpark 3.5.x is not built for NumPy 2 or pandas 3. Applies to the image only;
+# the Windows .venv may run newer versions because it uses the deltalake engine.
+pandas>=2.2,<3
+numpy>=1.26,<2
+# pyarrow 26+ needs NumPy 2 at import time (not declared in its metadata).
+pyarrow<26

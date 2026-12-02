@@ -1,0 +1,17 @@
+.git
+.venv
+venv
+**/__pycache__
+*.pyc
+.env
+**/.env
+delta_warehouse
+artifacts
+hadoop
+notebooks
+docs
+.ipynb_checkpoints
+deploy/casaos/_local
+*.log
+.superpowers
+.pytest_cache
