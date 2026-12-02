@@ -86,9 +86,12 @@ TRACKED_MF_SCHEMES = [
     if c.strip()
 ]
 
+# Optional API keys: empty = that source is skipped. Add them to .env whenever you have them;
+# the next run picks them up. Never log their values.
 NEWSAPI_KEY = os.getenv("NEWSAPI_KEY", "")
 FMP_KEY = os.getenv("FMP_KEY", "")
-ALPHA_VANTAGE_KEY = os.getenv("ALPHA_VANTAGE_KEY", "")
+# Free per-ticker Google News RSS (no key). Set GOOGLE_NEWS_RSS_ENABLED=false to turn it off.
+GOOGLE_NEWS_RSS_ENABLED = env_bool("GOOGLE_NEWS_RSS_ENABLED", True)
 
 # Delta engine: "deltalake" (Rust, default; Windows dev) or "spark" (the CasaOS cluster).
 DELTA_ENGINE = os.getenv("DELTA_ENGINE", "deltalake").strip().lower() or "deltalake"
