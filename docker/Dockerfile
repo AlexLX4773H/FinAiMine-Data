@@ -24,7 +24,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY requirements.txt requirements-dev.txt docker/constraints.txt ./
 RUN pip install -r requirements-dev.txt -c constraints.txt \
- && python -c "import numpy, pandas, pyarrow, deltalake, pyspark, delta"
+ && python -c "import numpy, pandas, pyarrow, deltalake, pyspark, delta; from distutils.version import LooseVersion"
 
 # Bake the Delta jars into PySpark's jar folder: no Maven download when a job starts.
 RUN JARS="$(python -c 'import os, pyspark; print(os.path.join(os.path.dirname(pyspark.__file__), "jars"))')" \

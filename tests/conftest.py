@@ -1,6 +1,10 @@
 """Shared pytest fixtures for FinAiMine-Data."""
 
 import importlib
+import os
+import shutil
+import uuid
+from pathlib import Path
 
 import pytest
 
@@ -39,3 +43,24 @@ def load_settings(monkeypatch, tmp_path):
 
     monkeypatch.undo()
     importlib.reload(settings_module)
+
+
+@pytest.fixture
+def spark_engine(monkeypatch):
+    """Route the Delta helpers through Spark; only meaningful against the compose cluster."""
+    if not os.environ.get("SPARK_MASTER", "").startswith("spark://"):
+        pytest.skip("needs the compose Spark cluster (SPARK_MASTER=spark://...)")
+    from config import spark_config
+
+    monkeypatch.setattr(spark_config, "DELTA_ENGINE", "spark")
+
+
+@pytest.fixture
+def shared_tmp_dir():
+    """A folder under the shared warehouse mount, so the Spark worker sees it too (plan D13)."""
+    import config.settings as settings
+
+    path = Path(settings.DELTA_WAREHOUSE_PATH) / "_pytest" / uuid.uuid4().hex
+    path.mkdir(parents=True)
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
