@@ -1,26 +1,76 @@
 """
 FinAiMine-Data — Delta Lake helpers.
 
-Default engine is native deltalake (Rust / PyArrow). PySpark is optional.
+DELTA_ENGINE (config.settings) picks the engine:
+  deltalake (default) - native Rust writer/reader; Spark is only a fallback (Windows dev).
+  spark               - every write, MERGE and read goes through Spark (the CasaOS cluster),
+                        and Spark errors are raised instead of falling back.
 """
 
 import logging
+import socket
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 import pandas as pd
 
-from config.settings import DELTA_WAREHOUSE_PATH, SPARK_MASTER, SPARK_DRIVER_MEMORY
+from config.settings import (
+    DELTA_ENGINE,
+    DELTA_JARS_BAKED,
+    DELTA_WAREHOUSE_PATH,
+    SPARK_CORES_MAX,
+    SPARK_DRIVER_BIND_ADDRESS,
+    SPARK_DRIVER_HOST,
+    SPARK_DRIVER_MEMORY,
+    SPARK_EVENT_LOG_DIR,
+    SPARK_EXECUTOR_MEMORY,
+    SPARK_MASTER,
+    SPARK_SHUFFLE_PARTITIONS,
+    SPARK_UI_PORT,
+)
 
 logger = logging.getLogger(__name__)
 
 _spark_session = None
 
+_DRIVER_JAVA_OPTIONS = (
+    "-Duser.timezone=Asia/Kolkata "
+    "--add-opens=java.base/java.lang=ALL-UNNAMED "
+    "--add-opens=java.base/java.lang.invoke=ALL-UNNAMED "
+    "--add-opens=java.base/java.lang.reflect=ALL-UNNAMED "
+    "--add-opens=java.base/java.io=ALL-UNNAMED "
+    "--add-opens=java.base/java.net=ALL-UNNAMED "
+    "--add-opens=java.base/java.nio=ALL-UNNAMED "
+    "--add-opens=java.base/java.util=ALL-UNNAMED "
+    "--add-opens=java.base/java.util.concurrent=ALL-UNNAMED "
+    "--add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED "
+    "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED"
+)
 
-def get_spark():
+
+# --------------------------------------------------------------------------- session
+
+def resolve_driver_host(value: str) -> str:
+    """'auto' = this machine's / container's own IP (what executors connect back to)."""
+    if value.strip().lower() == "auto":
+        return socket.gethostbyname(socket.gethostname())
+    return value
+
+
+def _ensure_event_log_dir(uri: str) -> None:
+    if uri.startswith("file:"):
+        Path(url2pathname(urlparse(uri).path)).mkdir(parents=True, exist_ok=True)
+
+
+def get_spark(required: bool = False):
     """
-    Optional SparkSession with Delta Lake. Returns None if JVM/Spark cannot start.
+    SparkSession with Delta Lake.
+
+    If Spark can't start: required=False logs a warning and returns None;
+    required=True raises RuntimeError.
     """
     global _spark_session
     if _spark_session is not None:
@@ -28,7 +78,6 @@ def get_spark():
 
     try:
         from pyspark.sql import SparkSession
-        from delta import configure_spark_with_delta_pip
 
         builder = (
             SparkSession.builder
@@ -37,32 +86,163 @@ def get_spark():
             .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
             .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
             .config("spark.driver.memory", SPARK_DRIVER_MEMORY)
+            .config("spark.executor.memory", SPARK_EXECUTOR_MEMORY)
             .config("spark.sql.warehouse.dir", str(DELTA_WAREHOUSE_PATH))
-            .config("spark.driver.host", "127.0.0.1")
-            .config("spark.driver.bindAddress", "127.0.0.1")
+            .config("spark.driver.host", resolve_driver_host(SPARK_DRIVER_HOST))
+            .config("spark.driver.bindAddress", SPARK_DRIVER_BIND_ADDRESS)
+            .config("spark.ui.port", str(SPARK_UI_PORT))
+            .config("spark.sql.shuffle.partitions", str(SPARK_SHUFFLE_PARTITIONS))
+            .config("spark.sql.execution.arrow.pyspark.enabled", "true")
+            .config("spark.databricks.delta.schema.autoMerge.enabled", "true")
+            .config("spark.databricks.delta.properties.defaults.enableDeletionVectors", "false")
             .config("spark.pyspark.python", sys.executable)
             .config("spark.pyspark.driver.python", sys.executable)
-            .config(
-                "spark.driver.extraJavaOptions",
-                "-Duser.timezone=Asia/Kolkata "
-                "--add-opens=java.base/java.lang=ALL-UNNAMED "
-                "--add-opens=java.base/java.lang.invoke=ALL-UNNAMED "
-                "--add-opens=java.base/java.lang.reflect=ALL-UNNAMED "
-                "--add-opens=java.base/java.io=ALL-UNNAMED "
-                "--add-opens=java.base/java.net=ALL-UNNAMED "
-                "--add-opens=java.base/java.nio=ALL-UNNAMED "
-                "--add-opens=java.base/java.util=ALL-UNNAMED "
-                "--add-opens=java.base/java.util.concurrent=ALL-UNNAMED "
-                "--add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED "
-                "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED",
-            )
+            .config("spark.driver.extraJavaOptions", _DRIVER_JAVA_OPTIONS)
+            .config("spark.executor.extraJavaOptions", "-Duser.timezone=Asia/Kolkata")
         )
-        _spark_session = configure_spark_with_delta_pip(builder).getOrCreate()
+        if SPARK_CORES_MAX:
+            builder = builder.config("spark.cores.max", SPARK_CORES_MAX)
+        if SPARK_EVENT_LOG_DIR:
+            _ensure_event_log_dir(SPARK_EVENT_LOG_DIR)
+            builder = (
+                builder
+                .config("spark.eventLog.enabled", "true")
+                .config("spark.eventLog.dir", SPARK_EVENT_LOG_DIR)
+            )
+
+        if DELTA_JARS_BAKED:
+            _spark_session = builder.getOrCreate()
+        else:
+            from delta import configure_spark_with_delta_pip
+
+            _spark_session = configure_spark_with_delta_pip(builder).getOrCreate()
         return _spark_session
     except Exception as e:
+        if required:
+            raise RuntimeError(f"Spark is required (DELTA_ENGINE=spark) but could not start: {e}") from e
         logger.warning("PySpark unavailable (%s). Using deltalake/pandas.", e)
         return None
 
+
+# --------------------------------------------------------------------------- pandas -> Spark
+
+def spark_schema_for(df: pd.DataFrame):
+    """Spark schema for a pandas frame, decided from dtypes only (no JVM, no type inference)."""
+    from pandas.api import types as ptypes
+    from pyspark.sql import types as T
+
+    fields = []
+    for name, dtype in df.dtypes.items():
+        if ptypes.is_bool_dtype(dtype):
+            spark_type = T.BooleanType()
+        elif ptypes.is_float_dtype(dtype):
+            spark_type = T.DoubleType()
+        elif ptypes.is_integer_dtype(dtype):
+            spark_type = T.LongType() if dtype.itemsize >= 8 else T.IntegerType()
+        elif ptypes.is_datetime64_any_dtype(dtype):
+            spark_type = T.TimestampType()
+        else:
+            spark_type = T.StringType()
+        fields.append(T.StructField(str(name), spark_type, nullable=True))
+    return T.StructType(fields)
+
+
+def _is_null(value) -> bool:
+    try:
+        return bool(pd.isna(value))
+    except (TypeError, ValueError):  # list-like values
+        return False
+
+
+def to_spark_df(spark, df: pd.DataFrame):
+    """pandas -> Spark with an explicit schema; string columns get str values and real nulls."""
+    from pyspark.sql import types as T
+
+    schema = spark_schema_for(df)
+    out = df.copy()
+    out.columns = [str(c) for c in out.columns]
+    for field in schema.fields:
+        if isinstance(field.dataType, T.StringType):
+            out[field.name] = pd.Series(
+                [None if _is_null(v) else str(v) for v in out[field.name]],
+                index=out.index,
+                dtype=object,
+            )
+    return spark.createDataFrame(out, schema=schema)
+
+
+def schema_casts(source, target) -> Dict[str, object]:
+    """Columns present in both schemas whose types differ -> the target's type."""
+    target_types = {f.name: f.dataType for f in target.fields}
+    return {
+        f.name: target_types[f.name]
+        for f in source.fields
+        if f.name in target_types and f.dataType != target_types[f.name]
+    }
+
+
+def _align_to_table(spark, sdf, table_path: str):
+    """Cast incoming columns to the existing table's types (e.g. an all-null batch column)."""
+    from pyspark.sql import functions as F
+
+    target = spark.read.format("delta").load(table_path).schema
+    for name, data_type in schema_casts(sdf.schema, target).items():
+        sdf = sdf.withColumn(name, F.col(name).cast(data_type))
+    return sdf
+
+
+def _has_delta_log(table_path: str) -> bool:
+    return (Path(table_path) / "_delta_log").is_dir()
+
+
+# --------------------------------------------------------------------------- Spark engine
+
+def _spark_write(df: pd.DataFrame, table_path: str, mode: str, partition_by: Optional[list]) -> None:
+    spark = get_spark(required=True)
+    sdf = to_spark_df(spark, df)
+    if mode == "append" and _has_delta_log(table_path):
+        sdf = _align_to_table(spark, sdf, table_path)
+    writer = sdf.write.format("delta").mode(mode)
+    if partition_by:
+        writer = writer.partitionBy(*partition_by)
+    if mode == "overwrite":
+        writer = writer.option("overwriteSchema", "true")
+    elif mode == "append":
+        writer = writer.option("mergeSchema", "true")
+    writer.save(table_path)
+
+
+def _spark_read(table_path: str) -> pd.DataFrame:
+    if not _has_delta_log(table_path):
+        return pd.DataFrame()
+    spark = get_spark(required=True)
+    return spark.read.format("delta").load(table_path).toPandas()
+
+
+def _spark_upsert(df: pd.DataFrame, table_path: str, key_cols: list, partition_by: Optional[list]) -> pd.DataFrame:
+    df = df.drop_duplicates(subset=key_cols, keep="last")
+    if not _has_delta_log(table_path):
+        _spark_write(df, table_path, "overwrite", partition_by)
+        logger.info("Created %s (%d rows) with Spark.", table_path, len(df))
+        return df
+
+    from delta.tables import DeltaTable
+
+    spark = get_spark(required=True)
+    source = _align_to_table(spark, to_spark_df(spark, df), table_path)
+    condition = " AND ".join(f"t.`{c}` <=> s.`{c}`" for c in key_cols)
+    (
+        DeltaTable.forPath(spark, table_path).alias("t")
+        .merge(source.alias("s"), condition)
+        .whenMatchedUpdateAll()
+        .whenNotMatchedInsertAll()
+        .execute()
+    )
+    logger.info("Spark MERGE %d rows into %s on %s.", len(df), table_path, key_cols)
+    return df
+
+
+# --------------------------------------------------------------------------- public helpers
 
 def _table_exists(table_path: str) -> bool:
     p = Path(table_path)
@@ -80,9 +260,13 @@ def write_delta_table(
     mode: str = "overwrite",
     partition_by: Optional[list] = None,
 ):
-    """Write a DataFrame to Delta. Prefers native deltalake."""
+    """Write a DataFrame to Delta."""
     if df is None or df.empty:
         logger.warning("Skipping write to %s (empty frame).", table_path)
+        return
+
+    if DELTA_ENGINE == "spark":
+        _spark_write(df, table_path, mode, partition_by)
         return
 
     Path(table_path).mkdir(parents=True, exist_ok=True)
@@ -122,6 +306,9 @@ def write_delta_table(
 
 
 def read_delta_table(table_path: str) -> pd.DataFrame:
+    if DELTA_ENGINE == "spark":
+        return _spark_read(table_path)
+
     p = Path(table_path)
     if not p.exists() or not any(p.iterdir()):
         return pd.DataFrame()
@@ -165,7 +352,7 @@ def upsert_delta_table(
 ) -> pd.DataFrame:
     """
     MERGE incoming rows into a Delta table on key_cols (last write wins).
-    Falls back to concat + drop_duplicates if native merge is unavailable.
+    deltalake engine: falls back to concat + drop_duplicates if native merge is unavailable.
     """
     if df is None or df.empty:
         logger.warning("Skipping upsert to %s (empty frame).", table_path)
@@ -174,6 +361,9 @@ def upsert_delta_table(
     for col in key_cols:
         if col not in df.columns:
             raise ValueError(f"Upsert key {col} missing from incoming frame for {table_path}")
+
+    if DELTA_ENGINE == "spark":
+        return _spark_upsert(df, table_path, key_cols, partition_by)
 
     if not _table_exists(table_path):
         write_delta_table(df, table_path, mode="overwrite", partition_by=partition_by)
