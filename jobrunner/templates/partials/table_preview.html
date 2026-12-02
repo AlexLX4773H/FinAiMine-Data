@@ -1,0 +1,9 @@
+<div class="preview-scroll">
+  <table class="table small">
+    <thead><tr>{% for c in columns %}<th class="mono">{{ c }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for row in rows %}<tr>{% for v in row %}<td class="nowrap">{{ v }}</td>{% endfor %}</tr>{% else %}<tr><td class="muted">Empty table.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="muted small">First {{ rows|length }} rows.</p>

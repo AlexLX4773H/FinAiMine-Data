@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Tables{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Tables</h1>
+  <p class="muted">How fresh each Delta table is. Row counts come from the table's own file statistics.</p>
+</div>
+<div class="card">
+  <table class="table">
+    <thead><tr><th>Table</th><th class="num">Rows</th><th class="num">Version</th><th>Last change</th><th>Operation</th><th class="num">Size</th><th class="actions-col"></th></tr></thead>
+    <tbody>
+    {% for t in tables %}
+      <tr>
+        <td class="mono">{{ t.name }}</td>
+        {% if t.exists %}
+          <td class="num">{{ '{:,}'.format(t.row_count) }}</td>
+          <td class="num">{{ t.version }}</td>
+          <td class="nowrap">{{ t.last_commit_utc|when }} IST</td>
+          <td>{{ t.last_operation or '—' }}</td>
+          <td class="num nowrap">{{ t.size_mb }} MB</td>
+          <td class="actions-col"><button class="btn btn-ghost btn-sm" hx-get="/tables/{{ t.name }}/preview" hx-target="#preview-{{ t.name }}" hx-swap="innerHTML">Preview</button></td>
+        {% else %}
+          <td class="num muted">—</td><td class="num muted">—</td><td class="muted">not created yet</td><td class="muted">—</td><td class="num muted">—</td><td></td>
+        {% endif %}
+      </tr>
+      {% if t.exists %}<tr class="preview-row"><td colspan="7" id="preview-{{ t.name }}"></td></tr>{% endif %}
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

@@ -1,0 +1,417 @@
+"""
+FinAiMine job runner web app (FastAPI + Jinja2 + HTMX).
+
+    uvicorn --factory jobrunner.main:create_app --host 0.0.0.0 --port 8090
+
+Never imports pyspark: jobs run as child processes (jobrunner.runner), and the Tables page
+reads Delta through deltalake only.
+"""
+
+import importlib.metadata
+import json
+import os
+import platform
+from contextlib import asynccontextmanager
+from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from markupsafe import Markup
+from starlette.middleware.sessions import SessionMiddleware
+
+from jobrunner.auth import LoginRateLimiter, LoginRequired, check_password, csrf_token, require_csrf, require_login
+from jobrunner.config import Settings, load_settings
+from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
+from jobrunner.jobs import JOBS, available_jobs, validate_params
+from jobrunner.scheduler import format_ist
+from jobrunner.spark_status import fetch_cluster_status
+from jobrunner.tables import preview, table_infos
+
+HERE = Path(__file__).resolve().parent
+IST = ZoneInfo("Asia/Kolkata")
+PAGE_SIZE = 50
+LOG_TAIL_LINES = 500
+
+NAV = [("/", "Jobs"), ("/runs", "Runs"), ("/schedules", "Schedules"), ("/tables", "Tables"), ("/settings", "Settings")]
+
+STATUS_LABELS = {
+    "RUNNING": ("⟳", "Running", "st-running"),
+    "QUEUED": ("◌", "Queued", "st-queued"),
+    "SUCCEEDED": ("✓", "Succeeded", "st-ok"),
+    "FAILED": ("✗", "Failed", "st-fail"),
+    "TIMED_OUT": ("⏱", "Timed out", "st-fail"),
+    "CANCELLED": ("■", "Cancelled", "st-cancelled"),
+}
+
+CRON_PRESETS = [
+    ("0 19 * * mon-fri", "Weekdays 19:00"),
+    ("0 7 * * *", "Daily 07:00"),
+    ("0 9 * * sat", "Saturdays 09:00"),
+    ("0 8 * * sun", "Sundays 08:00"),
+]
+
+CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+       "connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+
+
+# ---------------------------------------------------------------- template helpers
+
+def _parse(iso: Optional[str]) -> Optional[datetime]:
+    return datetime.fromisoformat(iso) if iso else None
+
+
+def fmt_time(iso: Optional[str]) -> str:
+    dt = _parse(iso)
+    return dt.astimezone(IST).strftime("%d %b %H:%M:%S") if dt else "—"
+
+
+def fmt_when(iso: Optional[str]) -> str:
+    dt = _parse(iso)
+    if dt is None:
+        return "never"
+    local = dt.astimezone(IST)
+    today = datetime.now(IST).date()
+    if local.date() == today:
+        return f"today {local:%H:%M}"
+    if local.date() == today - timedelta(days=1):
+        return f"yesterday {local:%H:%M}"
+    if (today - local.date()).days < 7:
+        return f"{local:%a %H:%M}"
+    return f"{local:%d %b}"
+
+
+def fmt_duration(run: Optional[RunRow]) -> str:
+    if run is None or not run.started_at:
+        return "—"
+    end = _parse(run.finished_at) or datetime.now(timezone.utc)
+    secs = max(0, int((end - _parse(run.started_at)).total_seconds()))
+    hours, rest = divmod(secs, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes:02d}m"
+    if minutes:
+        return f"{minutes}m {seconds:02d}s"
+    return f"{seconds}s"
+
+
+def log_class(line: str) -> str:
+    if line.startswith("# "):
+        return "l-meta"
+    if "[ERROR]" in line or "Traceback" in line:
+        return "l-err"
+    if "[WARNING]" in line:
+        return "l-warn"
+    if ">>> STEP" in line:
+        return "l-step"
+    return ""
+
+
+def status_label(status: Optional[str]) -> Markup:
+    icon, text, css = STATUS_LABELS.get(status or "", ("•", status or "—", "st-cancelled"))
+    return Markup(f'<span class="status {css}"><span aria-hidden="true">{icon}</span> {text}</span>')
+
+
+def _tail(path: str, limit: int = LOG_TAIL_LINES) -> list:
+    p = Path(path)
+    if not p.exists():
+        return []
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    return lines[-limit:]
+
+
+def _key_state(name: str) -> str:
+    return "set" if os.environ.get(name) else "not set"
+
+
+def _version(package: str) -> str:
+    try:
+        return importlib.metadata.version(package)
+    except importlib.metadata.PackageNotFoundError:
+        return "not installed"
+
+
+# ---------------------------------------------------------------- app factory
+
+def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=None, db: Optional[Db] = None,
+               start_background: bool = True) -> FastAPI:
+    settings = settings or load_settings()
+    db = db or Db(settings.db_path)
+    db.init()
+    if queue is None:
+        from jobrunner.runner import RunQueue
+
+        queue = RunQueue(db, settings)
+    if scheduler is None:
+        from jobrunner.scheduler import JobScheduler
+
+        scheduler = JobScheduler(db, queue, settings)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if start_background:
+            await queue.start()
+            scheduler.start()
+        try:
+            yield
+        finally:
+            if start_background:
+                scheduler.shutdown()
+                await queue.stop()
+
+    app = FastAPI(title="FinAiMine Jobs", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(SessionMiddleware, secret_key=settings.secret_key, session_cookie="finaimine_session",
+                       same_site="strict", https_only=False, max_age=7 * 24 * 3600)
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+
+    templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.filters.update(time=fmt_time, when=fmt_when, duration=fmt_duration, logclass=log_class)
+    templates.env.globals.update(status_label=status_label, NAV=NAV,
+                                 links={"master": settings.link_master, "history": settings.link_history,
+                                        "live": settings.link_live})
+    limiter = LoginRateLimiter()
+    logged_in = [Depends(require_login)]
+    protected = [Depends(require_login), Depends(require_csrf)]
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("Content-Security-Policy", CSP)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        return response
+
+    @app.exception_handler(LoginRequired)
+    async def _login_required(request: Request, exc: LoginRequired):
+        if request.url.path.startswith("/api/"):
+            return JSONResponse({"detail": "login required"}, status_code=401)
+        if request.headers.get("HX-Request"):
+            return Response(status_code=204, headers={"HX-Redirect": "/login"})
+        return RedirectResponse("/login", status_code=303)
+
+    def render(request: Request, name: str, status_code: int = 200, **context):
+        context.setdefault("logged_in", request.session.get("user") == "admin")
+        context.setdefault("active", "")
+        context["csrf"] = csrf_token(request)
+        return templates.TemplateResponse(request, name, context, status_code=status_code)
+
+    def job_groups():
+        last = db.last_run_per_job()
+        groups = []
+        for spec in available_jobs(settings.repo_dir):
+            if not groups or groups[-1][0] != spec.group:
+                groups.append((spec.group, []))
+            groups[-1][1].append((spec, last.get(spec.id)))
+        return groups
+
+    def job_rows(request: Request, status_code: int = 200, toast: Optional[str] = None):
+        response = render(request, "partials/job_rows.html", status_code, groups=job_groups())
+        if toast:
+            response.headers["HX-Trigger"] = json.dumps({"showToast": toast})
+        return response
+
+    def get_run_or_404(run_id: str) -> RunRow:
+        run = db.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="No such run")
+        return run
+
+    def run_context(run: RunRow) -> dict:
+        spec = JOBS.get(run.job_id)
+        return {"run": run, "title": spec.title if spec else run.job_id,
+                "run_active": run.status in ACTIVE_STATUSES}
+
+    # ------------------------------------------------------------ public
+    @app.get("/api/health")
+    def health():
+        return {"ok": True}
+
+    @app.get("/login")
+    def login_page(request: Request):
+        if request.session.get("user") == "admin":
+            return RedirectResponse("/", status_code=303)
+        return render(request, "login.html", logged_in=False)
+
+    @app.post("/login", dependencies=[Depends(require_csrf)])
+    async def login_submit(request: Request):
+        ip = request.client.host if request.client else "unknown"
+        if limiter.blocked(ip):
+            return render(request, "login.html", 429, logged_in=False,
+                          error="Too many attempts. Try again in a few minutes.")
+        form = await request.form()
+        if not check_password(str(form.get("password", "")), settings.password):
+            limiter.record_failure(ip)
+            return render(request, "login.html", 401, logged_in=False, error="Wrong password.")
+        limiter.reset(ip)
+        request.session["user"] = "admin"
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/logout", dependencies=protected)
+    def logout(request: Request):
+        request.session.clear()
+        return RedirectResponse("/login", status_code=303)
+
+    # ------------------------------------------------------------ jobs
+    @app.get("/", dependencies=logged_in)
+    def jobs_page(request: Request):
+        return render(request, "jobs.html", active="/", groups=job_groups())
+
+    @app.get("/partials/jobs", dependencies=logged_in)
+    def jobs_partial(request: Request):
+        return job_rows(request)
+
+    @app.get("/partials/status", dependencies=logged_in)
+    def status_partial(request: Request):
+        current = db.get_run(queue.current_run_id) if queue.current_run_id else None
+        running = JOBS[current.job_id].title if current and current.job_id in JOBS else None
+        return render(request, "partials/status_bar.html", spark=fetch_cluster_status(settings.spark_master_ui_url),
+                      queue_length=queue.queue_length, running=running, running_id=current.id if current else None)
+
+    @app.post("/jobs/{job_id}/run", dependencies=protected)
+    async def run_job(request: Request, job_id: str):
+        if job_id not in {j.id for j in available_jobs(settings.repo_dir)}:
+            raise HTTPException(status_code=404, detail="No such job")
+        form = await request.form()
+        params = {k: str(v) for k, v in form.items() if k != "csrf_token"}
+        try:
+            clean = validate_params(job_id, params)
+        except ValueError as e:
+            return PlainTextResponse(str(e), status_code=400)
+        run_id = queue.enqueue(job_id, clean, "manual")
+        if request.headers.get("HX-Request"):
+            return job_rows(request, toast=f"Queued: {JOBS[job_id].title}")
+        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+
+    # ------------------------------------------------------------ runs
+    @app.get("/runs", dependencies=logged_in)
+    def runs_page(request: Request, job: str = "", status: str = "", page: int = 1):
+        page = max(1, page)
+        job = job if job in JOBS else ""
+        status = status if status in RUN_STATUSES else ""
+        rows = db.list_runs(job_id=job or None, status=status or None, limit=PAGE_SIZE + 1,
+                            offset=(page - 1) * PAGE_SIZE)
+        return render(request, "runs.html", active="/runs", runs=rows[:PAGE_SIZE], has_next=len(rows) > PAGE_SIZE,
+                      page=page, job=job, status=status, jobs=list(JOBS.values()), statuses=RUN_STATUSES)
+
+    @app.get("/runs/{run_id}", dependencies=logged_in)
+    def run_page(request: Request, run_id: str):
+        run = get_run_or_404(run_id)
+        ctx = run_context(run)
+        lines = [] if ctx["run_active"] else _tail(run.log_path)
+        return render(request, "run_detail.html", active="/runs", lines=lines, **ctx)
+
+    @app.get("/runs/{run_id}/partials/header", dependencies=logged_in)
+    def run_header(request: Request, run_id: str):
+        return render(request, "partials/run_header.html", **run_context(get_run_or_404(run_id)))
+
+    @app.get("/runs/{run_id}/stream", dependencies=logged_in)
+    async def run_stream(run_id: str):
+        get_run_or_404(run_id)
+
+        async def events():
+            async for line in queue.follow_log(run_id):
+                yield f"data: {line}\n\n"
+            final = db.get_run(run_id)
+            yield f"event: done\ndata: {final.status if final else 'UNKNOWN'}\n\n"
+
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    @app.post("/runs/{run_id}/cancel", dependencies=protected)
+    async def cancel_run(request: Request, run_id: str):
+        get_run_or_404(run_id)
+        await queue.cancel(run_id)
+        if request.headers.get("HX-Target") == "job-rows":
+            return job_rows(request, toast="Stopping…")
+        if request.headers.get("HX-Request"):
+            return render(request, "partials/run_header.html", **run_context(get_run_or_404(run_id)))
+        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+
+    # ------------------------------------------------------------ schedules
+    def schedules_view(request: Request, status_code: int = 200, error: Optional[str] = None):
+        rows = []
+        for s in db.list_schedules():
+            nxt = scheduler.next_run(s.id)
+            rows.append({"s": s, "title": JOBS[s.job_id].title if s.job_id in JOBS else s.job_id,
+                         "next": format_ist(nxt) if nxt else "—"})
+        return render(request, "schedules.html", status_code, active="/schedules", rows=rows, error=error,
+                      jobs=available_jobs(settings.repo_dir), presets=CRON_PRESETS)
+
+    async def save_schedule(request: Request, schedule_id: Optional[int]):
+        form = await request.form()
+        params = {k: str(form.get(k, "")) for k in ("tickers", "period", "skip_news") if form.get(k)}
+        try:
+            scheduler.upsert(schedule_id, str(form.get("name", "")), str(form.get("job_id", "")),
+                             str(form.get("cron", "")).strip(), params, form.get("enabled") == "on")
+        except ValueError as e:
+            return schedules_view(request, 400, error=str(e))
+        return RedirectResponse("/schedules", status_code=303)
+
+    @app.get("/schedules", dependencies=logged_in)
+    def schedules_page(request: Request):
+        return schedules_view(request)
+
+    @app.post("/schedules", dependencies=protected)
+    async def create_schedule(request: Request):
+        return await save_schedule(request, None)
+
+    @app.post("/schedules/{schedule_id}", dependencies=protected)
+    async def update_schedule(request: Request, schedule_id: int):
+        if db.get_schedule(schedule_id) is None:
+            raise HTTPException(status_code=404, detail="No such schedule")
+        return await save_schedule(request, schedule_id)
+
+    @app.post("/schedules/{schedule_id}/run-now", dependencies=protected)
+    def run_schedule_now(schedule_id: int):
+        if db.get_schedule(schedule_id) is None:
+            raise HTTPException(status_code=404, detail="No such schedule")
+        return RedirectResponse(f"/runs/{scheduler.run_now(schedule_id)}", status_code=303)
+
+    # ------------------------------------------------------------ tables & settings
+    @app.get("/tables", dependencies=logged_in)
+    def tables_page(request: Request):
+        from config.settings import TABLE_PATHS
+
+        return render(request, "tables.html", active="/tables", tables=table_infos(TABLE_PATHS))
+
+    @app.get("/tables/{name}/preview", dependencies=logged_in)
+    def table_preview(request: Request, name: str):
+        from config.settings import TABLE_PATHS
+
+        if name not in TABLE_PATHS:
+            raise HTTPException(status_code=404, detail="No such table")
+        try:
+            df = preview(TABLE_PATHS[name])
+        except Exception:
+            return PlainTextResponse("This table can't be read yet.", status_code=404)
+        rows = [["" if v is None else str(v) for v in row] for row in df.itertuples(index=False)]
+        return render(request, "partials/table_preview.html", columns=[str(c) for c in df.columns], rows=rows)
+
+    @app.get("/settings", dependencies=logged_in)
+    def settings_page(request: Request):
+        from config import settings as cfg
+
+        summary = [
+            ("Delta engine", cfg.DELTA_ENGINE),
+            ("Warehouse", str(cfg.DELTA_WAREHOUSE_PATH)),
+            ("Spark master", cfg.SPARK_MASTER),
+            ("Tracked tickers", str(len(cfg.TRACKED_TICKERS))),
+            ("Google News RSS", "on" if cfg.GOOGLE_NEWS_RSS_ENABLED else "off"),
+            ("Log retention", f"{settings.log_retention_days} days"),
+        ]
+        versions = [("Python", platform.python_version())] + [
+            (pkg, _version(pkg)) for pkg in ("pyspark", "delta-spark", "deltalake", "pandas", "fastapi")]
+        keys = [(name, _key_state(name)) for name in ("NEWSAPI_KEY", "FMP_KEY")]
+        return render(request, "settings.html", active="/settings", summary=summary, versions=versions, keys=keys)
+
+    @app.get("/api/status", dependencies=logged_in)
+    def api_status():
+        return {"running": queue.current_run_id, "queue": queue.queue_length,
+                "spark": asdict(fetch_cluster_status(settings.spark_master_ui_url))}
+
+    return app

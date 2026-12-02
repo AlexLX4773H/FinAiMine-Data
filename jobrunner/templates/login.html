@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Log in{% endblock %}
+{% block login %}
+<div class="login-card">
+  <div class="brand brand-lg"><span class="brand-mark">◆ FINAIMINE</span><span class="brand-sub">· JOBS</span></div>
+  <div class="rule"></div>
+  <form method="post" action="/login" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <button class="btn btn-primary">Log in</button>
+  </form>
+</div>
+{% endblock %}

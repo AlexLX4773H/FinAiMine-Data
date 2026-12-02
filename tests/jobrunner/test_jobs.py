@@ -1,0 +1,55 @@
+import pytest
+
+from jobrunner.jobs import JOBS, available_jobs, build_argv, validate_params
+
+
+def test_build_argv_pipeline_with_params(tmp_path):
+    lock = tmp_path / "w.lock"
+    argv = build_argv("pipeline_daily", {"tickers": " reliance.ns, ^nsei ", "skip_news": "on", "period": "1mo"}, lock, 600)
+    assert argv == ["flock", "--wait", "600", "--conflict-exit-code", "75", str(lock),
+                    "python", "run_pipeline.py", "--tickers", "RELIANCE.NS,^NSEI", "--skip-news", "--period", "1mo"]
+
+
+@pytest.mark.parametrize("bad", ["RELIANCE.NS;rm -rf /", "A B", "$(id)", "TCS.NS|ls", "X" * 21])
+def test_bad_tickers_rejected(bad):
+    with pytest.raises(ValueError, match="invalid tickers"):
+        validate_params("pipeline_daily", {"tickers": bad})
+
+
+def test_param_not_allowed_for_job():
+    with pytest.raises(ValueError, match="parameter not allowed"):
+        validate_params("ingest_prices", {"tickers": "TCS.NS"})
+
+
+def test_unknown_job():
+    with pytest.raises(ValueError, match="unknown job"):
+        validate_params("rm_everything", {})
+
+
+@pytest.mark.parametrize("period,ok", [("5y", True), ("10d", True), ("1mo", True), ("max", True),
+                                       ("5 y", False), ("100y", False), ("1w", False)])
+def test_period_validation(period, ok):
+    if ok:
+        assert validate_params("pipeline_daily", {"period": period}) == {"period": period}
+    else:
+        with pytest.raises(ValueError, match="invalid period"):
+            validate_params("pipeline_daily", {"period": period})
+
+
+def test_empty_values_are_dropped():
+    assert validate_params("pipeline_daily", {"tickers": "  ", "skip_news": "", "period": ""}) == {}
+
+
+def test_available_jobs_hides_missing_modules(tmp_path):
+    ids = [j.id for j in available_jobs(tmp_path)]
+    assert "pipeline_daily" in ids
+    assert not {"check_sources", "spark_smoke_test", "delta_maintenance"} & set(ids)
+
+
+def test_catalog_matches_plan_order():
+    assert list(JOBS) == [
+        "pipeline_daily", "pipeline_train", "backfill_5y", "ingest_prices", "ingest_bhavcopy",
+        "ingest_news", "ingest_fundamentals", "ingest_mutual_funds", "transform_silver",
+        "transform_gold", "train_models", "qa_checks", "check_sources", "spark_smoke_test",
+        "delta_maintenance",
+    ]

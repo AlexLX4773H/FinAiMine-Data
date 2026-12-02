@@ -1,0 +1,21 @@
+<div class="run-head">
+  <a class="muted small" href="/runs">← Runs</a>
+  <div class="run-title">
+    <h1>{{ title }}</h1>
+    {{ status_label(run.status) }}
+    {% if run.status in ('RUNNING', 'QUEUED') %}
+      <button class="btn btn-danger btn-sm" hx-post="/runs/{{ run.id }}/cancel" hx-target="#run-header"
+              hx-swap="innerHTML" hx-confirm="Stop this run?">■ Cancel</button>
+    {% endif %}
+  </div>
+  <p class="muted small">
+    run {{ run.id }} · {{ run.trigger }}{% for k, v in run.params.items() %} · {{ k }}={{ v }}{% endfor %}
+    · queued {{ run.queued_at|time }} IST · started {{ run.started_at|time }} · {{ run|duration }}
+    {% if run.exit_code is not none %} · exit {{ run.exit_code }}{% endif %}
+    {% if run.message %} · {{ run.message }}{% endif %}
+  </p>
+  <p class="muted small">Spark:
+    <a href="{{ links.live }}" target="_blank" rel="noopener">live job ↗ :9040</a> ·
+    <a href="{{ links.history }}" target="_blank" rel="noopener">history ↗ :9180</a>
+  </p>
+</div>

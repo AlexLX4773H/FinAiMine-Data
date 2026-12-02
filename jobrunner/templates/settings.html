@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Settings</h1>
+  <p class="muted">Read-only. Change these in <span class="mono">deploy/casaos/.env</span>, then run <span class="mono">docker compose up -d</span>.</p>
+</div>
+<div class="grid-2">
+  <section class="card pad">
+    <h2>Pipeline</h2>
+    <dl class="kv">{% for k, v in summary %}<dt>{{ k }}</dt><dd class="mono">{{ v }}</dd>{% endfor %}</dl>
+  </section>
+  <section class="card pad">
+    <h2>API keys</h2>
+    <dl class="kv">{% for k, v in keys %}<dt class="mono">{{ k }}</dt><dd>{% if v == 'set' %}<span class="status st-ok">✓ set</span>{% else %}<span class="status st-cancelled">○ not set</span>{% endif %}</dd>{% endfor %}</dl>
+    <p class="muted small">Keys are optional; values are never shown. Run <em>Check data sources</em> after adding one.</p>
+  </section>
+  <section class="card pad">
+    <h2>Versions</h2>
+    <dl class="kv">{% for k, v in versions %}<dt>{{ k }}</dt><dd class="mono">{{ v }}</dd>{% endfor %}</dl>
+  </section>
+</div>
+{% endblock %}

@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Schedules{% endblock %}
+{% macro schedule_form(action, s=None, submit="Save") %}
+<form class="schedule-form" method="post" action="{{ action }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf }}">
+  <label>Name <input name="name" value="{{ s.name if s else '' }}" required></label>
+  <label>Job
+    <select name="job_id">
+      {% for j in jobs %}<option value="{{ j.id }}"{{ ' selected' if s and s.job_id == j.id }}>{{ j.title }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Cron (IST) <input name="cron" value="{{ s.cron if s else '0 19 * * mon-fri' }}" list="cron-presets" spellcheck="false" required></label>
+  <label>Tickers <input name="tickers" value="{{ s.params.get('tickers', '') if s else '' }}" placeholder="all tracked" spellcheck="false"></label>
+  <label>Period <input name="period" value="{{ s.params.get('period', '') if s else '' }}" placeholder="default" size="8"></label>
+  <label class="check"><input type="checkbox" name="skip_news" value="on"{{ ' checked' if s and s.params.get('skip_news') }}> Skip news</label>
+  <label class="check"><input type="checkbox" name="enabled" value="on"{{ ' checked' if not s or s.enabled }}> Enabled</label>
+  <button class="btn btn-primary btn-sm">{{ submit }}</button>
+</form>
+{% endmacro %}
+{% block content %}
+<div class="page-head">
+  <h1>Schedules</h1>
+  <p class="muted">Times are India time (IST). Day-of-week uses names: <span class="mono">mon-fri</span>, <span class="mono">sat</span>, <span class="mono">sun</span>. Parameters a job doesn't take must stay empty.</p>
+</div>
+{% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
+<datalist id="cron-presets">
+  {% for value, label in presets %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+</datalist>
+<div class="card">
+  <table class="table">
+    <thead><tr><th>Name</th><th>Job</th><th>Cron</th><th>Next run</th><th>State</th><th class="actions-col">Actions</th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+      {% set s = row.s %}
+      <tr>
+        <td>{{ s.name }}{% for k, v in s.params.items() %}<div class="muted small">{{ k }}={{ v }}</div>{% endfor %}</td>
+        <td>{{ row.title }}</td>
+        <td class="mono nowrap">{{ s.cron }}</td>
+        <td class="nowrap">{{ row.next }}</td>
+        <td>{% if s.enabled %}<span class="status st-ok">● On</span>{% else %}<span class="status st-cancelled">○ Off</span>{% endif %}</td>
+        <td class="actions-col nowrap">
+          <form method="post" action="/schedules/{{ s.id }}/run-now" class="inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf }}">
+            <button class="btn btn-primary btn-sm" title="Run this schedule's job now">▶ Run now</button>
+          </form>
+          <details class="options">
+            <summary class="btn btn-ghost btn-sm">Edit</summary>
+            {{ schedule_form("/schedules/" ~ s.id, s) }}
+          </details>
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="muted">No schedules.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<details class="card add-schedule">
+  <summary class="btn btn-ghost">+ Add schedule</summary>
+  {{ schedule_form("/schedules", None, "Add") }}
+</details>
+{% endblock %}

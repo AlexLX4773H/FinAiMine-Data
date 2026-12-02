@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Jobs{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Jobs</h1>
+  <p class="muted">Run any step of the pipeline. One job runs at a time; the rest wait in the queue.</p>
+</div>
+<div class="card">
+  <table class="table jobs">
+    <thead>
+      <tr><th class="dot-col"><span class="sr-only">State</span></th><th>Job</th><th>Last run</th><th>Duration</th><th>Status</th><th class="actions-col">Actions</th></tr>
+    </thead>
+    <tbody id="job-rows" data-poll="/partials/jobs" data-poll-every="5000">
+      {% include "partials/job_rows.html" %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

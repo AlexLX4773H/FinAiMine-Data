@@ -77,15 +77,17 @@ On the server the same pipeline runs on a Spark standalone cluster in Docker, an
 
 ```bash
 cd deploy/casaos
-cp .env.example .env                       # set SERVER_HOST and sizing
+cp .env.example .env                       # set SERVER_HOST, sizing, JOBRUNNER_PASSWORD, JOBRUNNER_SECRET_KEY
 docker compose build
-docker compose up -d spark-master spark-worker spark-history
-docker compose run --rm pipeline python -m scripts.spark_smoke_test
-docker compose run --rm pipeline python run_pipeline.py
+docker compose up -d                       # Spark cluster + the job app
 ```
+
+Then open **http://&lt;server-ip&gt;:8090**, the black/gold/silver job app ([`docs/NEW_PLAN_03_JOB_RUNNER_UI.md`](docs/NEW_PLAN_03_JOB_RUNNER_UI.md)): run any pipeline step, watch its log live, cancel it, see past runs, edit schedules (default: weekdays 19:00 IST refresh, Saturday 09:00 retrain, Sunday 08:00 maintenance) and check how fresh each Delta table is. One job runs at a time. Command-line runs still work: `docker compose run --rm pipeline python run_pipeline.py`.
 
 | Port | What |
 |------|------|
+| 8090 | Job app (login with `JOBRUNNER_PASSWORD`) |
+| 9040 | Live Spark UI of the job the app is running |
 | 9080 | Spark master UI |
 | 9081 | Spark worker UI |
 | 9180 | Spark History Server (finished runs) |
