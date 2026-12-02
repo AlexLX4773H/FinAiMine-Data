@@ -1,0 +1,125 @@
+"""
+The job catalog and strict parameter validation.
+
+Jobs run as argument lists (never through a shell), wrapped in flock on the shared writer lock.
+"""
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Mapping, Optional, Tuple
+
+LOCK_BUSY_EXIT_CODE = 75  # flock --conflict-exit-code: another write job holds the lock
+
+
+@dataclass(frozen=True)
+class JobSpec:
+    id: str
+    group: str
+    title: str
+    description: str
+    argv: Tuple[str, ...]
+    params: Tuple[str, ...]
+    timeout_min: float
+    needs_module: Optional[str] = None
+
+
+_PIPELINE = ("python", "run_pipeline.py")
+
+JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
+    JobSpec("pipeline_daily", "Pipelines", "Full pipeline (incremental)",
+            "Bronze → Silver → Gold → QA for the tracked tickers; prices fetch the last 10 days.",
+            _PIPELINE, ("tickers", "skip_news", "period"), 120),
+    JobSpec("pipeline_train", "Pipelines", "Full pipeline + train models",
+            "The full pipeline, then retrain the return models and append predictions.",
+            _PIPELINE + ("--train",), ("tickers", "skip_news"), 180),
+    JobSpec("backfill_5y", "Pipelines", "Backfill 5 years",
+            "The full pipeline with 5 years of price history.",
+            _PIPELINE + ("--period", "5y"), ("tickers", "skip_news"), 240),
+    JobSpec("ingest_prices", "Ingest", "Prices (yfinance)",
+            "Daily OHLCV for the tracked tickers into bronze/prices.",
+            ("python", "-m", "etl.ingest_prices"), (), 30),
+    JobSpec("ingest_bhavcopy", "Ingest", "Bhavcopy + delivery % (NSE)",
+            "Official NSE end-of-day file with delivery % into bronze/bhavcopy.",
+            ("python", "-m", "etl.ingest_bhavcopy"), (), 30),
+    JobSpec("ingest_news", "Ingest", "News (RSS + yfinance)",
+            "Economic Times / Moneycontrol RSS, Google News and yfinance news into bronze/news.",
+            ("python", "-m", "etl.ingest_news"), (), 30),
+    JobSpec("ingest_fundamentals", "Ingest", "Fundamentals (yfinance)",
+            "Revenue, net income, EPS, P/E and more into bronze/fundamentals.",
+            ("python", "-m", "etl.ingest_fundamentals"), (), 30),
+    JobSpec("ingest_mutual_funds", "Ingest", "Mutual fund NAVs (mftool)",
+            "Latest NAV for the tracked AMFI schemes into bronze/mutual_funds.",
+            ("python", "-m", "etl.ingest_mutual_funds"), (), 15),
+    JobSpec("transform_silver", "Transform", "Build Silver tables",
+            "Clean, type and de-duplicate Bronze; score news sentiment.",
+            ("python", "-m", "etl.transform_silver"), (), 30),
+    JobSpec("transform_gold", "Transform", "Build Gold tables",
+            "Technical features, sentiment aggregates and the portfolio summary.",
+            ("python", "-m", "etl.transform_gold"), (), 30),
+    JobSpec("train_models", "Model", "Train models + predictions",
+            "Fit per-ticker return models and append next-session predictions.",
+            ("python", "-m", "models.train"), (), 120),
+    JobSpec("qa_checks", "Checks", "Data quality checks",
+            "Duplicate keys, impossible prices, zero-filled values, prediction dates.",
+            ("python", "-m", "etl.qa"), (), 10),
+    JobSpec("check_sources", "Checks", "Check data sources",
+            "Is every data source reachable? API keys show SKIP until they're set.",
+            ("python", "-m", "scripts.check_sources"), (), 10, "scripts/check_sources.py"),
+    JobSpec("spark_smoke_test", "Checks", "Spark smoke test",
+            "Write, MERGE and read back a tiny Delta table through the Spark cluster.",
+            ("python", "-m", "scripts.spark_smoke_test"), (), 10, "scripts/spark_smoke_test.py"),
+    JobSpec("delta_maintenance", "Maintenance", "Delta maintenance (OPTIMIZE + VACUUM)",
+            "Compact small files, then remove files older than 7 days.",
+            ("python", "-m", "scripts.delta_maintenance"), (), 60, "scripts/delta_maintenance.py"),
+]}
+
+_TICKERS_RE = re.compile(r"^[A-Z0-9&^.\-]{1,20}(,[A-Z0-9&^.\-]{1,20}){0,99}$")
+_PERIOD_RE = re.compile(r"^(\d{1,2}(d|mo|y)|max)$")
+_TRUE = {"on", "true", "1"}
+
+
+def available_jobs(repo_dir: Path) -> List[JobSpec]:
+    """The catalog, minus jobs whose script isn't present in this checkout."""
+    return [j for j in JOBS.values() if not j.needs_module or (Path(repo_dir) / j.needs_module).is_file()]
+
+
+def validate_params(job_id: str, params: Mapping[str, str]) -> Dict[str, str]:
+    """Normalised params for job_id. Raises ValueError for anything unexpected."""
+    spec = JOBS.get(job_id)
+    if spec is None:
+        raise ValueError(f"unknown job: {job_id}")
+    clean: Dict[str, str] = {}
+    for key, raw in params.items():
+        value = str(raw if raw is not None else "").strip()
+        if not value:
+            continue
+        if key not in spec.params:
+            raise ValueError(f"parameter not allowed for {job_id}: {key}")
+        if key == "tickers":
+            value = re.sub(r"\s*,\s*", ",", value).upper()
+            if not _TICKERS_RE.match(value):
+                raise ValueError("invalid tickers")
+        elif key == "period":
+            if not _PERIOD_RE.match(value):
+                raise ValueError("invalid period")
+        elif key == "skip_news":
+            if value.lower() not in _TRUE:
+                continue
+        clean[key] = value
+    return clean
+
+
+def build_argv(job_id: str, params: Mapping[str, str], lock_path: Path, lock_wait_s: int) -> List[str]:
+    """The exact argument list for a run (no shell)."""
+    clean = validate_params(job_id, params)
+    spec = JOBS[job_id]
+    flags: List[str] = []
+    if "tickers" in clean:
+        flags += ["--tickers", clean["tickers"]]
+    if "skip_news" in clean:
+        flags.append("--skip-news")
+    if "period" in clean:
+        flags += ["--period", clean["period"]]
+    return ["flock", "--wait", str(lock_wait_s), "--conflict-exit-code", str(LOCK_BUSY_EXIT_CODE),
+            str(lock_path), *spec.argv, *flags]
