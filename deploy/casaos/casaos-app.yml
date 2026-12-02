@@ -1,0 +1,149 @@
+# FinAiMine for the CasaOS web UI.
+#
+# CasaOS can't build images, so build it once over SSH first (README: "Install from the CasaOS web UI"):
+#   docker build -f docker/Dockerfile -t finaimine-data:spark-3.5.3 .
+# Then in CasaOS: "+" → Install a customized app → Import → paste this whole file → Install.
+#
+# Before importing, change:
+#   192.168.1.50          → your server's LAN IP (3 places: SPARK_PUBLIC_DNS, SERVER_HOST, icon)
+#   JOBRUNNER_PASSWORD    → 12+ characters (the job app refuses to start while it's empty)
+#   JOBRUNNER_SECRET_KEY  → 32+ random characters: python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+# Sized for a 12 GB / 4-core server. Keep in step with docker-compose.yml (tests/test_deploy_files.py checks it).
+name: finaimine
+
+services:
+  spark-master:
+    image: finaimine-data:spark-3.5.3
+    pull_policy: never
+    hostname: spark-master
+    command: ["spark-class", "org.apache.spark.deploy.master.Master",
+              "--host", "spark-master", "--port", "7077", "--webui-port", "9080"]
+    environment:
+      TZ: "Asia/Kolkata"
+      SPARK_PUBLIC_DNS: "192.168.1.50"
+      SPARK_DAEMON_MEMORY: "512m"
+    volumes:
+      - /DATA/FinAiMine/delta_warehouse:/data/delta_warehouse
+      - /DATA/AppData/finaimine:/data/state
+    ports: ["9080:9080"]
+    networks: [finaimine]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9080/json/"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  spark-worker:
+    image: finaimine-data:spark-3.5.3
+    pull_policy: never
+    hostname: spark-worker
+    depends_on:
+      spark-master: { condition: service_healthy }
+    command: ["spark-class", "org.apache.spark.deploy.worker.Worker",
+              "--cores", "3", "--memory", "4g",
+              "--webui-port", "9081", "--work-dir", "/data/state/spark-work",
+              "spark://spark-master:7077"]
+    environment:
+      TZ: "Asia/Kolkata"
+      SPARK_PUBLIC_DNS: "192.168.1.50"
+      SPARK_DAEMON_MEMORY: "512m"
+      SPARK_WORKER_OPTS: "-Dspark.worker.cleanup.enabled=true -Dspark.worker.cleanup.appDataTtl=86400"
+    volumes:
+      - /DATA/FinAiMine/delta_warehouse:/data/delta_warehouse
+      - /DATA/AppData/finaimine:/data/state
+    ports: ["9081:9081"]
+    networks: [finaimine]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9081/json/"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  spark-history:
+    image: finaimine-data:spark-3.5.3
+    pull_policy: never
+    hostname: spark-history
+    command: ["spark-class", "org.apache.spark.deploy.history.HistoryServer"]
+    environment:
+      TZ: "Asia/Kolkata"
+      SPARK_PUBLIC_DNS: "192.168.1.50"
+      SPARK_DAEMON_MEMORY: "512m"
+      SPARK_HISTORY_OPTS: "-Dspark.history.fs.logDirectory=file:///data/state/spark-events -Dspark.history.ui.port=9180 -Dspark.history.fs.cleaner.enabled=true -Dspark.history.fs.cleaner.maxAge=30d"
+    volumes:
+      - /DATA/FinAiMine/delta_warehouse:/data/delta_warehouse
+      - /DATA/AppData/finaimine:/data/state
+    ports: ["9180:9180"]
+    networks: [finaimine]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9180/"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  finaimine-jobs:
+    image: finaimine-data:spark-3.5.3
+    pull_policy: never
+    hostname: finaimine-jobs
+    depends_on:
+      spark-master: { condition: service_healthy }
+      spark-worker: { condition: service_started }
+    command: ["uvicorn", "--factory", "jobrunner.main:create_app",
+              "--host", "0.0.0.0", "--port", "8090"]
+    environment:
+      TZ: "Asia/Kolkata"
+      SPARK_PUBLIC_DNS: "192.168.1.50"
+      SERVER_HOST: "192.168.1.50"
+      JOBRUNNER_PASSWORD: ""
+      JOBRUNNER_SECRET_KEY: ""
+      JOBRUNNER_STATE_DIR: "/data/state"
+      JOBRUNNER_REPO_DIR: "/app"
+      DELTA_ENGINE: "spark"
+      DELTA_WAREHOUSE_PATH: "/data/delta_warehouse"
+      ARTIFACTS_DIR: "/data/state/artifacts/models"
+      SPARK_MASTER: "spark://spark-master:7077"
+      SPARK_MASTER_UI_URL: "http://spark-master:9080"
+      SPARK_DRIVER_HOST: "auto"
+      SPARK_DRIVER_BIND_ADDRESS: "0.0.0.0"
+      SPARK_UI_PORT: "9040"
+      SPARK_DRIVER_MEMORY: "1536m"
+      SPARK_EXECUTOR_MEMORY: "3g"
+      SPARK_SHUFFLE_PARTITIONS: "6"
+      SPARK_EVENT_LOG_DIR: "file:///data/state/spark-events"
+      NEWSAPI_KEY: ""
+      FMP_KEY: ""
+      GOOGLE_NEWS_RSS_ENABLED: "true"
+    volumes:
+      - /DATA/FinAiMine/delta_warehouse:/data/delta_warehouse
+      - /DATA/AppData/finaimine:/data/state
+    ports: ["8090:8090", "9040:9040"]
+    networks: [finaimine]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8090/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+networks:
+  finaimine: {}
+
+x-casaos:
+  architectures: [amd64, arm64]
+  main: finaimine-jobs
+  author: FinAiMine
+  developer: FinAiMine
+  category: Developer
+  title: { en_us: FinAiMine }
+  tagline: { en_us: Run and schedule FinAiMine data jobs }
+  description:
+    en_us: >-
+      Spark cluster (master, worker, history server) and the black/gold/silver job app for the
+      FinAiMine Delta warehouse. Open it to run, schedule and watch pipeline jobs.
+  icon: http://192.168.1.50:8090/static/logo.svg
+  port_map: "8090"
+  scheme: http
+  index: /
