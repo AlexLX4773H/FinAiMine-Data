@@ -49,17 +49,25 @@ Every source the pipeline uses is **free and needs no key**: yfinance, nselib (N
 
 ### What gets installed
 
-There is **one Docker Compose file**, [`deploy/casaos/docker-compose.yml`](deploy/casaos/docker-compose.yml), and **one image** (`finaimine-data:spark-3.5.3`, built from [`docker/Dockerfile`](docker/Dockerfile)) that every container uses. The compose file defines five services:
+**One image** (`finaimine-data:spark-3.5.3`, built from [`docker/Dockerfile`](docker/Dockerfile)) runs **four containers** that stay up:
 
-| Service | Runs | Port(s) | What it is |
-|---------|------|---------|------------|
-| `finaimine-jobs` | always | **8090**, 9040 | The job app (and the Spark driver for the jobs it runs; 9040 = live Spark UI of the current job) |
-| `spark-master` | always | 9080 | Spark cluster manager and its dashboard |
-| `spark-worker` | always | 9081 | Does the Spark work |
-| `spark-history` | always | 9180 | Spark History Server: every finished job |
-| `pipeline` | only when you call it | 9041 | Command-line runs (`docker compose run --rm pipeline …`) |
+| Container | Port(s) | What it is |
+|-----------|---------|------------|
+| `finaimine-jobs` | **8090**, 9040 | The job app (and the Spark driver for the jobs it runs; 9040 = live Spark UI of the current job) |
+| `spark-master` | 9080 | Spark cluster manager and its dashboard |
+| `spark-worker` | 9081 | Does the Spark work |
+| `spark-history` | 9180 | Spark History Server: every finished job |
 
-Data lives outside the containers, so it survives rebuilds:
+Two compose files describe these same containers. **Use one of them, not both**, because they'd fight over the same names and ports:
+
+| File | Use it for |
+|------|------------|
+| [`deploy/casaos/casaos-app.yml`](deploy/casaos/casaos-app.yml) | **Route A (recommended): the CasaOS web UI.** You create the app in CasaOS and then monitor, start and stop it there. All settings are written in the file, so CasaOS can show and edit them. |
+| [`deploy/casaos/docker-compose.yml`](deploy/casaos/docker-compose.yml) | **Route B: the command line.** Settings come from `deploy/casaos/.env`. It also has a fifth, on-demand service, `pipeline` (port 9041), for command-line job runs. |
+
+A test (`tests/test_deploy_files.py`) keeps the two files in step.
+
+Data lives outside the containers, so it survives restarts, rebuilds and reinstalls:
 
 | Host folder | In the containers | Holds |
 |-------------|-------------------|-------|
@@ -68,11 +76,11 @@ Data lives outside the containers, so it survives rebuilds:
 
 Sized for the current server (Intel i5-4590T, 4 cores, 12 GB RAM, ~3 GB already used by other apps): Spark gets 3 cores and peaks around 7 GB while a job runs, and about 1 GB when idle.
 
-### Steps
+### 1. Prepare the server over SSH (both routes, once)
 
-Run these over SSH on the server.
+CasaOS can't build Docker images, so the image is built from the command line.
 
-**1. Check the server.** You need Ubuntu 24.04, Docker 24+ with Compose v2, at least 10 GB free on `/DATA`, and the ports free:
+**Check the server.** You need Ubuntu 24.04, Docker 24+ with Compose v2, at least 10 GB free on `/DATA`, and these ports free:
 
 ```bash
 lsb_release -ds; uname -m; nproc; free -h; df -h /DATA
@@ -80,16 +88,16 @@ docker version --format '{{.Server.Version}}'; docker compose version
 sudo ss -tulpn | grep -E ':(8090|9040|9041|9080|9081|9180)\b' || echo "ports free"
 ```
 
-If a port is taken by another CasaOS app, change both numbers of that port in `docker-compose.yml`.
+If another CasaOS app already uses one of the ports, change both numbers of that port in the compose file you use.
 
-**2. Create the folders.** The containers run as user id 1000:
+**Create the data folders.** The containers run as user id 1000:
 
 ```bash
 sudo mkdir -p /DATA/FinAiMine/delta_warehouse /DATA/AppData/finaimine /DATA/AppData/finaimine-src
 sudo chown -R 1000:1000 /DATA/FinAiMine /DATA/AppData/finaimine /DATA/AppData/finaimine-src
 ```
 
-**3. Get the code:**
+**Get the code:**
 
 ```bash
 command -v git || sudo apt-get install -y git
@@ -98,37 +106,53 @@ git clone https://github.com/AlexLX4773H/FinAiMine-Data.git /DATA/AppData/finaim
 
 If the repo is private, use a GitHub personal access token as the password. If `id -u` doesn't print 1000, run the clone with `sudo -u '#1000'` or `chown` the folder afterwards.
 
-**4. Configure:**
+**Build the image:**
+
+```bash
+cd /DATA/AppData/finaimine-src
+docker build -f docker/Dockerfile -t finaimine-data:spark-3.5.3 .   # the first build can take 10–20 minutes
+docker images finaimine-data                                          # must list the spark-3.5.3 tag
+```
+
+**Note two values** you'll need in either route: the server's LAN IP (`hostname -I`, first address) and a random secret for the job app (`python3 -c "import secrets; print(secrets.token_urlsafe(48))"`).
+
+Then follow **Route A** or **Route B**.
+
+### 2A. Route A: create the app in the CasaOS web UI
+
+1. Copy the contents of [`deploy/casaos/casaos-app.yml`](deploy/casaos/casaos-app.yml). Either open it on GitHub and use **Copy raw file**, or print it on the server with `cat /DATA/AppData/finaimine-src/deploy/casaos/casaos-app.yml`.
+2. In the CasaOS dashboard, click **+** (top right of the apps area) → **Install a customized app** → **Import** → the **Docker Compose** tab, and paste the file.
+3. Before installing, change these values, either in the pasted text or in the settings form CasaOS shows next (they're the `finaimine-jobs` container's environment variables):
+
+   | Value | Change to |
+   |-------|-----------|
+   | `192.168.1.50` (3 places: `SPARK_PUBLIC_DNS`, `SERVER_HOST`, the icon address) | The server's LAN IP |
+   | `JOBRUNNER_PASSWORD` | The job app's login password, 12 or more characters |
+   | `JOBRUNNER_SECRET_KEY` | The random secret from step 1 (32 or more characters) |
+   | `NEWSAPI_KEY`, `FMP_KEY` | Optional; leave empty |
+
+   The job app refuses to start while the password or secret is empty, so a forgotten value can't leave it open.
+4. Click **Install**. A **FinAiMine** tile appears on the dashboard; click it to open the job app on port 8090.
+
+**If the install stops with "pull access denied" or "image not found":** CasaOS couldn't find the image on the server. Run `docker images finaimine-data`; it must list `spark-3.5.3`, so rebuild if it doesn't. The file sets `pull_policy: never` so CasaOS uses the local image instead of looking for it online. If your CasaOS version still refuses, use Route B; everything else in this README works the same.
+
+**To change a setting later** (an API key, the password, the memory sizes): open the FinAiMine app's settings in CasaOS, edit the value and save. CasaOS re-creates the containers with the new values.
+
+### 2B. Route B: the command line
 
 ```bash
 cd /DATA/AppData/finaimine-src/deploy/casaos
 cp .env.example .env
-hostname -I                                                    # the first address is the server's LAN IP
-python3 -c "import secrets; print(secrets.token_urlsafe(48))"  # a random secret for the job app
-nano .env
-```
-
-In `.env`, set:
-
-| Setting | Value |
-|---------|-------|
-| `SERVER_HOST` | The server's LAN IP (used in links inside the Spark dashboards) |
-| `JOBRUNNER_PASSWORD` | The job app's login password, 12 or more characters |
-| `JOBRUNNER_SECRET_KEY` | The random secret printed above (32 or more characters) |
-| `SPARK_*` | Leave as they are: they're already sized for 12 GB / 4 cores |
-| `NEWSAPI_KEY`, `FMP_KEY` | Optional; leave empty |
-
-`.env` is git-ignored; it never goes to GitHub.
-
-**5. Build and start:**
-
-```bash
-docker compose build      # the first build downloads Spark, Java and the Python packages; it can take 10–20 minutes
+nano .env      # SERVER_HOST = the LAN IP; JOBRUNNER_PASSWORD (12+ characters); JOBRUNNER_SECRET_KEY = the secret
 docker compose up -d
-docker compose ps         # after a minute, all four services show "healthy"
+docker compose ps   # after a minute, all four services show "healthy"
 ```
 
-**6. Open the job app** at **http://&lt;server-ip&gt;:8090** and log in with `JOBRUNNER_PASSWORD`. Then:
+The `SPARK_*` values in `.env` are already sized for 12 GB / 4 cores. `.env` is git-ignored, so it never goes to GitHub. Containers started this way may show in the CasaOS dashboard with fewer controls; manage them with the commands in this README.
+
+### 3. First run (both routes)
+
+Open **http://&lt;server-ip&gt;:8090** and log in with `JOBRUNNER_PASSWORD`. Then:
 
 1. The top bar should show **Spark ● 1 worker**.
 2. Run **Spark smoke test**. It should end with ✓ Succeeded.
@@ -137,36 +161,75 @@ docker compose ps         # after a minute, all four services show "healthy"
 
 From then on the default schedules keep everything fresh: **weekdays 19:00 IST** refresh, **Saturday 09:00** retrain, **Sunday 08:00** table maintenance. You can change them on the **Schedules** page.
 
-**7. Optional: read the data from Windows.** The server is the only writer. To read the tables from your PC (notebooks, FinAiMine-AI):
+### Monitor it
+
+| What to check | In the browser | On the command line |
+|---------------|----------------|---------------------|
+| Is it running? | Route A: the FinAiMine tile on the CasaOS dashboard shows whether the app is running | `docker ps --filter name=finaimine` |
+| CPU and memory | CasaOS dashboard: the server's CPU and RAM | `docker stats $(docker ps -q --filter name=finaimine)` (per container) |
+| Container logs | Route A: the app's menu or settings in CasaOS ("Logs" or "Terminal & Logs", depending on the CasaOS version) | `docker logs -f $(docker ps -q --filter name=finaimine-jobs)` |
+| Jobs | Job app (:8090): **Jobs** (status of every job), **Runs** (history and live logs), **Tables** (how fresh each table is), top bar (Spark status, queue) | — |
+| Spark | Cluster **:9080**, finished jobs **:9180**, the job running now **:9040** | — |
+
+### Stop it when you're not using it
+
+Stopping frees the memory and CPU Spark uses: about 1 GB when idle, up to ~7 GB during a job. Your data stays on disk.
+
+- **CasaOS web UI (Route A):** open the FinAiMine tile's menu and stop the app. Start it again from the same menu.
+- **Command line (either route):**
+
+  ```bash
+  docker stop $(docker ps -q --filter name=finaimine)     # stop all four containers
+  docker start $(docker ps -aq --filter name=finaimine)   # start them again
+  ```
+
+  Route B can also use `docker compose stop` and `docker compose start` in `deploy/casaos`.
+
+What to know:
+- **It stays stopped,** even after the server reboots, until you start it again (`restart: unless-stopped`).
+- **Schedules don't run while it's stopped,** and missed runs aren't made up later. After a long stop, run **Full pipeline (incremental)** by hand if you need fresh data. Prices fetch the last 10 days, so gaps of up to about a week fill themselves.
+- **Stopping in the middle of a job is safe.** The job app gets up to 30 seconds to stop the job cleanly; the run is recorded as "interrupted by restart" and you can run it again.
+
+### Update to the latest code
+
+Rebuild the image over SSH, then re-create the containers so they use it:
+
+```bash
+cd /DATA/AppData/finaimine-src && git pull
+docker build -f docker/Dockerfile -t finaimine-data:spark-3.5.3 .
+```
+
+- **Route A:** open the FinAiMine app's settings in CasaOS and save. CasaOS re-creates the containers from the new image. If your CasaOS version doesn't, re-create them from the folder where CasaOS keeps each app's compose file: `sudo ls /var/lib/casaos/apps` shows the folder, then run `sudo docker compose up -d --force-recreate` inside it.
+- **Route B:** `cd deploy/casaos && docker compose up -d`.
+
+### Other everyday tasks
+
+| Task | How |
+|------|-----|
+| Add an API key | Route A: set `NEWSAPI_KEY` / `FMP_KEY` in the app's settings in CasaOS. Route B: edit `.env`, then `docker compose up -d`. Then run **Check data sources** in the job app. |
+| Run a job from the command line | `docker exec $(docker ps -q --filter name=finaimine-jobs) flock --wait 600 /data/state/locks/writer.lock python run_pipeline.py --tickers RELIANCE.NS,TCS.NS,^NSEI` (Route B also has `docker compose run --rm pipeline …`) |
+| Back up | Copy `/DATA/FinAiMine/delta_warehouse` and `/DATA/AppData/finaimine` |
+| Reach it away from home | Install **Tailscale** from the CasaOS app store; don't forward ports on your router |
+
+### Optional: read the data from Windows
+
+The server is the only writer. To read the tables from your PC (notebooks, FinAiMine-AI):
 
 1. In CasaOS → **Files**, open `/DATA/FinAiMine`, right-click `delta_warehouse` → **Share**.
 2. On Windows, map `\\<server-ip>\delta_warehouse` as drive `W:`.
 3. Point FinAiMine-AI's `.env` at `DELTA_WAREHOUSE_PATH=W:/`. Keep this repo's own Windows `.env` on `./delta_warehouse`, so a run on your PC never writes to the server's data.
 
-### Day to day
-
-| Task | Command (in `/DATA/AppData/finaimine-src/deploy/casaos`) |
-|------|------------------------------------------------------------|
-| Update to the latest code | `git -C ../.. pull && docker compose build && docker compose up -d` |
-| Stop everything | `docker compose down` (data stays in `/DATA`) |
-| Start again | `docker compose up -d` |
-| Add an API key | Edit `.env`, then `docker compose up -d`, then run **Check data sources** |
-| See the job app's own log | `docker compose logs -f finaimine-jobs` |
-| Run a job from the command line | `docker compose run --rm pipeline python run_pipeline.py --tickers RELIANCE.NS,TCS.NS,^NSEI` |
-| Back up | Copy `/DATA/FinAiMine/delta_warehouse` and `/DATA/AppData/finaimine` |
-
-For access away from home, install **Tailscale** from the CasaOS app store; don't forward ports on your router. Containers started from the command line may show in the CasaOS dashboard with limited controls; manage them with the commands above.
-
 ### If something goes wrong
 
 | Symptom | Fix |
 |---------|-----|
-| `finaimine-jobs` keeps restarting | `docker compose logs finaimine-jobs`. Usually `JOBRUNNER_PASSWORD` (12+ characters) or `JOBRUNNER_SECRET_KEY` (32+) is missing in `.env`. |
-| Top bar shows **Spark ○ offline** | `docker compose ps`; restart with `docker compose up -d spark-master spark-worker`. |
+| CasaOS install fails with "pull access denied" / "image not found" | The image isn't on the server: `docker images finaimine-data` must list `spark-3.5.3`. Rebuild (step 1), then install again. |
+| `finaimine-jobs` keeps restarting | Check its logs (see **Monitor it**). Usually `JOBRUNNER_PASSWORD` (12+ characters) or `JOBRUNNER_SECRET_KEY` (32+) is empty: Route A in the app's settings, Route B in `.env`. |
+| Top bar shows **Spark ○ offline** | `docker ps --filter name=finaimine`: start the stopped Spark containers (CasaOS, or `docker start`). |
 | `Permission denied` under `/data` | `sudo chown -R 1000:1000 /DATA/FinAiMine /DATA/AppData/finaimine` |
-| `port is already allocated` | Another app uses that port; change both numbers of the port in `docker-compose.yml`. |
+| `port is already allocated` | Another app uses that port; change both numbers of the port in the compose file you use. |
 | A job fails with **writer lock busy** | Another write job (or a command-line run) is still running; wait for it to finish. |
-| The server starts swapping during runs | In `.env` set `SPARK_EXECUTOR_MEMORY=2g` and `SPARK_WORKER_MEMORY=3g`, then `docker compose up -d`. |
+| The server starts swapping during runs | Lower the memory: `SPARK_EXECUTOR_MEMORY` to `2g` and the worker's `--memory` to `3g`. Route A: in the app's settings. Route B: `SPARK_EXECUTOR_MEMORY=2g` and `SPARK_WORKER_MEMORY=3g` in `.env`, then `docker compose up -d`. |
 
 The full server plan, with sizing and design notes: [`docs/NEW_PLAN_01_SPARK_ON_CASAOS.md`](docs/NEW_PLAN_01_SPARK_ON_CASAOS.md). The job app's design: [`docs/NEW_PLAN_03_JOB_RUNNER_UI.md`](docs/NEW_PLAN_03_JOB_RUNNER_UI.md).
 

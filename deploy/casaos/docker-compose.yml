@@ -125,6 +125,7 @@ services:
       JOBRUNNER_REPO_DIR: /app
     ports: ["8090:8090", "9040:9040"]
     restart: unless-stopped
+    stop_grace_period: 30s   # time to stop a running job cleanly (Docker's default is 10 s)
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8090/api/health"]
       interval: 30s
