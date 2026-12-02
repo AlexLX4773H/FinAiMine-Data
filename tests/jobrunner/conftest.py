@@ -63,3 +63,74 @@ class FakeQueue:
 @pytest.fixture
 def fake_queue():
     return FakeQueue()
+
+
+class FakeScheduler:
+    """Stands in for JobScheduler in web tests."""
+
+    def __init__(self):
+        self.upserts = []
+        self.run_now_calls = []
+
+    def start(self):
+        pass
+
+    def shutdown(self):
+        pass
+
+    def next_run(self, schedule_id):
+        return None
+
+    def upsert(self, schedule_id, name, job_id, cron, params, enabled):
+        self.upserts.append((schedule_id, name, job_id, cron, dict(params), enabled))
+        return schedule_id or 1
+
+    def run_now(self, schedule_id):
+        self.run_now_calls.append(schedule_id)
+        return "run000000002"
+
+
+@pytest.fixture
+def fake_scheduler():
+    return FakeScheduler()
+
+
+_CSRF_RE = __import__("re").compile(r'name="csrf-token" content="([^"]+)"')
+
+
+def _login(client, password=TEST_PASSWORD):
+    page = client.get("/login")
+    token = _CSRF_RE.search(page.text).group(1)
+    return client.post("/login", data={"password": password, "csrf_token": token}, follow_redirects=False)
+
+
+def _post_with_csrf(client, url, data=None):
+    return client.post(url, data=data or {}, headers={"X-CSRF-Token": client.csrf}, follow_redirects=False)
+
+
+@pytest.fixture
+def login():
+    return _login
+
+
+@pytest.fixture
+def post_with_csrf():
+    return _post_with_csrf
+
+
+@pytest.fixture
+def client(settings, fake_queue, fake_scheduler, db):
+    from fastapi.testclient import TestClient
+
+    from jobrunner.main import create_app
+
+    app = create_app(settings, queue=fake_queue, scheduler=fake_scheduler, db=db, start_background=False)
+    return TestClient(app)
+
+
+@pytest.fixture
+def logged_in(client):
+    response = _login(client)
+    assert response.status_code == 303
+    client.csrf = _CSRF_RE.search(client.get("/").text).group(1)
+    return client

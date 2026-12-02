@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf }}">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false}'>
+  <title>{% block title %}Jobs{% endblock %} · FinAiMine</title>
+  <link rel="icon" href="/static/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/theme.css">
+  <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'>
+{% if logged_in %}
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark">◆ FINAIMINE</span><span class="brand-sub">· JOBS</span></a>
+    <div class="topbar-status" hx-get="/partials/status" hx-trigger="load, every 10s" hx-swap="innerHTML"></div>
+    <form method="post" action="/logout" class="logout">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="btn btn-ghost btn-sm" title="Log out">⏻ Log out</button>
+    </form>
+  </header>
+  <div class="shell">
+    <nav class="sidebar" aria-label="Main">
+      {% for href, label in NAV %}
+        <a href="{{ href }}" class="nav-link{{ ' active' if active == href }}"{% if active == href %} aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
+      <div class="nav-label">Spark</div>
+      <a class="nav-link" href="{{ links.master }}" target="_blank" rel="noopener">Cluster ↗</a>
+      <a class="nav-link" href="{{ links.history }}" target="_blank" rel="noopener">History ↗</a>
+    </nav>
+    <main class="content">
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+{% else %}
+  <main class="login-wrap">
+    {% block login %}{% endblock %}
+  </main>
+{% endif %}
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

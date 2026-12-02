@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="FinAiMine">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F1D27A"/>
+      <stop offset="0.55" stop-color="#D4AF37"/>
+      <stop offset="1" stop-color="#A8862B"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#0B0B0C"/>
+  <path d="M32 9 L55 32 L32 55 L9 32 Z" fill="url(#g)"/>
+  <path d="M32 19 L45 32 L32 45 L19 32 Z" fill="#0B0B0C" opacity="0.35"/>
+</svg>

@@ -1,0 +1,46 @@
+{% for group, rows in groups %}
+<tr class="group-row"><td colspan="6">{{ group }}</td></tr>
+{% for spec, run in rows %}
+{% set state = (run.status|lower) if run else 'idle' %}
+<tr class="job-row">
+  <td class="dot-col"><span class="dot dot-{{ state }}" aria-hidden="true"></span></td>
+  <td>
+    <div class="job-title">{{ spec.title }}</div>
+    <div class="muted small">{{ spec.description }}</div>
+    {% if spec.params %}
+    <details class="options">
+      <summary class="btn btn-ghost btn-sm">⚙ Options</summary>
+      <form class="options-form" method="post" action="/jobs/{{ spec.id }}/run"
+            hx-post="/jobs/{{ spec.id }}/run" hx-target="#job-rows" hx-swap="innerHTML">
+        <input type="hidden" name="csrf_token" value="{{ csrf }}">
+        {% if 'tickers' in spec.params %}
+        <label>Tickers <input name="tickers" placeholder="RELIANCE.NS,TCS.NS,^NSEI" autocomplete="off" spellcheck="false"></label>
+        {% endif %}
+        {% if 'period' in spec.params %}
+        <label>Period <input name="period" placeholder="10d · 1mo · 5y · max" size="10"></label>
+        {% endif %}
+        {% if 'skip_news' in spec.params %}
+        <label class="check"><input type="checkbox" name="skip_news" value="on"> Skip news</label>
+        {% endif %}
+        <button class="btn btn-primary btn-sm">▶ Run with options</button>
+      </form>
+    </details>
+    {% endif %}
+  </td>
+  <td class="nowrap">{{ run.queued_at|when if run else 'never' }}</td>
+  <td class="nowrap">{{ run|duration if run else '—' }}</td>
+  <td class="nowrap">{% if run %}{{ status_label(run.status) }}{% else %}<span class="muted">—</span>{% endif %}</td>
+  <td class="actions-col nowrap">
+    {% if run and run.status in ('RUNNING', 'QUEUED') %}
+      <button class="btn btn-danger btn-icon" title="Stop" aria-label="Stop {{ spec.title }}"
+              hx-post="/runs/{{ run.id }}/cancel" hx-target="#job-rows" hx-swap="innerHTML"
+              hx-confirm="Stop this run?">■</button>
+    {% else %}
+      <button class="btn btn-primary btn-icon" title="Run" aria-label="Run {{ spec.title }}"
+              hx-post="/jobs/{{ spec.id }}/run" hx-target="#job-rows" hx-swap="innerHTML">▶</button>
+    {% endif %}
+    {% if run %}<a class="btn btn-ghost btn-icon" href="/runs/{{ run.id }}" title="Log of the last run" aria-label="Log of the last {{ spec.title }} run">≡</a>{% endif %}
+  </td>
+</tr>
+{% endfor %}
+{% endfor %}

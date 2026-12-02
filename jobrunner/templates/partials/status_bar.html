@@ -1,0 +1,7 @@
+{% if spark.online %}
+<span class="pill pill-on" title="Spark cluster">Spark <span aria-hidden="true">●</span> {{ spark.alive_workers }} worker{{ '' if spark.alive_workers == 1 else 's' }} · {{ spark.cores }} cores</span>
+{% else %}
+<span class="pill pill-off" title="Spark cluster">Spark <span aria-hidden="true">○</span> offline</span>
+{% endif %}
+<span class="pill">Queue {{ queue_length }}</span>
+{% if running %}<a class="pill pill-run" href="/runs/{{ running_id }}">⟳ {{ running }}</a>{% endif %}

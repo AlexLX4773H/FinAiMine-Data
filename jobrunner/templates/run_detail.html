@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<div id="run-header">
+  {% include "partials/run_header.html" %}
+</div>
+<div class="card log-card">
+<pre id="log" class="log"{% if run_active %} data-stream="/runs/{{ run.id }}/stream" data-run="{{ run.id }}"{% endif %}>{% for line in lines %}<span class="{{ line|logclass }}">{{ line }}
+</span>{% endfor %}</pre>
+</div>
+{% endblock %}

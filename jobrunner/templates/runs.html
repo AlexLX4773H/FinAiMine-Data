@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Runs{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Runs</h1>
+  <form class="filters" method="get" action="/runs">
+    <label>Job
+      <select name="job">
+        <option value="">All jobs</option>
+        {% for j in jobs %}<option value="{{ j.id }}"{{ ' selected' if j.id == job }}>{{ j.title }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Status
+      <select name="status">
+        <option value="">Any status</option>
+        {% for s in statuses %}<option value="{{ s }}"{{ ' selected' if s == status }}>{{ s|title|replace('_', ' ') }}</option>{% endfor %}
+      </select>
+    </label>
+    <button class="btn btn-ghost btn-sm">Filter</button>
+  </form>
+</div>
+<div class="card">
+  <table class="table">
+    <thead><tr><th>Run</th><th>Job</th><th>Trigger</th><th>Queued</th><th>Duration</th><th>Status</th></tr></thead>
+    <tbody>
+    {% for r in runs %}
+      <tr>
+        <td><a href="/runs/{{ r.id }}" class="mono">{{ r.id }}</a></td>
+        <td>{{ r.job_id }}</td>
+        <td class="muted">{{ r.trigger }}</td>
+        <td class="nowrap">{{ r.queued_at|when }}</td>
+        <td class="nowrap">{{ r|duration }}</td>
+        <td class="nowrap">{{ status_label(r.status) }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="muted">No runs yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<div class="pager">
+  {% if page > 1 %}<a class="btn btn-ghost btn-sm" href="/runs?job={{ job }}&status={{ status }}&page={{ page - 1 }}">← Newer</a>{% endif %}
+  {% if has_next %}<a class="btn btn-ghost btn-sm" href="/runs?job={{ job }}&status={{ status }}&page={{ page + 1 }}">Older →</a>{% endif %}
+</div>
+{% endblock %}
