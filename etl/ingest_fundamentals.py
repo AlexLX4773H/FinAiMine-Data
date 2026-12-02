@@ -30,18 +30,43 @@ def _fnum(value):
         return None
 
 
+FMP_INCOME_URL = "https://financialmodelingprep.com/stable/income-statement"
+
+# One warning per run when FMP refuses the key (free plans may not cover NSE symbols).
+_fmp_warned = False
+
+
+def _warn_fmp_once(message: str, *args) -> None:
+    global _fmp_warned
+    if not _fmp_warned:
+        logger.warning(message, *args)
+        _fmp_warned = True
+
+
 def fetch_fmp_fundamentals(ticker: str, api_key: str) -> List[dict]:
+    """FMP income statements (optional; FMP_KEY in .env). Any failure -> [] and yfinance is used.
+
+    The key goes in the request params and is never logged (not even inside an error's URL).
+    """
     if not api_key:
         return []
     import requests
 
-    url = f"https://financialmodelingprep.com/api/v3/income-statement/{ticker}?limit=4&apikey={api_key}"
     try:
-        resp = requests.get(url, timeout=10)
+        resp = requests.get(
+            FMP_INCOME_URL,
+            params={"symbol": ticker, "limit": 4, "apikey": api_key},
+            timeout=10,
+        )
         if resp.status_code != 200:
+            _warn_fmp_once("FMP returned HTTP %s for %s; using yfinance instead", resp.status_code, ticker)
+            return []
+        payload = resp.json()
+        if not isinstance(payload, list):
+            _warn_fmp_once("FMP rejected the request for %s; using yfinance instead", ticker)
             return []
         results = []
-        for item in resp.json():
+        for item in payload:
             results.append({
                 "ticker": ticker.upper(),
                 "period": str(item.get("date", "TTM")),
@@ -56,7 +81,8 @@ def fetch_fmp_fundamentals(ticker: str, api_key: str) -> List[dict]:
             })
         return results
     except Exception as e:
-        logger.warning("FMP fundamentals failed for %s: %s", ticker, e)
+        # Only the exception type: requests errors embed the full URL, including the key.
+        logger.warning("FMP fundamentals failed for %s (%s); using yfinance instead", ticker, type(e).__name__)
         return []
 
 
