@@ -1,0 +1,74 @@
+"""Job runner settings from environment variables (validated; secrets are never echoed)."""
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping
+
+
+@dataclass(frozen=True)
+class Settings:
+    password: str
+    secret_key: str
+    state_dir: Path
+    repo_dir: Path
+    log_retention_days: int
+    lock_wait_s: int
+    spark_master_ui_url: str
+    server_host: str
+    tz: str = "Asia/Kolkata"
+
+    @property
+    def db_path(self) -> Path:
+        return self.state_dir / "jobrunner.db"
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.state_dir / "logs"
+
+    @property
+    def lock_path(self) -> Path:
+        return self.state_dir / "locks" / "writer.lock"
+
+    @property
+    def link_master(self) -> str:
+        return f"http://{self.server_host}:9080"
+
+    @property
+    def link_history(self) -> str:
+        return f"http://{self.server_host}:9180"
+
+    @property
+    def link_live(self) -> str:
+        return f"http://{self.server_host}:9040"
+
+
+def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = (env.get(name) or "").strip() or str(default)
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a whole number") from None
+    if value < 1:
+        raise ValueError(f"{name} must be at least 1")
+    return value
+
+
+def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
+    """Read the job runner settings. Errors name the variable, never its value."""
+    password = env.get("JOBRUNNER_PASSWORD") or ""
+    if len(password) < 12:
+        raise ValueError("JOBRUNNER_PASSWORD must be set and at least 12 characters")
+    secret_key = env.get("JOBRUNNER_SECRET_KEY") or ""
+    if len(secret_key) < 32:
+        raise ValueError("JOBRUNNER_SECRET_KEY must be set and at least 32 characters")
+    return Settings(
+        password=password,
+        secret_key=secret_key,
+        state_dir=Path(env.get("JOBRUNNER_STATE_DIR") or "/data/state"),
+        repo_dir=Path(env.get("JOBRUNNER_REPO_DIR") or "/app"),
+        log_retention_days=_positive_int(env, "JOBRUNNER_LOG_RETENTION_DAYS", 90),
+        lock_wait_s=_positive_int(env, "JOBRUNNER_LOCK_WAIT_S", 600),
+        spark_master_ui_url=env.get("SPARK_MASTER_UI_URL") or "http://spark-master:9080",
+        server_host=env.get("SERVER_HOST") or "localhost",
+    )
