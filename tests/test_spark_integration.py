@@ -40,3 +40,13 @@ def test_spark_upsert_casts_all_null_column_to_table_type(spark_engine, shared_t
     out = read_delta_table(path).sort_values("k")
     assert out["pe"].iloc[0] == 12.5
     assert pd.isna(out["pe"].iloc[1])
+
+
+def test_spark_upsert_keeps_columns_missing_from_batch(spark_engine, shared_tmp_dir):
+    path = str(shared_tmp_dir / "missing")
+    upsert_delta_table(pd.DataFrame({"k": ["a"], "v": [1.0], "delivery_pct": [55.0]}), path, key_cols=["k"])
+    upsert_delta_table(pd.DataFrame({"k": ["a", "b"], "v": [2.0, 3.0]}), path, key_cols=["k"])
+    out = read_delta_table(path).sort_values("k")
+    assert out["v"].tolist() == [2.0, 3.0]
+    assert out["delivery_pct"].iloc[0] == 55.0
+    assert pd.isna(out["delivery_pct"].iloc[1])
