@@ -57,8 +57,8 @@ async def test_scheduled_fire_enqueues_enabled_schedule_only(db, fake_queue, set
     try:
         first, second = db.list_schedules()[:2]
         s.upsert(second.id, second.name, second.job_id, second.cron, second.params, False)
-        s._fire(first.id)
-        s._fire(second.id)
+        await s._fire(first.id)
+        await s._fire(second.id)
         assert fake_queue.enqueued == [("pipeline_daily", {}, "schedule")]
         assert s.next_run(second.id) is None and s.next_run(first.id) is not None
     finally:
@@ -88,3 +88,31 @@ def test_housekeeping_deletes_old_runs_and_logs(db, tmp_path):
     assert housekeeping(db, tmp_path, 90, now=datetime(2026, 12, 2, tzinfo=timezone.utc)) == 1
     assert not old_log.exists() and new_log.exists()
     assert db.get_run("old") is None and db.get_run("new") is not None
+
+
+@pytest.mark.anyio
+async def test_scheduled_fire_enqueues_on_the_event_loop_thread(db, settings):
+    """RunQueue.enqueue sets an asyncio.Event, which is only safe on the loop's own thread."""
+    import threading
+
+    import anyio
+
+    seen = []
+
+    class ThreadRecordingQueue:
+        def enqueue(self, job_id, params, trigger):
+            seen.append(threading.current_thread())
+            return "run000000003"
+
+    s = JobScheduler(db, ThreadRecordingQueue(), settings)
+    s.start()
+    try:
+        first = db.list_schedules()[0]
+        s._scheduler.get_job(f"schedule-{first.id}").modify(next_run_time=datetime.now(timezone.utc))
+        s._scheduler.wakeup()
+        with anyio.fail_after(5):
+            while not seen:
+                await anyio.sleep(0.05)
+        assert seen == [threading.main_thread()]
+    finally:
+        s.shutdown()

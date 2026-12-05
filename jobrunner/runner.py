@@ -7,6 +7,7 @@ becomes the Spark driver. Logs go to <state>/logs/<run_id>.log.
 
 import asyncio
 import json
+import logging
 import os
 import signal
 import time
@@ -19,6 +20,8 @@ from typing import AsyncIterator, Deque, Dict, List, Mapping, Optional, Set
 from jobrunner import jobs as jobs_module
 from jobrunner.config import Settings
 from jobrunner.db import ACTIVE_STATUSES, Db, RunRow, utc_now_iso
+
+logger = logging.getLogger(__name__)
 
 
 class RunQueue:
@@ -131,7 +134,23 @@ class RunQueue:
             run = self.db.get_run(run_id)
             if run is None or run.status != "QUEUED" or argv is None:
                 continue
-            await self._execute(run, argv)
+            try:
+                await self._execute(run, argv)
+            except Exception as e:  # one broken run (e.g. its log can't be opened) must not stop the queue
+                logger.exception("Run %s failed inside the job runner", run_id)
+                self._record_internal_error(run_id, e)
+                self._current = None
+                self._proc = None
+
+    def _record_internal_error(self, run_id: str, error: Exception) -> None:
+        try:
+            current = self.db.get_run(run_id)
+            if current is not None and (current.status in ACTIVE_STATUSES
+                                        or (current.status == "FAILED" and not current.message)):
+                self.db.update_run(run_id, status="FAILED", finished_at=current.finished_at or utc_now_iso(),
+                                   message=f"internal error: {type(error).__name__}")
+        except Exception:
+            logger.exception("Could not record the failure of run %s", run_id)
 
     async def _execute(self, run: RunRow, argv: List[str]) -> None:
         spec = jobs_module.JOBS[run.job_id]

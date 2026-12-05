@@ -255,16 +255,27 @@ def _table_exists(table_path: str) -> bool:
         return False
 
 
+def _plain_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """Data columns only, with a default index.
+
+    deltalake stores a non-default pandas index (any frame after a filter or drop_duplicates) as
+    an extra __index_level_N__ column; tables written before this fix may already hold one.
+    """
+    junk = [c for c in df.columns if str(c).startswith("__index_level_")]
+    return df.drop(columns=junk).reset_index(drop=True)
+
+
 def write_delta_table(
     df: pd.DataFrame,
     table_path: str,
     mode: str = "overwrite",
     partition_by: Optional[list] = None,
 ):
-    """Write a DataFrame to Delta."""
+    """Write a DataFrame to Delta. overwrite replaces the schema too (like Spark's overwriteSchema)."""
     if df is None or df.empty:
         logger.warning("Skipping write to %s (empty frame).", table_path)
         return
+    df = _plain_frame(df)
 
     if DELTA_ENGINE == "spark":
         _spark_write(df, table_path, mode, partition_by)
@@ -281,7 +292,8 @@ def write_delta_table(
             "partition_by": parts if parts else None,
         }
         try:
-            write_deltalake(table_path, df, schema_mode="merge", **kwargs)
+            schema_mode = "overwrite" if mode == "overwrite" else "merge"
+            write_deltalake(table_path, df, schema_mode=schema_mode, **kwargs)
         except TypeError:
             write_deltalake(table_path, df, **kwargs)
         except Exception:
@@ -362,6 +374,9 @@ def upsert_delta_table(
     for col in key_cols:
         if col not in df.columns:
             raise ValueError(f"Upsert key {col} missing from incoming frame for {table_path}")
+    # One row per key, last wins: a MERGE refuses several source rows for one target row,
+    # and the first write must not store duplicate keys either (same rule on both engines).
+    df = _plain_frame(df.drop_duplicates(subset=key_cols, keep="last"))
 
     if DELTA_ENGINE == "spark":
         return _spark_upsert(df, table_path, key_cols, partition_by)

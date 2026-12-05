@@ -138,7 +138,9 @@ class JobScheduler:
             args=[schedule.id], id=key, replace_existing=True,
         )
 
-    def _fire(self, schedule_id: int) -> None:
+    async def _fire(self, schedule_id: int) -> None:
+        # A coroutine on purpose: AsyncIOScheduler runs plain functions in a worker thread, and
+        # RunQueue.enqueue wakes the queue with an asyncio.Event, which is only safe on the loop.
         schedule = self.db.get_schedule(schedule_id)
         if schedule is None or not schedule.enabled:
             return

@@ -13,6 +13,11 @@ logger = logging.getLogger(__name__)
 
 MODEL_VERSION = "v2.0-return-gb"
 
+# Features that only exist for recent days (news ~7 days, NSE delivery % ~15 sessions).
+# Missing means "no news / no bhavcopy that day": filled with 0, never used to drop rows,
+# or the 5 years of price history would shrink to the last few days.
+SPARSE_FEATURES = ("avg_sentiment", "delivery_spike", "news_present")
+
 
 class StockPredictor:
     def __init__(self, model_type: str = "gradient_boosting"):
@@ -88,7 +93,8 @@ class StockPredictor:
         if not feat_cols:
             return {"status": "no_features"}
 
-        train_df = prepared.dropna(subset=feat_cols + ["fwd_return"])
+        dense_cols = [c for c in feat_cols if c not in SPARSE_FEATURES]
+        train_df = prepared.dropna(subset=dense_cols + ["fwd_return"])
         if len(train_df) < 80:
             logger.warning("Insufficient rows to train (%d).", len(train_df))
             return {"status": "insufficient_data", "rows": len(train_df)}

@@ -150,7 +150,13 @@ def transform_gold_portfolio_summary():
         logger.warning("No price data for portfolio summary.")
         return pd.DataFrame()
 
-    latest = df_prices.sort_values(["ticker", "date"]).groupby("ticker").last().reset_index()
+    # The whole latest row per ticker. groupby().last() would take each column's last *non-null*
+    # value and mix in older days (e.g. yesterday's sentiment when there is no news today).
+    latest = (
+        df_prices.sort_values(["ticker", "date"])
+        .drop_duplicates(subset=["ticker"], keep="last")
+        .reset_index(drop=True)
+    )
     summary_date = datetime.date.today().strftime("%Y-%m-%d")
     latest["summary_date"] = summary_date
     if "daily_return" in latest.columns:

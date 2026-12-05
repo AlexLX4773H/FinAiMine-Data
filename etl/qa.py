@@ -50,11 +50,13 @@ def run_qa() -> List[str]:
 
     preds = read_delta_table(TABLE_PATHS["gold_predictions"])
     if not preds.empty and not gold.empty and "as_of_date" in preds.columns:
-        last_feat = gold.sort_values("date").groupby("ticker")["date"].max()
-        merged = preds.merge(last_feat.rename("feat_date"), left_on="ticker", right_index=True, how="left")
-        mismatch = (merged["as_of_date"].astype(str) != merged["feat_date"].astype(str)).sum()
+        # Older predictions are kept on purpose (history): compare each ticker's latest one only.
+        last_feat = gold.groupby("ticker")["date"].max().astype(str)
+        last_pred = preds.assign(as_of_date=preds["as_of_date"].astype(str)).groupby("ticker")["as_of_date"].max()
+        stale = last_pred.to_frame().join(last_feat.rename("feat_date"), how="left")
+        mismatch = int((stale["as_of_date"] != stale["feat_date"]).sum())
         if mismatch:
-            issues.append(f"gold_predictions: {mismatch} rows as_of_date != last feature date")
+            issues.append(f"gold_predictions: {mismatch} tickers' latest as_of_date != last feature date")
 
     if issues:
         for msg in issues:
