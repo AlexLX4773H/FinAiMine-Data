@@ -5,6 +5,8 @@ from pathlib import Path
 
 import yaml
 
+from config import resources as r
+
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = yaml.safe_load((ROOT / "deploy/casaos/docker-compose.yml").read_text(encoding="utf-8"))
 CASA = yaml.safe_load((ROOT / "deploy/casaos/casaos-app.yml").read_text(encoding="utf-8"))
@@ -54,3 +56,95 @@ def test_job_app_gets_time_to_stop_cleanly():
     # Docker's default 10 s would kill the app before it finishes stopping a running job (20 s grace).
     for compose in (MAIN, CASA):
         assert compose["services"]["finaimine-jobs"]["stop_grace_period"] == "30s"
+
+
+# --------------------------------------------------------------------------- resource sizing
+
+SIZING_INPUTS = ["FINAIMINE_PROFILE", "FINAIMINE_CPUS", "FINAIMINE_MEMORY"]
+DOCKERFILE = (ROOT / "docker/Dockerfile").read_text(encoding="utf-8")
+
+
+def _dotenv(path):
+    """KEY=value lines of an env template (comments and blank lines skipped)."""
+    out = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            out[key.strip()] = value.split(" #")[0].strip()
+    return out
+
+
+def test_worker_reads_its_size_from_the_environment():
+    # Spark's Worker reads SPARK_WORKER_CORES / SPARK_WORKER_MEMORY itself, after the entrypoint sizes them.
+    for compose in (MAIN, CASA):
+        worker = compose["services"]["spark-worker"]
+        assert "--cores" not in worker["command"] and "--memory" not in worker["command"]
+        assert {"SPARK_WORKER_CORES", "SPARK_WORKER_MEMORY"} <= set(worker["environment"])
+
+
+def test_every_service_gets_the_sizing_inputs():
+    for compose in (MAIN, CASA):
+        for name, svc in compose["services"].items():
+            assert set(SIZING_INPUTS) <= set(svc["environment"]), name
+
+
+def test_main_compose_leaves_unset_sizes_to_the_entrypoint():
+    for name, svc in MAIN["services"].items():
+        for var, value in svc["environment"].items():
+            if var in r.SIZING_VARS or var in SIZING_INPUTS:
+                assert value == f"${{{var}:-}}", f"{name}.{var}"
+
+
+def test_main_compose_keeps_data_in_docker_volumes_unless_a_folder_is_given():
+    volumes = ["${FINAIMINE_WAREHOUSE_DIR:-finaimine-warehouse}:/data/delta_warehouse",
+               "${FINAIMINE_STATE_DIR:-finaimine-state}:/data/state"]
+    for name, svc in MAIN["services"].items():
+        assert svc["volumes"] == volumes, name
+    assert {"finaimine-warehouse", "finaimine-state"} <= set(MAIN["volumes"])
+
+
+def test_casaos_app_keeps_the_server_sizes():
+    svc = CASA["services"]
+    for name in ALWAYS_ON:
+        assert svc[name]["environment"]["FINAIMINE_PROFILE"] == "server-12g", name
+    for name in ("spark-master", "spark-worker", "spark-history"):
+        assert svc[name]["environment"]["SPARK_DAEMON_MEMORY"] == "512m", name
+    worker, jobs = svc["spark-worker"]["environment"], svc["finaimine-jobs"]["environment"]
+    assert (worker["SPARK_WORKER_CORES"], worker["SPARK_WORKER_MEMORY"]) == ("3", "4g")
+    assert (jobs["SPARK_DRIVER_MEMORY"], jobs["SPARK_EXECUTOR_MEMORY"], jobs["SPARK_SHUFFLE_PARTITIONS"]) == \
+        ("1536m", "3g", "6")
+
+
+def test_image_takes_sizing_and_user_ids_as_build_args():
+    args = re.findall(r"^ARG (\w+)", DOCKERFILE, re.MULTILINE)
+    assert {"APP_UID", "APP_GID", *SIZING_INPUTS, *r.SIZING_VARS} <= set(args)
+    # Sizing args come after the app is copied in, so changing one doesn't re-run pip.
+    copy_app = DOCKERFILE.index("COPY --chown=app:app . /app")
+    for var in [*SIZING_INPUTS, *r.SIZING_VARS]:
+        assert DOCKERFILE.index(f"ARG {var}") > copy_app, var
+    assert "config.resources --check" in DOCKERFILE
+    assert {"APP_UID", "APP_GID", "FINAIMINE_PROFILE"} <= set(MAIN["services"]["spark-master"]["build"]["args"])
+
+
+def test_entrypoint_sizes_spark_before_running_the_command():
+    entrypoint = (ROOT / "docker/entrypoint.sh").read_text(encoding="utf-8")
+    assert entrypoint.index("python -m config.resources --shell") < entrypoint.index('exec "$@"')
+
+
+def test_linux_env_template_is_the_server():
+    env = _dotenv(ROOT / "deploy/casaos/.env.example")
+    assert env["FINAIMINE_PROFILE"] == "server-12g"
+    assert env["FINAIMINE_WAREHOUSE_DIR"] == "/DATA/FinAiMine/delta_warehouse"
+    assert env["FINAIMINE_STATE_DIR"] == "/DATA/AppData/finaimine"
+    r.validate(env, {})
+
+
+def test_windows_env_template_is_the_laptop():
+    env = _dotenv(ROOT / "deploy/casaos/.env.windows.example")
+    assert env["FINAIMINE_PROFILE"] == "laptop-32g"
+    assert env["FINAIMINE_WAREHOUSE_DIR"] == "C:/FinAiMine/delta_warehouse"
+    assert env["FINAIMINE_STATE_DIR"] == ""  # SQLite and the writer lock stay in a Docker volume
+    assert env["SERVER_HOST"] == "localhost"
+    assert env["JOBRUNNER_PASSWORD"] == "" and env["JOBRUNNER_SECRET_KEY"] == ""
+    r.validate(env, {})

@@ -1,5 +1,9 @@
-# FinAiMine on CasaOS: Spark standalone cluster + command-line pipeline runner.
-# See docs/NEW_PLAN_01_SPARK_ON_CASAOS.md. Build first: docker compose build
+# FinAiMine with Docker: Spark standalone cluster + job app + command-line pipeline runner.
+# Works on Linux (the CasaOS server, a Linux PC) and on Windows with Docker Desktop.
+#   cp .env.example .env               (Linux)    copy .env.windows.example .env   (Windows)
+#   docker compose build && docker compose up -d
+# Spark sizes come from .env, else the image's build args, else FINAIMINE_PROFILE (auto = measured from
+# the machine when each container starts; see config/resources.py and the README's "Resources and sizing").
 name: finaimine
 
 x-finaimine: &finaimine
@@ -8,9 +12,13 @@ x-finaimine: &finaimine
   environment: &base-env
     TZ: Asia/Kolkata
     SPARK_PUBLIC_DNS: ${SERVER_HOST:-localhost}
+    FINAIMINE_PROFILE: ${FINAIMINE_PROFILE:-}
+    FINAIMINE_CPUS: ${FINAIMINE_CPUS:-}
+    FINAIMINE_MEMORY: ${FINAIMINE_MEMORY:-}
   volumes:
-    - ${FINAIMINE_WAREHOUSE_DIR:-/DATA/FinAiMine/delta_warehouse}:/data/delta_warehouse
-    - ${FINAIMINE_STATE_DIR:-/DATA/AppData/finaimine}:/data/state
+    # A folder path binds that folder; left empty, the data goes in a Docker volume.
+    - ${FINAIMINE_WAREHOUSE_DIR:-finaimine-warehouse}:/data/delta_warehouse
+    - ${FINAIMINE_STATE_DIR:-finaimine-state}:/data/state
   networks: [finaimine]
 
 services:
@@ -19,12 +27,16 @@ services:
     build:
       context: ../..
       dockerfile: docker/Dockerfile
+      args:
+        APP_UID: ${APP_UID:-1000}
+        APP_GID: ${APP_GID:-1000}
+        FINAIMINE_PROFILE: ${FINAIMINE_PROFILE:-auto}
     hostname: spark-master
     command: ["spark-class", "org.apache.spark.deploy.master.Master",
               "--host", "spark-master", "--port", "7077", "--webui-port", "9080"]
     environment:
       <<: *base-env
-      SPARK_DAEMON_MEMORY: ${SPARK_DAEMON_MEMORY:-512m}
+      SPARK_DAEMON_MEMORY: ${SPARK_DAEMON_MEMORY:-}
     ports: ["9080:9080"]
     restart: unless-stopped
     healthcheck:
@@ -38,13 +50,15 @@ services:
     hostname: spark-worker
     depends_on:
       spark-master: { condition: service_healthy }
+    # Cores and memory: SPARK_WORKER_CORES / SPARK_WORKER_MEMORY, set by the entrypoint.
     command: ["spark-class", "org.apache.spark.deploy.worker.Worker",
-              "--cores", "${SPARK_WORKER_CORES:-2}", "--memory", "${SPARK_WORKER_MEMORY:-3g}",
               "--webui-port", "9081", "--work-dir", "/data/state/spark-work",
               "spark://spark-master:7077"]
     environment:
       <<: *base-env
-      SPARK_DAEMON_MEMORY: ${SPARK_DAEMON_MEMORY:-512m}
+      SPARK_DAEMON_MEMORY: ${SPARK_DAEMON_MEMORY:-}
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-}
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-}
       SPARK_WORKER_OPTS: "-Dspark.worker.cleanup.enabled=true -Dspark.worker.cleanup.appDataTtl=86400"
     ports: ["9081:9081"]
     restart: unless-stopped
@@ -60,7 +74,7 @@ services:
     command: ["spark-class", "org.apache.spark.deploy.history.HistoryServer"]
     environment:
       <<: *base-env
-      SPARK_DAEMON_MEMORY: ${SPARK_DAEMON_MEMORY:-512m}
+      SPARK_DAEMON_MEMORY: ${SPARK_DAEMON_MEMORY:-}
       SPARK_HISTORY_OPTS: >-
         -Dspark.history.fs.logDirectory=file:///data/state/spark-events
         -Dspark.history.ui.port=9180
@@ -93,9 +107,9 @@ services:
       SPARK_DRIVER_HOST: auto
       SPARK_DRIVER_BIND_ADDRESS: 0.0.0.0
       SPARK_UI_PORT: "9041"
-      SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-1g}
-      SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-2g}
-      SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-8}
+      SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-}
+      SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-}
+      SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-}
       SPARK_EVENT_LOG_DIR: file:///data/state/spark-events
     ports: ["9041:9041"]
 
@@ -117,9 +131,9 @@ services:
       SPARK_DRIVER_HOST: auto
       SPARK_DRIVER_BIND_ADDRESS: 0.0.0.0
       SPARK_UI_PORT: "9040"
-      SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-1g}
-      SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-2g}
-      SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-8}
+      SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-}
+      SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-}
+      SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-}
       SPARK_EVENT_LOG_DIR: file:///data/state/spark-events
       JOBRUNNER_STATE_DIR: /data/state
       JOBRUNNER_REPO_DIR: /app
@@ -134,6 +148,11 @@ services:
 
 networks:
   finaimine: {}
+
+# Used when FINAIMINE_WAREHOUSE_DIR / FINAIMINE_STATE_DIR are empty (Windows keeps its job state here).
+volumes:
+  finaimine-warehouse: {}
+  finaimine-state: {}
 
 x-casaos:
   architectures: [amd64, arm64]

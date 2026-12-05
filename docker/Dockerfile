@@ -36,10 +36,43 @@ RUN JARS="$(python -c 'import os, pyspark; print(os.path.join(os.path.dirname(py
 ENV SPARK_HOME=/usr/local/lib/python3.12/site-packages/pyspark
 ENV PATH="${SPARK_HOME}/bin:${PATH}"
 
-RUN groupadd -g 1000 app && useradd -u 1000 -g 1000 -m app \
+# The user the containers run as. On a Linux PC whose user isn't 1000, build with
+#   --build-arg APP_UID=$(id -u) --build-arg APP_GID=$(id -g)
+# so the bind-mounted data folders stay writable. (Windows / Docker Desktop: keep the defaults.)
+ARG APP_UID=1000
+ARG APP_GID=1000
+RUN groupadd -o -g "${APP_GID}" app && useradd -o -u "${APP_UID}" -g "${APP_GID}" -m app \
  && mkdir -p /data/state /data/delta_warehouse && chown -R app:app /data \
  && chown app:app /app
 COPY --chown=app:app . /app
+
+# Resource defaults baked into the image (after the copy, so changing one doesn't re-run pip).
+# Empty = decide when the container starts. Runtime settings (.env, CasaOS) still win over these.
+#   FINAIMINE_PROFILE: auto (measure the host) | server-12g | laptop-32g
+#   FINAIMINE_CPUS / FINAIMINE_MEMORY: what "auto" may use in total, e.g. 8 / 16g
+#   SPARK_*: fixed sizes, e.g. --build-arg SPARK_WORKER_MEMORY=6g
+ARG FINAIMINE_PROFILE=auto
+ARG FINAIMINE_CPUS=
+ARG FINAIMINE_MEMORY=
+ARG SPARK_WORKER_CORES=
+ARG SPARK_WORKER_MEMORY=
+ARG SPARK_EXECUTOR_MEMORY=
+ARG SPARK_DRIVER_MEMORY=
+ARG SPARK_DAEMON_MEMORY=
+ARG SPARK_SHUFFLE_PARTITIONS=
+RUN mkdir -p /etc/finaimine \
+ && printf '%s\n' "# Written by docker build from --build-arg; see config/resources.py" \
+      "FINAIMINE_PROFILE=${FINAIMINE_PROFILE}" \
+      "FINAIMINE_CPUS=${FINAIMINE_CPUS}" \
+      "FINAIMINE_MEMORY=${FINAIMINE_MEMORY}" \
+      "SPARK_WORKER_CORES=${SPARK_WORKER_CORES}" \
+      "SPARK_WORKER_MEMORY=${SPARK_WORKER_MEMORY}" \
+      "SPARK_EXECUTOR_MEMORY=${SPARK_EXECUTOR_MEMORY}" \
+      "SPARK_DRIVER_MEMORY=${SPARK_DRIVER_MEMORY}" \
+      "SPARK_DAEMON_MEMORY=${SPARK_DAEMON_MEMORY}" \
+      "SPARK_SHUFFLE_PARTITIONS=${SPARK_SHUFFLE_PARTITIONS}" \
+      > /etc/finaimine/build.env \
+ && env -i PATH="$PATH" python -m config.resources --check
 USER app
 
 ENTRYPOINT ["/usr/bin/tini", "--", "sh", "/app/docker/entrypoint.sh"]
