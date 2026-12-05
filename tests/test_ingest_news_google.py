@@ -89,3 +89,27 @@ def test_fetch_google_news_stops_after_rate_limit(monkeypatch, caplog):
     assert ingest_news.fetch_google_news(["TCS.NS", "INFY.NS", "ITC.NS"], pause_s=0) == []
     assert len(calls) == 1
     assert "skipping the remaining 2 tickers" in caplog.text
+
+
+def test_an_article_fetched_for_two_tickers_is_kept_for_both(monkeypatch, tmp_path):
+    """Google News returns the same story for TCS and INFY: each ticker's sentiment needs its row."""
+    from config import spark_config
+    from config.spark_config import read_delta_table
+
+    monkeypatch.setattr(spark_config, "DELTA_ENGINE", "deltalake")  # tmp_path isn't visible to a Spark cluster
+
+    def article(ticker):
+        return {"ticker": ticker, "headline": "TCS and Infosys win deals", "source": "GoogleNews:Mint",
+                "url": "https://news.google.com/shared", "published_at": "2026-12-01T10:00:00+00:00",
+                "published_at_ist": "2026-12-01T15:30:00+05:30", "content": "c"}
+
+    monkeypatch.setitem(ingest_news.TABLE_PATHS, "bronze_news", str(tmp_path / "news"))
+    monkeypatch.setattr(ingest_news, "fetch_rss_news", lambda names: [])
+    monkeypatch.setattr(ingest_news, "fetch_google_news", lambda names: [article("TCS.NS"), article("INFY.NS")])
+    monkeypatch.setattr(ingest_news, "fetch_yfinance_news", lambda ticker: [])
+    monkeypatch.setattr(ingest_news, "GOOGLE_NEWS_RSS_ENABLED", True)
+    monkeypatch.setattr(ingest_news, "NEWSAPI_KEY", "")
+    for run in ("r1", "r2"):  # the second run MERGEs into the table the first one created
+        ingest_news.run_ingest_news(tickers=["TCS.NS", "INFY.NS"], run_id=run)
+    stored = read_delta_table(str(tmp_path / "news"))
+    assert sorted(stored["ticker"]) == ["INFY.NS", "TCS.NS"]

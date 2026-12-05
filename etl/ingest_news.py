@@ -1,11 +1,13 @@
 """
 Bronze news: Indian RSS first, yfinance fallback, optional NewsAPI.
-MERGE on (url) when present else (ticker, headline, published_at).
+MERGE on (ticker, url) when present else (ticker, headline, published_at).
 IST applied to published_at_ist only.
 """
 
 import datetime
+import functools
 import logging
+import re
 import time
 import xml.etree.ElementTree as ET
 from typing import List, Optional
@@ -76,23 +78,34 @@ def _stamp_times(published_raw) -> tuple:
     return dt.isoformat(), dt.astimezone(IST).isoformat()
 
 
+_LONG_SYMBOL = 6
+
+
+@functools.lru_cache(maxsize=None)
+def _symbol_pattern(symbol: str) -> "re.Pattern[str]":
+    """Where an NSE symbol is really named in upper-cased text.
+
+    Short symbols (BEL, ITC, LT, TCS, M&M) must be a whole word, so "below", "switch" or
+    "results" never match. Long ones may be written with spaces or hyphens ("HDFC Bank",
+    "Bajaj-Auto", "Dr Reddy's") and may run on into the company name ("Hero MotoCorp",
+    "Asian Paints"), but must still start a word ("Torrent" is not TRENT).
+    """
+    chars = [c for c in symbol.upper() if c.isalnum() or c == "&"]
+    start = r"(?<![A-Z0-9&])"
+    if len(chars) >= _LONG_SYMBOL:
+        return re.compile(start + r"[\s\-]?".join(re.escape(c) for c in chars))
+    return re.compile(start + "".join(re.escape(c) for c in chars) + r"(?![A-Z0-9&])")
+
+
 def _match_ticker(text: str, tickers: List[str]) -> str:
+    """The first tracked equity named in the text, else MARKET (no guessing from name fragments)."""
     blob = (text or "").upper()
-    best = "MARKET"
     for ticker in tickers:
         if ticker.startswith("^"):
             continue
-        symbol = ticker_to_nse_symbol(ticker)
-        # Word-ish match: RELIANCE, TCS, HDFCBANK
-        token = symbol.replace("-", " ")
-        if symbol in blob.replace(" ", "") or f" {token} " in f" {blob} ":
+        if _symbol_pattern(ticker_to_nse_symbol(ticker)).search(blob):
             return ticker
-        name_hint = symbol[:4]
-        if len(symbol) >= 5 and symbol in blob:
-            return ticker
-        if name_hint and name_hint in blob and ticker.endswith(".NS"):
-            best = ticker if best == "MARKET" else best
-    return best
+    return "MARKET"
 
 
 def fetch_rss_news(tickers: List[str]) -> List[dict]:
@@ -263,10 +276,14 @@ def fetch_yfinance_news(ticker: str) -> List[dict]:
     return articles
 
 
+URL_KEYS = ["ticker", "url"]  # one story can be fetched for several tickers; each keeps its row
+NO_URL_KEYS = ["ticker", "headline", "published_at"]
+
+
 def _news_keys(df: pd.DataFrame) -> List[str]:
     if "url" in df.columns and df["url"].fillna("").str.len().gt(0).any():
-        return ["url"]
-    return ["ticker", "headline", "published_at"]
+        return URL_KEYS
+    return NO_URL_KEYS
 
 
 def run_ingest_news(tickers: Optional[List[str]] = None, run_id: Optional[str] = None):
@@ -298,13 +315,13 @@ def run_ingest_news(tickers: Optional[List[str]] = None, run_id: Optional[str] =
     df["source"] = article_sources
 
     key_cols = _news_keys(df)
-    if key_cols == ["url"]:
+    if key_cols == URL_KEYS:
         with_url = df[df["url"].str.len() > 0]
         without = df[df["url"].str.len() == 0]
         if not with_url.empty:
-            upsert_delta_table(with_url, TABLE_PATHS["bronze_news"], key_cols=["url"])
+            upsert_delta_table(with_url, TABLE_PATHS["bronze_news"], key_cols=URL_KEYS)
         if not without.empty:
-            upsert_delta_table(without, TABLE_PATHS["bronze_news"], key_cols=["ticker", "headline", "published_at"])
+            upsert_delta_table(without, TABLE_PATHS["bronze_news"], key_cols=NO_URL_KEYS)
     else:
         upsert_delta_table(df, TABLE_PATHS["bronze_news"], key_cols=key_cols)
 

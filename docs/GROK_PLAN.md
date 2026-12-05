@@ -100,7 +100,7 @@ Paths stay as they already are in `TABLE_PATHS`. Do **not** introduce `_in` suff
 |-------|-------------|--------|
 | `bronze/prices` | `(ticker, date, source)` | Raw OHLCV; keep both `close` and `adj_close`. Include dividends/splits if present. `period` default 5y on first run, then incremental. |
 | `bronze/bhavcopy` | `(symbol, series, bhav_date)` | Official NSE EOD + `delivery_qty`, `delivery_pct`. |
-| `bronze/news` | `(url)` else `(ticker, headline, published_at)` | RSS first; yfinance news fallback. Store `published_at` UTC + `published_at_ist`. |
+| `bronze/news` | `(ticker, url)` else `(ticker, headline, published_at)` (one story fetched for several tickers keeps a row per ticker) | RSS first; yfinance news fallback. Store `published_at` UTC + `published_at_ist`. |
 | `bronze/fundamentals` | `(ticker, period, source)` | yfinance (income/balance/ratios). FMP optional later. |
 | `bronze/mutual_funds` | `(scheme_code, date)` | mftool NAV. |
 

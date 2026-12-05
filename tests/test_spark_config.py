@@ -65,3 +65,57 @@ def test_schema_casts_only_mismatched_shared_columns():
     casts = spark_config.schema_casts(source, target)
     assert list(casts) == ["v"]
     assert isinstance(casts["v"], T.DoubleType)
+
+
+def test_deltalake_upsert_keeps_one_row_per_key_when_the_batch_repeats_a_key(monkeypatch, tmp_path):
+    monkeypatch.setattr(spark_config, "DELTA_ENGINE", "deltalake")
+    path = str(tmp_path / "t")
+    spark_config.upsert_delta_table(pd.DataFrame({"k": ["a", "b"], "v": [1.0, 2.0]}), path, key_cols=["k"])
+    spark_config.upsert_delta_table(pd.DataFrame({"k": ["b", "b", "c"], "v": [20.0, 21.0, 3.0]}), path,
+                                    key_cols=["k"])
+    out = spark_config.read_delta_table(path).sort_values("k")
+    assert out["k"].tolist() == ["a", "b", "c"]
+    assert out["v"].tolist() == [1.0, 21.0, 3.0]  # last write wins, as on the Spark engine
+
+
+def test_deltalake_upsert_dedupes_the_first_write_too(monkeypatch, tmp_path):
+    monkeypatch.setattr(spark_config, "DELTA_ENGINE", "deltalake")
+    path = str(tmp_path / "t")
+    spark_config.upsert_delta_table(pd.DataFrame({"k": ["a", "a"], "v": [1.0, 2.0]}), path, key_cols=["k"])
+    assert spark_config.read_delta_table(path)["v"].tolist() == [2.0]
+
+
+def _columns(path):
+    from deltalake import DeltaTable
+
+    return [f.name for f in DeltaTable(path).schema().fields]
+
+
+def test_deltalake_write_never_stores_the_pandas_index(monkeypatch, tmp_path):
+    monkeypatch.setattr(spark_config, "DELTA_ENGINE", "deltalake")
+    df = pd.DataFrame({"k": ["a", "b", "c"], "v": [1.0, 2.0, 3.0]})
+    filtered = df[df["v"] > 1.0]  # a filtered frame has a non-default index
+    spark_config.write_delta_table(filtered, str(tmp_path / "w"))
+    spark_config.upsert_delta_table(filtered, str(tmp_path / "u"), key_cols=["k"])
+    spark_config.upsert_delta_table(df[df["v"] < 3.0], str(tmp_path / "u"), key_cols=["k"])
+    assert _columns(str(tmp_path / "w")) == ["k", "v"]
+    assert _columns(str(tmp_path / "u")) == ["k", "v"]
+
+
+def test_deltalake_write_drops_index_columns_read_back_from_an_older_table(monkeypatch, tmp_path):
+    monkeypatch.setattr(spark_config, "DELTA_ENGINE", "deltalake")
+    old = pd.DataFrame({"k": ["a"], "v": [1.0], "__index_level_0__": [7]})
+    spark_config.write_delta_table(old, str(tmp_path / "t"))
+    assert _columns(str(tmp_path / "t")) == ["k", "v"]
+
+
+def test_deltalake_overwrite_replaces_the_schema_like_spark(monkeypatch, tmp_path):
+    """Silver/Gold are rebuilt by overwrite: a column whose type changed must not break the rebuild."""
+    monkeypatch.setattr(spark_config, "DELTA_ENGINE", "deltalake")
+    monkeypatch.setattr(spark_config, "get_spark", lambda *a, **k: None)  # no Spark fallback on a PC
+    path = str(tmp_path / "t")
+    spark_config.write_delta_table(pd.DataFrame({"k": ["a"], "n": [1], "gone": ["x"]}), path)
+    spark_config.write_delta_table(pd.DataFrame({"k": ["b", "c"], "n": [1.5, np.nan]}), path)
+    out = spark_config.read_delta_table(path).sort_values("k")
+    assert list(out.columns) == ["k", "n"]
+    assert out["n"].iloc[0] == 1.5 and pd.isna(out["n"].iloc[1])
