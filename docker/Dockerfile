@@ -60,6 +60,8 @@ ARG SPARK_EXECUTOR_MEMORY=
 ARG SPARK_DRIVER_MEMORY=
 ARG SPARK_DAEMON_MEMORY=
 ARG SPARK_SHUFFLE_PARTITIONS=
+ARG INTERACTIVE_SPARK_CORES=
+ARG INTERACTIVE_SPARK_MEMORY=
 RUN mkdir -p /etc/finaimine \
  && printf '%s\n' "# Written by docker build from --build-arg; see config/resources.py" \
       "FINAIMINE_PROFILE=${FINAIMINE_PROFILE}" \
@@ -71,6 +73,8 @@ RUN mkdir -p /etc/finaimine \
       "SPARK_DRIVER_MEMORY=${SPARK_DRIVER_MEMORY}" \
       "SPARK_DAEMON_MEMORY=${SPARK_DAEMON_MEMORY}" \
       "SPARK_SHUFFLE_PARTITIONS=${SPARK_SHUFFLE_PARTITIONS}" \
+      "INTERACTIVE_SPARK_CORES=${INTERACTIVE_SPARK_CORES}" \
+      "INTERACTIVE_SPARK_MEMORY=${INTERACTIVE_SPARK_MEMORY}" \
       > /etc/finaimine/build.env \
  && env -i PATH="$PATH" python -m config.resources --check
 USER app

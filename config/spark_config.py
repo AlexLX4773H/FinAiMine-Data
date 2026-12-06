@@ -29,6 +29,7 @@ from config.settings import (
     SPARK_EXECUTOR_MEMORY,
     SPARK_MASTER,
     SPARK_SHUFFLE_PARTITIONS,
+    SPARK_SQL_WAREHOUSE_DIR,
     SPARK_UI_PORT,
 )
 
@@ -87,7 +88,7 @@ def get_spark(required: bool = False):
             .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
             .config("spark.driver.memory", SPARK_DRIVER_MEMORY)
             .config("spark.executor.memory", SPARK_EXECUTOR_MEMORY)
-            .config("spark.sql.warehouse.dir", str(DELTA_WAREHOUSE_PATH))
+            .config("spark.sql.warehouse.dir", SPARK_SQL_WAREHOUSE_DIR)
             .config("spark.driver.host", resolve_driver_host(SPARK_DRIVER_HOST))
             .config("spark.driver.bindAddress", SPARK_DRIVER_BIND_ADDRESS)
             .config("spark.ui.port", str(SPARK_UI_PORT))

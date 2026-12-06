@@ -30,8 +30,12 @@ SIZING_VARS = (
     "SPARK_DRIVER_MEMORY",
     "SPARK_DAEMON_MEMORY",
     "SPARK_SHUFFLE_PARTITIONS",
+    # Notebooks and the SQL editor: a local[N] Spark of their own (NEW_PLAN_04).
+    "INTERACTIVE_SPARK_CORES",
+    "INTERACTIVE_SPARK_MEMORY",
 )
-MEMORY_VARS = {"SPARK_WORKER_MEMORY", "SPARK_EXECUTOR_MEMORY", "SPARK_DRIVER_MEMORY", "SPARK_DAEMON_MEMORY"}
+MEMORY_VARS = {"SPARK_WORKER_MEMORY", "SPARK_EXECUTOR_MEMORY", "SPARK_DRIVER_MEMORY", "SPARK_DAEMON_MEMORY",
+               "INTERACTIVE_SPARK_MEMORY"}
 BUILD_DEFAULTS_PATH = Path("/etc/finaimine/build.env")
 # Set by `--shell`: "VAR=value ..." for the sizes the entrypoint derived (not given in the environment), so a
 # later run in the same container still reports where each value really came from.
@@ -46,6 +50,8 @@ PROFILES: Dict[str, Dict[str, str]] = {
         "SPARK_DRIVER_MEMORY": "1536m",
         "SPARK_DAEMON_MEMORY": "512m",
         "SPARK_SHUFFLE_PARTITIONS": "6",
+        "INTERACTIVE_SPARK_CORES": "1",
+        "INTERACTIVE_SPARK_MEMORY": "1g",
     },
     # The laptop: i9-9980HK (8 cores / 16 threads), 32 GB; Docker Desktop set to 20 GB and 12 CPUs.
     "laptop-32g": {
@@ -55,6 +61,9 @@ PROFILES: Dict[str, Dict[str, str]] = {
         "SPARK_DRIVER_MEMORY": "3g",
         "SPARK_DAEMON_MEMORY": "1g",
         "SPARK_SHUFFLE_PARTITIONS": "24",
+        # 1536m is what fits beside a running job in Docker Desktop's 20 GB.
+        "INTERACTIVE_SPARK_CORES": "4",
+        "INTERACTIVE_SPARK_MEMORY": "1536m",
     },
 }
 
@@ -112,8 +121,10 @@ def auto_plan(host: Host, cpus: Optional[int] = None, memory_mib: Optional[int] 
 
     daemon = 1024 if memory_mib >= 16384 else 512
     driver = min(4096, max(1024, _floor_to(memory_mib * 0.15, 256)))
+    # One interactive session (a notebook or the SQL editor) may run next to a job.
+    interactive = max(512, min(3072, _floor_to(memory_mib * 0.10, 256)))
     # 2 x driver: the driver container also holds the job's Python/pandas next to its JVM.
-    worker = max(1024, _floor_to(memory_mib - 3 * daemon - 2 * driver, 512))
+    worker = max(1024, _floor_to(memory_mib - 3 * daemon - 2 * driver - interactive, 512))
     executor = max(512, _floor_to(worker * 0.8, 256))
     return {
         "SPARK_WORKER_CORES": str(cpus),
@@ -122,6 +133,8 @@ def auto_plan(host: Host, cpus: Optional[int] = None, memory_mib: Optional[int] 
         "SPARK_DRIVER_MEMORY": format_mib(driver),
         "SPARK_DAEMON_MEMORY": format_mib(daemon),
         "SPARK_SHUFFLE_PARTITIONS": str(2 * cpus),
+        "INTERACTIVE_SPARK_CORES": str(max(1, cpus // 4)),
+        "INTERACTIVE_SPARK_MEMORY": format_mib(interactive),
     }
 
 
@@ -241,7 +254,8 @@ def _warnings(values: Mapping[str, str], host: Optional[Host]) -> List[str]:
             "Lower SPARK_EXECUTOR_MEMORY or raise SPARK_WORKER_MEMORY."
         )
     if host is not None:
-        need = 3 * mib["SPARK_DAEMON_MEMORY"] + 2 * mib["SPARK_DRIVER_MEMORY"] + mib["SPARK_WORKER_MEMORY"]
+        need = (3 * mib["SPARK_DAEMON_MEMORY"] + 2 * mib["SPARK_DRIVER_MEMORY"] + mib["SPARK_WORKER_MEMORY"]
+                + mib["INTERACTIVE_SPARK_MEMORY"])
         if need > host.memory_mib:
             seen, wanted = _gb(host.memory_mib), _gb(need)
             if host.kind == "docker-desktop":
