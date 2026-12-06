@@ -27,6 +27,7 @@ def settings(tmp_path):
         lock_wait_s=600,
         spark_master_ui_url="http://spark-master:9080",
         server_host="localhost",
+        username="admin",
     )
 
 

@@ -1,6 +1,7 @@
 """Job runner settings from environment variables (validated; secrets are never echoed)."""
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -21,6 +22,7 @@ class Settings:
     sql_idle_min: int = 20
     sql_timeout_s: int = 300
     sql_max_rows: int = 1000
+    username: str = "admin"
 
     @property
     def db_path(self) -> Path:
@@ -55,6 +57,17 @@ class Settings:
         return self.state_dir / "notebook_runs"
 
 
+_USERNAME_RE = re.compile(r"[a-z0-9._-]{3,32}")
+
+
+def normalize_username(name: str) -> str:
+    """Trim and lowercase a username; raise ValueError if it is not 3-32 of a-z, 0-9, dot, underscore, hyphen."""
+    cleaned = name.strip().lower()
+    if not _USERNAME_RE.fullmatch(cleaned):
+        raise ValueError("Usernames are 3–32 characters: a–z, 0–9, dot, underscore, hyphen.")
+    return cleaned
+
+
 def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
     raw = (env.get(name) or "").strip() or str(default)
     try:
@@ -74,6 +87,11 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
     secret_key = env.get("JOBRUNNER_SECRET_KEY") or ""
     if len(secret_key) < 32:
         raise ValueError("JOBRUNNER_SECRET_KEY must be set and at least 32 characters")
+    try:
+        username = normalize_username((env.get("JOBRUNNER_USERNAME") or "").strip() or "admin")
+    except ValueError:
+        raise ValueError(
+            "JOBRUNNER_USERNAME must be 3–32 characters: a–z, 0–9, dot, underscore, hyphen") from None
     return Settings(
         password=password,
         secret_key=secret_key,
@@ -87,4 +105,5 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         sql_idle_min=_positive_int(env, "JOBRUNNER_SQL_IDLE_MIN", 20),
         sql_timeout_s=_positive_int(env, "JOBRUNNER_SQL_TIMEOUT_S", 300),
         sql_max_rows=_positive_int(env, "JOBRUNNER_SQL_MAX_ROWS", 1000),
+        username=username,
     )

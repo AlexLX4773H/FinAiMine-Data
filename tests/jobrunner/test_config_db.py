@@ -49,6 +49,28 @@ def test_load_settings_sql_editor_limits():
         load_settings({**base, "JOBRUNNER_SQL_MAX_ROWS": "0"})
 
 
+BASE = {"JOBRUNNER_PASSWORD": "p" * 12, "JOBRUNNER_SECRET_KEY": "k" * 32}
+
+
+def test_username_defaults_to_admin():
+    assert load_settings(BASE).username == "admin"
+
+
+def test_username_is_trimmed_and_lowercased():
+    assert load_settings({**BASE, "JOBRUNNER_USERNAME": "  Admin.LX "}).username == "admin.lx"
+
+
+@pytest.mark.parametrize("bad", ["ab", "a" * 33, "has space", "émile", "x/y"])
+def test_bad_username_is_refused(bad):
+    with pytest.raises(ValueError, match="JOBRUNNER_USERNAME") as err:
+        load_settings({**BASE, "JOBRUNNER_USERNAME": bad})
+    assert bad not in str(err.value)  # the message names the variable, never the value
+
+
+def test_password_with_hash_sign_is_kept_whole():
+    assert load_settings({**BASE, "JOBRUNNER_PASSWORD": "finaimineDataLX#1"}).password == "finaimineDataLX#1"
+
+
 def test_run_roundtrip(db):
     db.insert_run(RunRow(id="r1", job_id="qa_checks", params={"a": "1"}, status="QUEUED",
                          trigger="manual", queued_at="2026-12-02T13:30:00+00:00", log_path="/x/r1.log"))
