@@ -40,10 +40,11 @@ READ_KEYWORDS = {"SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "VALUE
 QUERY_KEYWORDS = {"SELECT", "WITH", "VALUES"}  # these may not hide a write inside them
 _WRITE_WORD = re.compile(r"\b(INSERT|MERGE|UPDATE|DELETE|CREATE|DROP|ALTER|TRUNCATE|OVERWRITE)\b", re.IGNORECASE)
 _FIRST_WORD = re.compile(r"^[\s(]*([A-Za-z]+)")
-# Run a shell command per row (TRANSFORM ... USING 'cmd'); join's USING (cols) is not followed by a string.
-_SCRIPT_TRANSFORM = re.compile(r"\bUSING\s*(''|\"\")|\bROW\s+FORMAT\b", re.IGNORECASE)
+# Run a shell command per row (TRANSFORM ... USING 'cmd'); join's USING (cols) is not followed by a string
+# (a raw string, r'cmd', keeps its r in the masked form).
+_SCRIPT_TRANSFORM = re.compile(r"\bUSING\s*r?(''|\"\")|\bROW\s+FORMAT\b", re.IGNORECASE)
 # Call Java by name, directly or through IDENTIFIER(...), which can build any function name from strings.
-_JAVA_CALL = re.compile(r"\bIDENTIFIER\s*\(|\b(reflect|java_method|try_reflect|xpath\w*)\s*\(", re.IGNORECASE)
+_JAVA_CALL = re.compile(r"\bIDENTIFIER\s*\(|\b(reflect|java_method|try_reflect|call_function|xpath\w*)\s*\(", re.IGNORECASE)
 
 
 class ReadOnlyError(ValueError):

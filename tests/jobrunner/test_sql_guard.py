@@ -73,6 +73,9 @@ def test_split_strips_comments_and_keeps_strings():
     "SELECT java_method /* c */ ('a', 'b')",
     "SELECT TRANSFORM(a) USING 'it''s' FROM t",
     "SELECT TRANSFORM(a) USING \"it\\\"s\" FROM t",
+    "SELECT TRANSFORM(a) USING r'cat' FROM t",
+    'SELECT TRANSFORM(a) USING R"cat" FROM t',
+    "SELECT call_function('java_method', 'a', 'b')",
 ])
 def test_blocked_features_are_refused(sql):
     with pytest.raises(BlockedFeatureError, match=re.escape(BLOCKED_MESSAGE)):
@@ -88,6 +91,7 @@ def test_blocked_features_are_refused(sql):
     "SELECT `my reflect col` FROM t",
     'SELECT "reflect(" AS s',
     "SELECT 1 -- java_method('a', 'b')",
+    "SELECT * FROM a JOIN b USING (id) WHERE r = ''",
 ])
 def test_ordinary_queries_still_pass(sql):
     assert check_read_only(sql)
