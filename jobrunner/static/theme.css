@@ -129,6 +129,9 @@ tbody.folder:not(.is-open) > tr:not(.folder-head) { display: none; }
   margin: 20px 0 8px; font-size: 12px; font-weight: 500; color: var(--silver-dim);
   text-transform: uppercase; letter-spacing: 0.12em;
 }
+.ddl { margin: 8px 0; }
+.ddl-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.ddl-code { max-height: 420px; margin: 0; white-space: pre; }
 .dot-col { width: 28px; }
 .actions-col { text-align: right; width: 1%; }
 .job-title { font-weight: 600; }

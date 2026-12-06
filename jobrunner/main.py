@@ -32,7 +32,6 @@ from jobrunner.jobs import JOBS, VIEWS, available_jobs, groups_for_view, validat
 from jobrunner.pages import Web
 from jobrunner.scheduler import format_ist
 from jobrunner.spark_status import fetch_cluster_status
-from jobrunner.tables import preview, table_infos, tables_by_layer
 
 HERE = Path(__file__).resolve().parent
 IST = ZoneInfo("Asia/Kolkata")
@@ -378,26 +377,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             raise HTTPException(status_code=404, detail="No such schedule")
         return RedirectResponse(f"/runs/{scheduler.run_now(schedule_id)}", status_code=303)
 
-    # ------------------------------------------------------------ tables & settings
-    @app.get("/tables", dependencies=logged_in)
-    def tables_page(request: Request):
-        from config.settings import TABLE_PATHS
-
-        return render(request, "tables.html", active="/tables", layers=tables_by_layer(table_infos(TABLE_PATHS)))
-
-    @app.get("/tables/{name}/preview", dependencies=logged_in)
-    def table_preview(request: Request, name: str):
-        from config.settings import TABLE_PATHS
-
-        if name not in TABLE_PATHS:
-            raise HTTPException(status_code=404, detail="No such table")
-        try:
-            df = preview(TABLE_PATHS[name])
-        except Exception:
-            return PlainTextResponse("This table can't be read yet.", status_code=404)
-        rows = [["" if v is None else str(v) for v in row] for row in df.itertuples(index=False)]
-        return render(request, "partials/table_preview.html", columns=[str(c) for c in df.columns], rows=rows)
-
+    # ------------------------------------------------------------ settings (tables: pages/catalog.py)
     @app.get("/settings", dependencies=logged_in)
     def settings_page(request: Request):
         from config import settings as cfg
@@ -420,8 +400,10 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return {"running": queue.current_run_id, "queue": queue.queue_length,
                 "spark": asdict(fetch_cluster_status(settings.spark_master_ui_url))}
 
+    from jobrunner.pages import catalog as catalog_pages
     from jobrunner.pages import pipelines as pipelines_pages
 
     web = Web(settings=settings, db=db, queue=queue, scheduler=scheduler, render=render, templates=templates)
+    catalog_pages.register(app, web)
     pipelines_pages.register(app, web)
     return app

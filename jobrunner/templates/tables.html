@@ -23,7 +23,11 @@
           <td class="nowrap">{{ t.last_commit_utc|when }} IST</td>
           <td>{{ t.last_operation or '—' }}</td>
           <td class="num nowrap">{{ t.size_mb }} MB</td>
-          <td class="actions-col nowrap"><button class="btn btn-ghost btn-sm" hx-get="/tables/{{ t.name }}/preview" hx-target="#preview-{{ t.name }}" hx-swap="innerHTML">Preview</button></td>
+          <td class="actions-col nowrap">
+            {% for action, label in (('preview', 'Preview'), ('schema', 'Schema'), ('history', 'History'), ('ddl', 'CREATE')) %}
+            <button class="btn btn-ghost btn-sm" hx-get="/tables/{{ t.name }}/{{ action }}" hx-target="#preview-{{ t.name }}" hx-swap="innerHTML">{{ label }}</button>
+            {% endfor %}
+          </td>
         {% else %}
           <td class="num muted">—</td><td class="num muted">—</td><td class="muted">not created yet</td><td class="muted">—</td><td class="num muted">—</td><td></td>
         {% endif %}

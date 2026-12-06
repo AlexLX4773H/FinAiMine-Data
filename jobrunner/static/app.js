@@ -111,6 +111,33 @@
     initFolders(event.detail && event.detail.target ? event.detail.target : document);
   });
 
+  // Copy buttons: data-copy="#id" copies that element's text. Plain-http LAN pages have no
+  // navigator.clipboard, so fall back to a selected textarea + execCommand.
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { toast("Copied", false); },
+                                                function () { toast("Could not copy", true); });
+      return;
+    }
+    var area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.className = "sr-only";
+    document.body.appendChild(area);
+    area.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    document.body.removeChild(area);
+    toast(ok ? "Copied" : "Could not copy", !ok);
+  }
+
+  document.body.addEventListener("click", function (event) {
+    var button = event.target.closest ? event.target.closest("[data-copy]") : null;
+    if (!button) return;
+    var source = document.querySelector(button.getAttribute("data-copy"));
+    if (source) copyText(source.textContent);
+  });
+
   var toastTimer = null;
   function toast(message, isError) {
     var box = document.getElementById("toast");

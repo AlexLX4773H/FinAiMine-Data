@@ -1,0 +1,9 @@
+<div class="preview-scroll">
+  <table class="table small">
+    <thead><tr><th class="num">Version</th><th>When</th><th>Operation</th><th>Parameters</th></tr></thead>
+    <tbody>
+    {% for e in entries %}<tr><td class="num">{{ e.version }}</td><td class="nowrap">{{ e.timestamp_utc|time }} IST</td><td>{{ e.operation }}</td><td class="mono small">{{ e.parameters }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="muted small">The last {{ entries|length }} versions, newest first.</p>
