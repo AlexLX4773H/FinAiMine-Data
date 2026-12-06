@@ -355,3 +355,10 @@ textarea:focus { border-color: var(--gold); outline: none; box-shadow: 0 0 0 2px
 .sql-history-error { overflow-wrap: anywhere; }
 .pill-sql-ready span, .pill-sql-busy, .pill-sql-busy span { color: var(--gold); }
 .pill-sql-starting { color: var(--silver); }
+
+/* ---------------------------------------------------------------- workspace: jobs as notebooks (NEW_PLAN_04) */
+.job-nb-link { display: inline-flex; margin-left: 8px; vertical-align: -2px; border-radius: 4px; }
+.job-nb-link img { display: block; }
+.job-nb-link:hover { text-decoration: none; background: var(--surface-2); }
+.job-nb-script { opacity: 0.75; }
+.nb-source { margin: 0; padding: 12px 14px; white-space: pre; overflow-x: auto; max-height: 75vh; }

@@ -12,7 +12,16 @@
 <tr class="job-row">
   <td class="dot-col"><span class="dot dot-{{ state }}" aria-hidden="true"></span></td>
   <td>
-    <div class="job-title">{{ spec.title }}</div>
+    {% set nbi = job_notebook(spec) %}
+    <div class="job-title">{{ spec.title }}
+      {%- if nbi.convertible %}
+      <a class="job-nb-link" href="/jobs/{{ spec.id }}/notebook" title="Open as notebook"
+         aria-label="Open {{ spec.title }} as a notebook"><img src="/static/notebook.svg" alt="" width="16" height="16"></a>
+      {%- else %}
+      <a class="job-nb-link job-nb-script" href="/jobs/{{ spec.id }}/notebook" title="Script only — view source"
+         aria-label="View the source of {{ spec.title }} (script only)"><img src="/static/script.svg" alt="" width="16" height="16"></a>
+      {%- endif %}
+    </div>
     <div class="muted small">{{ spec.description }}</div>
     {% if spec.params %}
     <details class="options">

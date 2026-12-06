@@ -32,6 +32,7 @@ from jobrunner import targets
 from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
 from jobrunner.jobs import JOBS, VIEWS, available_jobs, groups_for_view, validate_params
 from jobrunner.labels import STATUS_LABELS
+from jobrunner.notebook_view import inspect_job
 from jobrunner.pipelines import run_steps as pipeline_steps
 from jobrunner.pages import Web
 from jobrunner.scheduler import format_ist
@@ -198,6 +199,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters.update(time=fmt_time, when=fmt_when, duration=fmt_duration, logclass=log_class)
     templates.env.globals.update(status_label=status_label, nav=nav_sections(settings),
+                                 job_notebook=lambda spec: inspect_job(spec, settings.repo_dir),
                                  links={"master": settings.link_master, "history": settings.link_history,
                                         "live": settings.link_live})
     limiter = LoginRateLimiter()
@@ -442,6 +444,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                 "spark": asdict(fetch_cluster_status(settings.spark_master_ui_url))}
 
     from jobrunner.pages import catalog as catalog_pages
+    from jobrunner.pages import job_notebooks as job_notebook_pages
     from jobrunner.pages import notebooks as notebook_pages
     from jobrunner.pages import pipelines as pipelines_pages
     from jobrunner.pages import sql as sql_pages
@@ -452,4 +455,5 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     notebook_pages.register(app, web)
     pipelines_pages.register(app, web)
     sql_pages.register(app, web)
+    job_notebook_pages.register(app, web)
     return app
