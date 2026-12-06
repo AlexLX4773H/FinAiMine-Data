@@ -130,7 +130,8 @@ Then follow **Route A** or **Route B**.
    | Value | Change to |
    |-------|-----------|
    | `192.168.1.50` (3 places: `SPARK_PUBLIC_DNS`, `SERVER_HOST`, the icon address) | The server's LAN IP |
-   | `JOBRUNNER_PASSWORD` | The job app's login password, 12 or more characters |
+   | `JOBRUNNER_USERNAME` | The admin's user name (3 to 32 characters; `admin` if you leave it) |
+   | `JOBRUNNER_PASSWORD` | The admin's login password, 12 or more characters |
    | `JOBRUNNER_SECRET_KEY` | The random secret from step 1 (32 or more characters) |
    | `NEWSAPI_KEY`, `FMP_KEY` | Optional; leave empty |
 
@@ -146,7 +147,7 @@ Then follow **Route A** or **Route B**.
 ```bash
 cd /DATA/AppData/finaimine-src/deploy/casaos
 cp .env.example .env
-nano .env      # SERVER_HOST = the LAN IP; JOBRUNNER_PASSWORD (12+ characters); JOBRUNNER_SECRET_KEY = the secret
+nano .env      # SERVER_HOST = the LAN IP; JOBRUNNER_USERNAME; JOBRUNNER_PASSWORD (12+ characters); JOBRUNNER_SECRET_KEY = the secret
 docker compose up -d
 docker compose ps   # after a minute, all four services show "healthy"
 ```
@@ -155,7 +156,7 @@ docker compose ps   # after a minute, all four services show "healthy"
 
 ### 3. First run (both routes)
 
-Open **http://&lt;server-ip&gt;:8090** and log in with `JOBRUNNER_PASSWORD`. Then:
+Open **http://&lt;server-ip&gt;:8090** and log in with `JOBRUNNER_USERNAME` (`admin` unless you changed it) and `JOBRUNNER_PASSWORD`. Then:
 
 1. The top bar should show **Spark ● 1 worker**.
 2. Run **Spark smoke test**. It should end with ✓ Succeeded.
@@ -229,6 +230,7 @@ The server is the only writer. To read the tables from your PC (notebooks, FinAi
 | Symptom | Fix |
 |---------|-----|
 | CasaOS install fails with "pull access denied" / "image not found" | The image isn't on the server: `docker images finaimine-data` must list it. Rebuild (step 1), then install again. |
+| Locked out of the job app | Check `JOBRUNNER_USERNAME` and `JOBRUNNER_PASSWORD` in `.env` (Route A: in the app's settings in CasaOS), then run `docker compose up -d` (Route A: save the settings). The admin comes only from there; the Users page can't reset the admin. |
 | `finaimine-jobs` keeps restarting | Check its logs (see **Monitor it**). Usually `JOBRUNNER_PASSWORD` (12+ characters) or `JOBRUNNER_SECRET_KEY` (32+) is empty: Route A in the app's settings, Route B in `.env`. |
 | Top bar shows **Spark ○ offline** | `docker ps --filter name=finaimine`: start the stopped Spark containers (CasaOS, or `docker start`). |
 | `Permission denied` under `/data` | `sudo chown -R 1000:1000 /DATA/FinAiMine /DATA/AppData/finaimine` |
@@ -255,7 +257,7 @@ The same [`deploy/casaos/docker-compose.yml`](deploy/casaos/docker-compose.yml) 
    mkdir C:\FinAiMine\delta_warehouse, C:\FinAiMine\notebooks
    cd deploy\casaos
    copy .env.windows.example .env
-   notepad .env      # JOBRUNNER_PASSWORD (12+ characters) and JOBRUNNER_SECRET_KEY (32+)
+   notepad .env      # JOBRUNNER_USERNAME, JOBRUNNER_PASSWORD (12+ characters) and JOBRUNNER_SECRET_KEY (32+)
    ```
 3. **Build and start:**
 
@@ -264,7 +266,7 @@ The same [`deploy/casaos/docker-compose.yml`](deploy/casaos/docker-compose.yml) 
    docker compose up -d
    docker compose ps    # after a minute, all five services show "healthy"
    ```
-4. Open **http://localhost:8090**, then follow [First run](#3-first-run-both-routes).
+4. Open **http://localhost:8090** and log in with `JOBRUNNER_USERNAME` and `JOBRUNNER_PASSWORD`, then follow [First run](#3-first-run-both-routes).
 
 Where the data goes:
 - **Your notebooks** go in `C:\FinAiMine\notebooks`, so you can open, copy and back them up from Windows Explorer.
@@ -289,7 +291,7 @@ In `.env`, set:
 - `SERVER_HOST=localhost`.
 - `APP_UID` and `APP_GID`: the output of `id -u` and `id -g`, so the containers can write to your folders.
 - `FINAIMINE_PROFILE`: `auto`, or `laptop-32g` on a 32 GB / 16-thread machine.
-- The two `JOBRUNNER_*` values.
+- The three `JOBRUNNER_*` values: `JOBRUNNER_USERNAME`, `JOBRUNNER_PASSWORD` and `JOBRUNNER_SECRET_KEY`.
 
 ---
 
@@ -299,7 +301,7 @@ The job app is also a small personal Databricks. Its sidebar has the sections **
 
 | Page | What you do there |
 |------|-------------------|
-| **Notebooks** | Your `.ipynb` notebooks as a folder tree, with **New notebook** and **New folder**. **Open** edits a notebook in JupyterLab inside the app; **Open in new tab ↗** goes to JupyterLab itself on **:8888**. JupyterLab asks once for the same password as the app. **▶ Run** runs the saved notebook as a job on the Spark cluster. The executed notebook, with its outputs, is on the run's **Notebook output** tab. |
+| **Notebooks** | Your `.ipynb` notebooks as a folder tree, with **New notebook** and **New folder**. **Open** edits a notebook in JupyterLab inside the app; **Open in new tab ↗** goes to JupyterLab itself on **:8888**. JupyterLab uses the app's login, with no separate password; only contributors and the admin get in (see [Users and roles](#users-and-roles)). **▶ Run** runs the saved notebook as a job on the Spark cluster. The executed notebook, with its outputs, is on the run's **Notebook output** tab. |
 | **Tables** | Bronze, Silver and Gold folders. Each table has **Preview**, **Schema**, **History**, **CREATE** (the table's statement, with a Copy button) and **Query ↗**, which opens the SQL editor. |
 | **SQL editor** | Spark SQL over the tables (details below). |
 | **Pipelines** | The three built-in pipelines, plus your own: an ordered list of jobs and notebooks. The steps run in order, and the first failure stops the rest; the steps after it show ↷ Skipped. Schedule a pipeline on **Schedules** like any job. |
@@ -342,6 +344,37 @@ When the folder is empty, the app puts `Getting started.ipynb` in it.
 - Stop the workspace container while you don't need JupyterLab: `docker compose stop finaimine-workspace`. The SQL editor runs inside `finaimine-jobs`, so it keeps working.
 
 The design: [`docs/NEW_PLAN_04_WORKSPACE.md`](docs/NEW_PLAN_04_WORKSPACE.md).
+
+---
+
+## Users and roles
+
+Everyone logs in with a username and a password. There is exactly one **admin**, set in `.env` (`JOBRUNNER_USERNAME` and `JOBRUNNER_PASSWORD`). The admin adds the other users on the **Users** page (**Compute** in the sidebar, admin only). The admin isn't stored in the app: it can't be edited, disabled or deleted there, and changing either value in `.env` logs the admin out.
+
+**After upgrading to this version everyone logs in again, now with a username.**
+
+Each role includes everything the roles above it in this table can do:
+
+| Role | Can do |
+|------|--------|
+| **Reader** | See every page (jobs, runs and logs, tables, schedules, pipelines, notebook outputs, settings); run read-only SQL; download CSV |
+| **Writer** | Run existing jobs, pipelines and notebooks (with parameters); **Run now** on a schedule; stop runs |
+| **Contributor** | Create and edit pipelines, schedules and notebooks, and delete pipelines; write code in JupyterLab (which can also delete notebooks) |
+| **Admin** | Everything, plus the **Users** page |
+
+**Adding a user.** Log in as the admin, open **Users**, and fill in the user name (3 to 32 characters: a to z, 0 to 9, dot, underscore, hyphen), the role and a password (12 to 256 characters, typed twice). On the same page the admin can change a role, reset a password, disable or delete a user. Every user can change their own password on the **Account** page (top bar). Runs and SQL queries show who started them ("by *name*").
+
+**Give Contributor only to people you'd trust as admin.** A contributor's notebooks, pipelines and JupyterLab code run as the app's own user, so they can get around every other role. Readers and writers can't run code except in the SQL editor, which is locked down for them.
+
+**Known limits:**
+- A contributor can run any code as the app user, so they could get around the roles.
+- JupyterLab checks who you are when a tab connects. A contributor you disable, delete or demote keeps a tab they already have open, and any code it's running, until it reconnects. Restart JupyterLab (`docker compose restart finaimine-workspace`) to cut them off at once.
+- JupyterLab's own **File > Log Out** doesn't end your app session. Use the app's **Log out**.
+- The Spark pages (:9080, :9081, :9180, :9040) can be viewed by anyone on your network, read-only (the "kill" links are off).
+- The SQL editor blocks every known way to run commands or read files. An unknown Spark trick that runs a command would still run as the app user. A file read alone no longer reveals the admin password or the signing key.
+- There's no email reset, no forced password change at first login and no audit log beyond "started by". If the admin forgets the password, change it in `.env`.
+
+The design: [`docs/NEW_PLAN_05_USERS_AND_ROLES.md`](docs/NEW_PLAN_05_USERS_AND_ROLES.md).
 
 ---
 
@@ -474,7 +507,8 @@ The main ones. The full lists are in [`.env.example`](.env.example) (the `.venv`
 | `TRACKED_MF_SCHEMES` | 8 AMFI schemes | Comma-separated scheme codes |
 | `NEWSAPI_KEY`, `FMP_KEY` | empty | Optional API keys |
 | `GOOGLE_NEWS_RSS_ENABLED` | `true` | Per-ticker Google News |
-| `JOBRUNNER_PASSWORD`, `JOBRUNNER_SECRET_KEY` | — | Job app login (Docker only; required there) |
+| `JOBRUNNER_USERNAME` | `admin` | The admin's user name for the job app (Docker only) |
+| `JOBRUNNER_PASSWORD`, `JOBRUNNER_SECRET_KEY` | — | The admin's password and the key that signs sessions (Docker only; required there) |
 | `FINAIMINE_PROFILE` | `auto` | Docker: Spark sizes for this machine: `server-12g`, `laptop-32g` or `auto` ([Resources and sizing](#resources-and-sizing)) |
 | `FINAIMINE_CPUS`, `FINAIMINE_MEMORY` | measured | Docker, `auto` only: how much FinAiMine may use in total |
 | `FINAIMINE_WAREHOUSE_DIR`, `FINAIMINE_STATE_DIR` | Docker volumes | Docker: host folders for the tables and the job state |
@@ -492,4 +526,5 @@ The main ones. The full lists are in [`.env.example`](.env.example) (the `.venv`
 | [`docs/NEW_PLAN_02_DATA_APIS.md`](docs/NEW_PLAN_02_DATA_APIS.md) | Which APIs are free or paid — implemented |
 | [`docs/NEW_PLAN_03_JOB_RUNNER_UI.md`](docs/NEW_PLAN_03_JOB_RUNNER_UI.md) | The job app — implemented |
 | [`docs/NEW_PLAN_04_WORKSPACE.md`](docs/NEW_PLAN_04_WORKSPACE.md) | Workspace: notebooks, SQL editor, catalog, pipelines — implemented |
+| [`docs/NEW_PLAN_05_USERS_AND_ROLES.md`](docs/NEW_PLAN_05_USERS_AND_ROLES.md) | Usernames, an admin from `.env`, admin-managed users with roles — implemented |
 | `docs/plan.md`, `docs/INDIAN_STOCKS_DELTA_PLAN.md`, `docs/PYSPARK_JUPYTERLAB_SETUP_PLAN.md` | Older plans, kept for history; don't follow them for table names, the Spark catalog class or the model target |
