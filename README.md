@@ -50,7 +50,7 @@ Every source the pipeline uses is **free and needs no key**: yfinance, nselib (N
 
 ### What gets installed
 
-**One image** (`finaimine-data`, built from [`docker/Dockerfile`](docker/Dockerfile)) runs **four containers** that stay up:
+**One image** (`finaimine-data`, built from [`docker/Dockerfile`](docker/Dockerfile)) runs **five containers** that stay up:
 
 | Container | Port(s) | What it is |
 |-----------|---------|------------|
@@ -58,6 +58,7 @@ Every source the pipeline uses is **free and needs no key**: yfinance, nselib (N
 | `spark-master` | 9080 | Spark cluster manager and its dashboard |
 | `spark-worker` | 9081 | Does the Spark work |
 | `spark-history` | 9180 | Spark History Server: every finished job |
+| `finaimine-workspace` | **8888** | JupyterLab for your notebooks; the app's Notebooks page shows it in a frame ([Workspace](#workspace-notebooks-sql-editor-and-pipelines)) |
 
 Two compose files describe these same containers. **Use one of them, not both**, because they'd fight over the same names and ports:
 
@@ -73,7 +74,8 @@ Data lives outside the containers, so it survives restarts, rebuilds and reinsta
 | Host folder | In the containers | Holds |
 |-------------|-------------------|-------|
 | `/DATA/FinAiMine/delta_warehouse` | `/data/delta_warehouse` | The Delta tables |
-| `/DATA/AppData/finaimine` | `/data/state` | Job history (`jobrunner.db`), run logs, Spark event logs, trained models, the writer lock |
+| `/DATA/AppData/finaimine` | `/data/state` | Job history (`jobrunner.db`), run logs, Spark event logs, trained models, the writer lock, executed notebooks |
+| `/DATA/FinAiMine/notebooks` | `/data/notebooks` | Your notebooks (shared by the app and JupyterLab) |
 
 Sized for the current server (Intel i5-4590T, 4 cores, 12 GB RAM, ~3 GB already used by other apps) by the `server-12g` profile: Spark gets 3 cores and peaks around 7 GB while a job runs, and about 1 GB when idle. Another machine uses another profile or `auto`; see [Resources and sizing](#resources-and-sizing).
 
@@ -86,7 +88,7 @@ CasaOS can't build Docker images, so the image is built from the command line.
 ```bash
 lsb_release -ds; uname -m; nproc; free -h; df -h /DATA
 docker version --format '{{.Server.Version}}'; docker compose version
-sudo ss -tulpn | grep -E ':(8090|9040|9041|9080|9081|9180)\b' || echo "ports free"
+sudo ss -tulpn | grep -E ':(8090|8888|9040|9041|9080|9081|9180)\b' || echo "ports free"
 ```
 
 If another CasaOS app already uses one of the ports, change both numbers of that port in the compose file you use.
@@ -94,7 +96,7 @@ If another CasaOS app already uses one of the ports, change both numbers of that
 **Create the data folders.** The containers run as user id 1000:
 
 ```bash
-sudo mkdir -p /DATA/FinAiMine/delta_warehouse /DATA/AppData/finaimine /DATA/AppData/finaimine-src
+sudo mkdir -p /DATA/FinAiMine/delta_warehouse /DATA/FinAiMine/notebooks /DATA/AppData/finaimine /DATA/AppData/finaimine-src
 sudo chown -R 1000:1000 /DATA/FinAiMine /DATA/AppData/finaimine /DATA/AppData/finaimine-src
 ```
 
@@ -247,10 +249,10 @@ The same [`deploy/casaos/docker-compose.yml`](deploy/casaos/docker-compose.yml) 
 ### Windows (Docker Desktop): the i9-9980HK / 32 GB laptop
 
 1. **Give Docker Desktop enough of the laptop.** Its default of about 2 GB is too little for Spark. Go to Docker Desktop → **Settings** → **Resources** → **Advanced** and set **Memory 20 GB**, **CPUs 12**, **Swap 4 GB**, then click **Apply & restart**. That leaves about 12 GB and 4 threads for Windows, your editor and a browser. Check it with `docker info --format "{{.NCPU}} CPUs, {{.MemTotal}} bytes"`.
-2. **Create the warehouse folder and the settings file:**
+2. **Create the warehouse and notebook folders and the settings file:**
 
    ```powershell
-   mkdir C:\FinAiMine\delta_warehouse
+   mkdir C:\FinAiMine\delta_warehouse, C:\FinAiMine\notebooks
    cd deploy\casaos
    copy .env.windows.example .env
    notepad .env      # JOBRUNNER_PASSWORD (12+ characters) and JOBRUNNER_SECRET_KEY (32+)
@@ -260,11 +262,12 @@ The same [`deploy/casaos/docker-compose.yml`](deploy/casaos/docker-compose.yml) 
    ```powershell
    docker compose build
    docker compose up -d
-   docker compose ps    # after a minute, all four services show "healthy"
+   docker compose ps    # after a minute, all five services show "healthy"
    ```
 4. Open **http://localhost:8090**, then follow [First run](#3-first-run-both-routes).
 
 Where the data goes:
+- **Your notebooks** go in `C:\FinAiMine\notebooks`, so you can open, copy and back them up from Windows Explorer.
 - **The Delta tables** go in `C:\FinAiMine\delta_warehouse`, so Windows tools can read them. To read them from notebooks, point this repo's own `.env` at that folder: `DELTA_WAREHOUSE_PATH=C:/FinAiMine/delta_warehouse`. Don't run the `.venv` pipeline against that folder while Docker is writing to it.
 - **Job history, logs and the writer lock** stay in the `finaimine_finaimine-state` Docker volume. SQLite and file locks are unreliable on Windows-folder mounts.
 - **If Docker can't mount `C:\FinAiMine`**, add it under **Settings** → **Resources** → **File sharing**.
@@ -282,10 +285,63 @@ docker compose build && docker compose up -d
 
 In `.env`, set:
 - `FINAIMINE_WAREHOUSE_DIR` and `FINAIMINE_STATE_DIR`: folders you own, or leave both empty to use Docker volumes.
+- `FINAIMINE_NOTEBOOKS_DIR`: a folder you own for your notebooks, or empty to use the repo's `notebooks/` folder.
 - `SERVER_HOST=localhost`.
 - `APP_UID` and `APP_GID`: the output of `id -u` and `id -g`, so the containers can write to your folders.
 - `FINAIMINE_PROFILE`: `auto`, or `laptop-32g` on a 32 GB / 16-thread machine.
 - The two `JOBRUNNER_*` values.
+
+---
+
+## Workspace: notebooks, SQL editor and pipelines
+
+The job app is also a small personal Databricks. Its sidebar has the sections **Workspace**, **Data**, **Workflows** and **Compute**.
+
+| Page | What you do there |
+|------|-------------------|
+| **Notebooks** | Your `.ipynb` notebooks as a folder tree, with **New notebook** and **New folder**. **Open** edits a notebook in JupyterLab inside the app; **Open in new tab ↗** goes to JupyterLab itself on **:8888**. JupyterLab asks once for the same password as the app. **▶ Run** runs the saved notebook as a job on the Spark cluster. The executed notebook, with its outputs, is on the run's **Notebook output** tab. |
+| **Tables** | Bronze, Silver and Gold folders. Each table has **Preview**, **Schema**, **History**, **CREATE** (the table's statement, with a Copy button) and **Query ↗**, which opens the SQL editor. |
+| **SQL editor** | Spark SQL over the tables (details below). |
+| **Pipelines** | The three built-in pipelines, plus your own: an ordered list of jobs and notebooks. The steps run in order, and the first failure stops the rest; the steps after it show ↷ Skipped. Schedule a pipeline on **Schedules** like any job. |
+| **Jobs** | The 📓 icon opens a job's code as a read-only notebook, built from its `.py` file so it always matches what runs. **Copy to workspace** saves an editable copy under `Jobs (copies)/` in your notebook folder. A dimmed `{ }` icon means the job is script only. |
+
+**The shared notebook folder.** Notebooks live in a host folder, not inside a container: `/DATA/FinAiMine/notebooks` on the server and `C:\FinAiMine\notebooks` on Windows, set by `FINAIMINE_NOTEBOOKS_DIR`. If you leave it empty, the repo's own `notebooks/` folder is used. Both `finaimine-jobs` and `finaimine-workspace` mount it at `/data/notebooks`. On Linux the folder must belong to `APP_UID` (1000 unless you changed it):
+
+```bash
+sudo mkdir -p /DATA/FinAiMine/notebooks && sudo chown -R 1000:1000 /DATA/FinAiMine/notebooks
+```
+
+When the folder is empty, the app puts `Getting started.ipynb` in it.
+
+**In a notebook:**
+- **`spark` is ready to use.** The session starts the first time a cell uses it, not when the notebook opens. In JupyterLab it's a small local Spark (sizes below); a notebook run as a job or a pipeline step uses the cluster, like every job.
+- **`%%sql`** runs a cell as Spark SQL and shows up to 1,000 rows. `%%sql 50` shows 50.
+- **Table names** are `bronze.*`, `silver.*` and `gold.*`, for example `bronze.prices`, `silver.news` and `gold.stock_features`: the same names as in the SQL editor and the CREATE statements.
+- **Parameters.** Tag one cell `parameters` (in JupyterLab: the right sidebar, **Common Tools** → **Cell Tags**). The values you type in a run's or a pipeline step's **Parameters** box, one `key=value` per line, are added after that cell as strings (papermill's `-r`).
+- **Save before you run** (Ctrl+S): a run uses the notebook as saved.
+
+**The SQL editor** only reads. It runs `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN` and `VALUES`, and refuses anything else with "To change data, use a notebook."
+- **Running:** Ctrl+Enter runs the query. If text is selected, only the selection runs. Clicking a table or column name in the side panel puts it in the editor.
+- **Results:** at most `JOBRUNNER_SQL_MAX_ROWS` rows are shown (1,000 by default), and **⤓ CSV** downloads them.
+- **Stopping:** a query stops after `JOBRUNNER_SQL_TIMEOUT_S` seconds (300 by default); **■ Cancel** stops it sooner. One query runs at a time.
+- **The engine:** the **SQL** pill in the top bar shows its state. It starts with the first query, which can take a minute, and stops after `JOBRUNNER_SQL_IDLE_MIN` quiet minutes (20 by default) to give its memory back.
+- **History:** the last 50 queries are listed under the editor.
+
+**Memory.** JupyterLab notebooks and the SQL editor each get their own small local Spark and never use the cluster, so they don't hold up jobs. Each one gets:
+
+| Profile | Cores | Memory |
+|---------|-------|--------|
+| `server-12g` | 1 | 1g |
+| `laptop-32g` | 4 | 1536m |
+| `auto` | a quarter of the worker's cores (at least 1) | 10% of the memory budget, from 512m to 3g |
+
+`INTERACTIVE_SPARK_CORES` and `INTERACTIVE_SPARK_MEMORY` override these. JupyterLab stops a notebook's kernel after 20 idle minutes, and that frees its Spark.
+
+**If the server (`server-12g`) runs short of memory** while a job runs next to a query or a notebook, do one of these:
+- Set `INTERACTIVE_SPARK_MEMORY=768m` (in `.env`, or in the CasaOS settings for Route A).
+- Stop the workspace container while you don't need JupyterLab: `docker compose stop finaimine-workspace`. The SQL editor runs inside `finaimine-jobs`, so it keeps working.
+
+The design: [`docs/NEW_PLAN_04_WORKSPACE.md`](docs/NEW_PLAN_04_WORKSPACE.md).
 
 ---
 
@@ -399,7 +455,8 @@ Start them with `jupyter lab`.
 | `etl/` | One module per ingest source, the Silver and Gold transforms, QA checks |
 | `models/` | The return model and training |
 | `scripts/` | `check_sources`, `spark_smoke_test`, `delta_maintenance` |
-| `jobrunner/` | The job app: FastAPI, HTMX templates, black/gold/silver theme, queue, scheduler |
+| `jobrunner/` | The job app: FastAPI, HTMX templates, black/gold/silver theme, queue, scheduler, pipelines, notebooks, SQL editor |
+| `workspace/` | Code that runs inside notebooks and the SQL editor's kernel: the lazy `spark`, `%%sql`, table names, the example notebook |
 | `docker/`, `deploy/casaos/` | The image and the compose stack (server, Windows laptop, Linux PC), with an `.env` template for each |
 | `tests/` | pytest suite (`tests/jobrunner/` for the job app) |
 | `notebooks/` | Exploration only; ETL code stays in `etl/` |
@@ -421,6 +478,9 @@ The main ones. The full lists are in [`.env.example`](.env.example) (the `.venv`
 | `FINAIMINE_PROFILE` | `auto` | Docker: Spark sizes for this machine: `server-12g`, `laptop-32g` or `auto` ([Resources and sizing](#resources-and-sizing)) |
 | `FINAIMINE_CPUS`, `FINAIMINE_MEMORY` | measured | Docker, `auto` only: how much FinAiMine may use in total |
 | `FINAIMINE_WAREHOUSE_DIR`, `FINAIMINE_STATE_DIR` | Docker volumes | Docker: host folders for the tables and the job state |
+| `FINAIMINE_NOTEBOOKS_DIR` | the repo's `notebooks/` | Docker: the host folder for your notebooks ([Workspace](#workspace-notebooks-sql-editor-and-pipelines)) |
+| `INTERACTIVE_SPARK_CORES`, `INTERACTIVE_SPARK_MEMORY` | from the profile | Docker: the local Spark of each notebook and of the SQL editor |
+| `JOBRUNNER_SQL_IDLE_MIN`, `JOBRUNNER_SQL_TIMEOUT_S`, `JOBRUNNER_SQL_MAX_ROWS` | `20`, `300`, `1000` | Docker: when the SQL engine stops, how long a query may run, how many rows are shown |
 | `APP_UID`, `APP_GID` | `1000` | Docker build: the user the containers run as (match your Linux user) |
 
 ## Docs
@@ -431,5 +491,5 @@ The main ones. The full lists are in [`.env.example`](.env.example) (the `.venv`
 | [`docs/NEW_PLAN_01_SPARK_ON_CASAOS.md`](docs/NEW_PLAN_01_SPARK_ON_CASAOS.md) | Spark cluster on CasaOS — implemented |
 | [`docs/NEW_PLAN_02_DATA_APIS.md`](docs/NEW_PLAN_02_DATA_APIS.md) | Which APIs are free or paid — implemented |
 | [`docs/NEW_PLAN_03_JOB_RUNNER_UI.md`](docs/NEW_PLAN_03_JOB_RUNNER_UI.md) | The job app — implemented |
-| [`docs/NEW_PLAN_04_WORKSPACE.md`](docs/NEW_PLAN_04_WORKSPACE.md) | Workspace: notebooks, SQL editor, catalog, pipelines — planned |
+| [`docs/NEW_PLAN_04_WORKSPACE.md`](docs/NEW_PLAN_04_WORKSPACE.md) | Workspace: notebooks, SQL editor, catalog, pipelines — implemented |
 | `docs/plan.md`, `docs/INDIAN_STOCKS_DELTA_PLAN.md`, `docs/PYSPARK_JUPYTERLAB_SETUP_PLAN.md` | Older plans, kept for history; don't follow them for table names, the Spark catalog class or the model target |

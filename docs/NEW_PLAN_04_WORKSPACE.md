@@ -1,6 +1,16 @@
 # FinAiMine Workspace (notebooks · SQL · catalog · pipelines) — Implementation Plan
 
-> 🆕 **NEW PLAN** · Status: **planned** (2026-12-06, design approved) · Branch `feat/workspace` · Order: 01 → 03 → **04**
+> 🆕 **NEW PLAN** · Status: **implemented** (2026-12-06) on `feat/workspace`; the container and Docker Desktop checks (open boxes in Tasks 1, 4–8 and Task 10 Steps 3–5) are still to do · Order: 01 → 03 → **04**
+>
+> **Changed while implementing** (the code is the reference):
+> - The SQL kernel runs only the statements the guard approved. The guard reads raw strings (`r'…'`) and a leading `(` the way Spark does. The CSV download puts `'` before a cell that starts with `= + - @` unless the cell is a plain number, so negative numbers stay numbers.
+> - **SQL editor:**
+>   - Cancel also cancels the query's Spark job group. A query that times out keeps its kernel; replies from older queries are ignored.
+>   - An engine that can't start says so on the query.
+> - **Pipelines:** a notebook step's file is checked when the step starts, so a scheduled pipeline whose notebook was moved fails at that step. A job whose module is missing from the checkout counts as unknown.
+> - **Run page:** the Log and Notebook output tabs are links (`?tab=output`). The step names of a pipeline run come from its snapshot, so the run of a renamed or deleted pipeline still reads right.
+> - **Job notebooks:** comments between two cells go to the cell below. The Run cell keeps the comments at the top of the `__main__` block.
+> - **Tests:** the pipeline-runner tests and a real IPython-kernel test also run on Windows.
 >
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax for tracking. Every task ends with a test run and a commit.
 
@@ -165,8 +175,8 @@ The theme tokens and component rules are NEW_PLAN_03's, unchanged.
 
 ## Task 0: This plan in the repo
 
-- [ ] **Step 1:** Add this file and link it in the README's docs table (the row next to `NEW_PLAN_03`).
-- [ ] **Step 2: Commit**
+- [x] **Step 1:** Add this file and link it in the README's docs table (the row next to `NEW_PLAN_03`).
+- [x] **Step 2: Commit**
 ```bash
 git add docs/NEW_PLAN_04_WORKSPACE.md README.md
 git commit -m "docs: NEW_PLAN_04 workspace plan (notebooks, SQL, catalog, pipelines)"
@@ -197,7 +207,7 @@ git commit -m "docs: NEW_PLAN_04 workspace plan (notebooks, SQL, catalog, pipeli
   - a folder is any element with `data-folder="<page>:<id>"`, containing a `button.folder-toggle[aria-expanded]`
   - CSS hides a closed folder's body: `tbody.folder:not(.is-open) > tr:not(.folder-head)` and `.folder:not(.is-open) > .folder-body`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/workspace/test_catalog.py
@@ -260,12 +270,12 @@ def test_sidebar_has_sections(logged_in):
     assert 'href="/pipelines"' in page
 ```
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
 
 Run: `.\.venv\Scripts\python -m pytest tests/workspace/test_catalog.py tests/jobrunner/test_web_folders.py -q`
 Expected: FAIL (ImportError for `workspace`; Pipelines group still on the Jobs page)
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
   - `workspace/catalog.py`: only the naming functions in this task (no pyspark import).
   - `group_jobs` goes in `jobs.py`. The slug is `group.lower()`; the summary text appears only when the count is non-zero: `"{n} jobs"`, `" · ⟳ {running} running"`, `" · ✗ {failed} failed"`.
   - `main.py`: build `NAV` in `create_app` as a list of `(section, [(href, label, external)])`:
@@ -285,7 +295,7 @@ Expected: FAIL (ImportError for `workspace`; Pipelines group still on the Jobs p
     - **Poller fix:** skip the refresh only when `el.querySelector("details.options[open]")` or the focused element inside `el` is an `input`, `select` or `textarea`.
   - `theme.css`: `.folder-head`, `.folder-toggle`, the folder rules above, and `.nav-label` spacing. Only the existing theme tokens.
 
-- [ ] **Step 4: Run the whole job app suite**
+- [x] **Step 4: Run the whole job app suite**
 
 Run: `.\.venv\Scripts\python -m pytest tests/jobrunner tests/workspace -q`
 Expected: PASS
@@ -296,7 +306,7 @@ Expected: PASS
   - an open folder stays open after a reload
   - an open ⚙ Options form still pauses the polling
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 ```bash
 git add workspace jobrunner tests/workspace tests/jobrunner/test_web_folders.py
 git commit -m "feat(ui): sidebar sections, collapsible job and table folders, Pipelines tab"
@@ -323,7 +333,7 @@ git commit -m "feat(ui): sidebar sections, collapsible job and table folders, Pi
   All of them read with `deltalake` (`DeltaTable.schema().to_json()`, `.metadata().partition_columns / .configuration / .description`, `.history(limit)`).
 - Routes: `GET /tables/{name}/schema|history|ddl` → partial, or 404 "No such table" / "This table can't be read yet."
 
-- [ ] **Step 1: Write the failing tests** (build a real table in `tmp_path`):
+- [x] **Step 1: Write the failing tests** (build a real table in `tmp_path`):
 
 ```python
 import decimal, pyarrow as pa
@@ -365,16 +375,16 @@ def test_ddl_endpoint_escapes_html(logged_in, monkeypatch, tmp_path): ...  # tab
 
   On Windows the `LOCATION` in the test uses the same `str(path)` the function gets; there's no path rewriting.
 
-- [ ] **Step 2: Run them to see them fail** — `.\.venv\Scripts\python -m pytest tests/jobrunner/test_tables_ddl.py -q` → FAIL (no `create_statement`).
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run them to see them fail** — `.\.venv\Scripts\python -m pytest tests/jobrunner/test_tables_ddl.py -q` → FAIL (no `create_statement`).
+- [x] **Step 3: Implement**
   - **`spark_type` mapping:** string→STRING, long→BIGINT, integer→INT, short→SMALLINT, byte→TINYINT, float→FLOAT, double→DOUBLE, boolean→BOOLEAN, date→DATE, timestamp→TIMESTAMP, timestamp_ntz→TIMESTAMP_NTZ, `decimal(p,s)`→`DECIMAL(p,s)`, binary→BINARY, `{"type":"array"}`→`ARRAY<…>`, `map`→`MAP<k, v>`, `struct`→`STRUCT<a: T, b: T>`. An unknown type is upper-cased as is.
   - **Column names** are back-quoted unless they match `^[A-Za-z_][A-Za-z0-9_]*$`; `NOT NULL` is added when `nullable` is false.
   - **Strings:** single quotes and backslashes are escaped with a backslash.
   - **Omitted clauses:** `PARTITIONED BY`, `COMMENT` and `TBLPROPERTIES` are left out when empty.
   - **Tables page:** each existing table gets the buttons Schema / History / CREATE. They load into the preview row (`#preview-{name}`), and the CREATE panel has `<button data-copy="#ddl-{name}">Copy</button>`.
   - **`app.js` `[data-copy]`:** use `navigator.clipboard.writeText` when it exists. Otherwise (plain-http LAN pages have no clipboard API), select a temporary `<textarea>` and call `document.execCommand("copy")`. Toast "Copied".
-- [ ] **Step 4: Run** `.\.venv\Scripts\python -m pytest tests/jobrunner -q` → PASS.
-- [ ] **Step 5: Commit** — `git commit -m "feat(tables): schema, history and CREATE statement per table"`
+- [x] **Step 4: Run** `.\.venv\Scripts\python -m pytest tests/jobrunner -q` → PASS.
+- [x] **Step 5: Commit** — `git commit -m "feat(tables): schema, history and CREATE statement per table"`
 
 ---
 
@@ -392,7 +402,7 @@ def test_ddl_endpoint_escapes_html(logged_in, monkeypatch, tmp_path): ...  # tab
   - `config.resources`: `SIZING_VARS` + `INTERACTIVE_SPARK_CORES`, `INTERACTIVE_SPARK_MEMORY`; `MEMORY_VARS` + `INTERACTIVE_SPARK_MEMORY`
   - `workspace.catalog.register_tables(spark, table_paths: Optional[Mapping[str, str]] = None) -> List[str]` returns the SQL names it registered in this call. It skips tables without `_delta_log`, and names it already registered in this session (a module-level set keyed by `id(spark)`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_settings.py
@@ -444,14 +454,14 @@ def test_register_tables_creates_layers_and_existing_tables(tmp_path):
     assert catalog.register_tables(spark, {"bronze_prices": str(tmp_path / "p")}) == []  # already registered
 ```
 
-- [ ] **Step 2: Run them to see them fail** — `.\.venv\Scripts\python -m pytest tests/test_settings.py tests/test_resources.py tests/workspace -q` → FAIL.
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run them to see them fail** — `.\.venv\Scripts\python -m pytest tests/test_settings.py tests/test_resources.py tests/workspace -q` → FAIL.
+- [x] **Step 3: Implement**
   - **`auto_plan`:** `interactive = max(512, min(3072, floor_to(memory_mib * 0.10, 256)))`, `worker = max(1024, floor_to(memory_mib - 3*daemon - 2*driver - interactive, 512))`, `INTERACTIVE_SPARK_CORES = max(1, cpus // 4)`.
   - **`_warnings`:** the "need" sum adds `INTERACTIVE_SPARK_MEMORY`.
   - **Dockerfile:** `ARG INTERACTIVE_SPARK_CORES=` and `ARG INTERACTIVE_SPARK_MEMORY=` after the app `COPY`, plus their lines in `build.env`.
   - **`register_tables`:** imports nothing from pyspark; the `LOCATION` quoting follows Task 2's rule.
-- [ ] **Step 4: Run** `.\.venv\Scripts\python -m pytest -q` → PASS (the whole suite: sizing touches the deploy tests too).
-- [ ] **Step 5: Commit** — `git commit -m "feat(config): interactive Spark role and sizing; register tables as bronze/silver/gold"`
+- [x] **Step 4: Run** `.\.venv\Scripts\python -m pytest -q` → PASS (the whole suite: sizing touches the deploy tests too).
+- [x] **Step 5: Commit** — `git commit -m "feat(config): interactive Spark role and sizing; register tables as bronze/silver/gold"`
 
 ---
 
@@ -468,7 +478,7 @@ def test_register_tables_creates_layers_and_existing_tables(tmp_path):
   - `jobrunner.config.Settings` gains `notebooks_dir: Path = Path("/data/notebooks")` plus the properties `jupyter_url` (`http://{server_host}:8888`) and `notebook_runs_dir` (`state_dir / "notebook_runs"`)
   - `jobrunner.main.csp_header(jupyter_url: str) -> str` = today's CSP + `; frame-src {jupyter_url}`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/workspace/test_jupyter_config.py
@@ -505,8 +515,8 @@ def test_csp_allows_framing_jupyter_only(logged_in):
     assert "frame-src http://localhost:8888" in logged_in.get("/").headers["Content-Security-Policy"]
 ```
 
-- [ ] **Step 2: Run them to see them fail** — `.\.venv\Scripts\python -m pytest tests/workspace tests/test_deploy_files.py tests/jobrunner/test_web.py -q` → FAIL.
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run them to see them fail** — `.\.venv\Scripts\python -m pytest tests/workspace tests/test_deploy_files.py tests/jobrunner/test_web.py -q` → FAIL.
+- [x] **Step 3: Implement**
   - **Compose (`x-finaimine` anchor):** add the volume `${FINAIMINE_NOTEBOOKS_DIR:-../../notebooks}:/data/notebooks`.
   - **New service `finaimine-workspace`:** `<<: *finaimine`, `hostname: finaimine-workspace`, `command: ["jupyter", "lab", "--config=/app/docker/jupyter_server_config.py"]`. Environment: `FINAIMINE_SPARK_ROLE: interactive`, `DELTA_ENGINE: spark`, `DELTA_WAREHOUSE_PATH`, `ARTIFACTS_DIR`, `SPARK_EVENT_LOG_DIR`, `INTERACTIVE_SPARK_CORES: ${INTERACTIVE_SPARK_CORES:-}`, `INTERACTIVE_SPARK_MEMORY: ${INTERACTIVE_SPARK_MEMORY:-}`. Ports `["8888:8888"]`, `restart: unless-stopped`, healthcheck `curl -fsS http://localhost:8888/login`.
   - **`finaimine-jobs`** gets the same two `INTERACTIVE_*` lines; the SQL kernel needs them in Task 8.
@@ -523,13 +533,13 @@ def test_csp_allows_framing_jupyter_only(logged_in):
   - **`entrypoint.sh`:** `mkdir -p … /data/state/notebook_runs`.
   - **`.env` templates:** `FINAIMINE_NOTEBOOKS_DIR` with a "create it first" comment, plus `INTERACTIVE_SPARK_CORES=` and `INTERACTIVE_SPARK_MEMORY=` in the sizing block.
   - **`requirements.txt`:** pin `jupyter_client>=8`, `nbformat>=5.9`, `papermill>=2.6`, `bleach>=6`, `mistune>=3` (they arrive with JupyterLab today; the pins make them explicit).
-- [ ] **Step 4: Run** `.\.venv\Scripts\python -m pytest -q` → PASS.
+- [x] **Step 4: Run** `.\.venv\Scripts\python -m pytest -q` → PASS.
 - [ ] **Step 5: Check in Docker Desktop**
   - From `deploy/casaos`: `docker compose build; docker compose up -d`.
   - `http://localhost:8888` asks for the app password.
   - A new notebook saved in JupyterLab appears in `C:\FinAiMine\notebooks` in Explorer.
   - In a cell, `spark.range(3).count()` → 3, and `spark.sparkContext.master` → `local[4]`.
-- [ ] **Step 6: Commit** — `git commit -m "feat(workspace): JupyterLab container on the shared notebook folder, lazy spark and %%sql"`
+- [x] **Step 6: Commit** — `git commit -m "feat(workspace): JupyterLab container on the shared notebook folder, lazy spark and %%sql"`
 
 ---
 
@@ -566,7 +576,7 @@ def test_csp_allows_framing_jupyter_only(logged_in):
 - Produces (`jobs.py`): `flock_prefix(lock_path: Path, wait_s: int) -> List[str]` (reused by `build_argv`)
 - Produces (`runner.py`): `RunQueue.enqueue(target: str, params, trigger) -> str` (job ids work as before); `RunQueue.current_step -> Optional[Tuple[int, int, str]]` (1-based step, total, step title)
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/jobrunner/test_config_db.py
@@ -620,10 +630,10 @@ async def test_queued_pipeline_uses_its_snapshot(queue, db): ...   # edit steps 
 async def test_missing_notebook_step_fails_clearly(queue, db, settings): ...  # file deleted after enqueue → step FAILED "notebook not found: gone.ipynb", the rest SKIPPED
 ```
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
   - Windows: `.\.venv\Scripts\python -m pytest tests/jobrunner/test_targets.py tests/jobrunner/test_config_db.py -q` → FAIL.
   - The pipeline runner tests run in the container (Global Constraints).
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
   - **Migration:** `init()` creates the v0 tables `IF NOT EXISTS`, then applies each migration whose number is above `PRAGMA user_version`, inside `BEGIN … COMMIT`. v1 does this:
     1. creates `runs_v1` with the new columns and the `SKIPPED` CHECK, copies the rows, drops `runs`, renames `runs_v1`
     2. recreates `idx_runs_job_queued` and adds `idx_runs_parent`
@@ -643,7 +653,7 @@ async def test_missing_notebook_step_fails_clearly(queue, db, settings): ...  # 
 - [ ] **Step 4: Run**
   - Windows: `.\.venv\Scripts\python -m pytest tests/jobrunner -q` → PASS.
   - Container: `docker compose run --rm --no-deps finaimine-jobs python -m pytest tests/jobrunner -q` → PASS.
-- [ ] **Step 5: Commit** — `git commit -m "feat(runner): run targets, pipeline runs with skipped steps, DB migration v1"`
+- [x] **Step 5: Commit** — `git commit -m "feat(runner): run targets, pipeline runs with skipped steps, DB migration v1"`
 
 ---
 
@@ -674,7 +684,7 @@ async def test_missing_notebook_step_fails_clearly(queue, db, settings): ...  # 
   - `POST /notebooks/run` (path, params text → HX toast, else 303 to the run)
   - `GET /runs/{id}/output`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # test_nbrender.py
@@ -713,8 +723,8 @@ def test_unicode_notebook_path_round_trips(logged_in, fake_queue):
 def test_run_output_renders_executed_notebook(logged_in, db, tmp_path): ...  # RunRow with output_path → its text output shows
 ```
 
-- [ ] **Step 2: Run them to see them fail** — `.\.venv\Scripts\python -m pytest tests/jobrunner -q -k "notebook or nbrender"` → FAIL.
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run them to see them fail** — `.\.venv\Scripts\python -m pytest tests/jobrunner -q -k "notebook or nbrender"` → FAIL.
+- [x] **Step 3: Implement**
   - **Markdown:** `mistune.html(src)`, then `bleach.clean(…, tags=MD_TAGS, attributes={"a": ["href", "title"]}, protocols=["http", "https", "mailto"], strip=True)`. `MD_TAGS` = p, h1–h6, ul, ol, li, code, pre, em, strong, a, blockquote, table, thead, tbody, tr, th, td, hr, br.
   - **HTML outputs:** first remove `<(script|style)\b[^>]*>.*?</\1>` (with `re.S | re.I`), then bleach with the table tags + div, span, b, i and only `colspan` / `rowspan` attributes.
   - **PNG outputs:** only data matching `^[A-Za-z0-9+/=\s]+$` becomes `<img src="data:image/png;base64,…" alt="">`.
@@ -722,9 +732,9 @@ def test_run_output_renders_executed_notebook(logged_in, db, tmp_path): ...  # R
   - **Open page:** `<iframe class="nb-frame" src="{{ jupyter_url }}/lab/tree/{{ rel|urlencode }}" title="JupyterLab">`, the "Open in new tab ↗" link and a ▶ Run as job form.
   - **Run page:** when `run.output_path` is set it gets the tabs Log | Notebook output. The output partial polls `hx-trigger="every 3s"` while the run is active and drops the trigger once it isn't.
   - **Seeding:** the lifespan seeds the notebooks folder from `workspace/examples/Getting started.ipynb`. The example covers `spark`, `%%sql SHOW TABLES IN gold` and a `parameters` cell.
-- [ ] **Step 4: Run** `.\.venv\Scripts\python -m pytest tests/jobrunner -q` → PASS.
+- [x] **Step 4: Run** `.\.venv\Scripts\python -m pytest tests/jobrunner -q` → PASS.
 - [ ] **Step 5: Check in Docker Desktop** (rebuild): create a notebook from the app, edit it in the iframe, then ▶ Run as job. The run shows in the Spark master UI (:9080), and its Notebook output tab shows the cell outputs.
-- [ ] **Step 6: Commit** — `git commit -m "feat(notebooks): workspace tree, create, run as job via papermill, rendered output"`
+- [x] **Step 6: Commit** — `git commit -m "feat(notebooks): workspace tree, create, run as job via papermill, rendered output"`
 
 ---
 
@@ -748,7 +758,7 @@ def test_run_output_renders_executed_notebook(logged_in, db, tmp_path): ...  # R
   - `POST /pipelines/{id}/run`
   - `POST /pipelines/{id}/steps` (append a notebook step; used by the Notebooks page's "+ Add to pipeline")
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # test_pipelines.py
@@ -772,8 +782,8 @@ def test_pipeline_run_page_lists_steps(logged_in, db): ...                # pare
 ```
   In `tests/jobrunner/test_scheduler.py`: `test_schedule_accepts_pipeline_target` and `test_schedule_rejects_unknown_target`, using the real `JobScheduler.upsert`.
 
-- [ ] **Step 2: Run them to see them fail** — `.\.venv\Scripts\python -m pytest tests/jobrunner -q -k pipeline` → FAIL.
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run them to see them fail** — `.\.venv\Scripts\python -m pytest tests/jobrunner -q -k pipeline` → FAIL.
+- [x] **Step 3: Implement**
   - **Pipelines page:** "Your pipelines" table with name, step chips (`⚠ missing` on a missing notebook), last run status, and ▶ / Edit / ≡.
   - **Editor:** one row per step:
     - a kind `<select>`
@@ -785,12 +795,12 @@ def test_pipeline_run_page_lists_steps(logged_in, db): ...                # pare
   - **Runs page:** top-level runs only (`include_steps=False`).
   - **Schedules:** the select uses `all_targets`; the tickers, period and skip_news fields stay as they are (validation refuses them for non-job targets).
   - **Notebooks page:** each notebook row gets "+ Add to pipeline" (`<details class="options">` holding a pipeline select).
-- [ ] **Step 4: Run** `.\.venv\Scripts\python -m pytest tests/jobrunner -q` → PASS.
+- [x] **Step 4: Run** `.\.venv\Scripts\python -m pytest tests/jobrunner -q` → PASS.
 - [ ] **Step 5: Check in Docker Desktop:**
   - build a pipeline Prices → a notebook → Build Silver and run it: ✓ ✓ ✓
   - put `raise ValueError("x")` in the notebook and run again: ✓ ✗ ↷
   - schedule it, then use Run now
-- [ ] **Step 6: Commit** — `git commit -m "feat(pipelines): build, run and schedule pipelines of jobs and notebooks"`
+- [x] **Step 6: Commit** — `git commit -m "feat(pipelines): build, run and schedule pipelines of jobs and notebooks"`
 
 ---
 
@@ -836,7 +846,7 @@ def test_pipeline_run_page_lists_steps(logged_in, db): ...                # pare
   - `GET /sql/history`
   - `GET /partials/sql-status`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # test_sql_guard.py
@@ -880,8 +890,8 @@ def test_status_pill_shows_engine_state(logged_in, fake_sql): ...
 def test_sql_kernel_reads_a_registered_table(shared_tmp_dir, monkeypatch): ...  # write a small Delta table, TABLE_PATHS patched → run_payload("SELECT count(*) AS n FROM bronze.t", 10, "g")["rows"] == [["3"]]
 ```
 
-- [ ] **Step 2: Run them to see them fail** — `.\.venv\Scripts\python -m pytest tests/jobrunner -q -k sql; .\.venv\Scripts\python -m pytest tests/workspace -q` → FAIL.
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run them to see them fail** — `.\.venv\Scripts\python -m pytest tests/jobrunner -q -k sql; .\.venv\Scripts\python -m pytest tests/workspace -q` → FAIL.
+- [x] **Step 3: Implement**
   - **Startup and idle:** the lifespan starts `sql_engine.start()`, which runs the idle loop: every 60 s, `idle_check(time.monotonic())`. The kernel starts on the first submit with `warm_up()` (a 180 s timeout); the state is `starting` until it returns.
   - **Interrupt and Cancel:** interrupt sends SIGINT. PySpark's handler cancels the running jobs, and the cell ends with `KeyboardInterrupt`, which means `cancelled`.
   - **Page:**
@@ -902,7 +912,7 @@ def test_sql_kernel_reads_a_registered_table(shared_tmp_dir, monkeypatch): ...  
   - Cancel stops `SELECT count(*) FROM bronze.prices a CROSS JOIN bronze.prices b`
   - CSV downloads
   - after 20 idle minutes the pill shows "stopped" and `docker stats finaimine-finaimine-jobs-1` shows the memory drop
-- [ ] **Step 6: Commit** — `git commit -m "feat(sql): read-only Spark SQL editor on a managed kernel with idle stop and cancel"`
+- [x] **Step 6: Commit** — `git commit -m "feat(sql): read-only Spark SQL editor on a managed kernel with idle stop and cancel"`
 
 ---
 
@@ -931,7 +941,7 @@ def test_sql_kernel_reads_a_registered_table(shared_tmp_dir, monkeypatch): ...  
   4. A top-level `if __name__ == "__main__":` becomes a markdown cell `## Run`, then a code cell with its body dedented. It is always last.
 - `job_to_notebook` puts a markdown cell first: `# {title}`, then `_Read-only view of \`{rel path}\` — the code this job runs._`, then `Command: \`{' '.join(spec.argv)}\``.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 SAMPLE = '''"""Doc line."""
@@ -977,12 +987,12 @@ def test_copy_to_workspace_adds_suffix(logged_in, settings): ...  # 1st → Jobs
 def test_unknown_job_notebook_is_404(logged_in): ...
 ```
 
-- [ ] **Step 2: Run them to see them fail** — `.\.venv\Scripts\python -m pytest tests/jobrunner/test_notebook_view.py -q` → FAIL.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run them to see them fail** — `.\.venv\Scripts\python -m pytest tests/jobrunner/test_notebook_view.py -q` → FAIL.
+- [x] **Step 3: Implement.**
   - **Line ranges:** use `ast` nodes' `lineno` / `end_lineno` (and `decorator_list[0].lineno`) to cut exact source lines, so comments inside functions survive. Strip trailing blank lines from each cell.
   - **Icons:** the Jobs and Pipelines rows get the icon from `inspect_job`: `notebook.svg` with title "Open as notebook", or `script.svg` with title "Script only — view source". Both link to `/jobs/{id}/notebook`.
-- [ ] **Step 4: Run** `.\.venv\Scripts\python -m pytest tests/jobrunner -q` → PASS.
-- [ ] **Step 5: Commit** — `git commit -m "feat(jobs): read every job as a notebook; copy it to the workspace"`
+- [x] **Step 4: Run** `.\.venv\Scripts\python -m pytest tests/jobrunner -q` → PASS.
+- [x] **Step 5: Commit** — `git commit -m "feat(jobs): read every job as a notebook; copy it to the workspace"`
 
 ---
 
@@ -990,13 +1000,13 @@ def test_unknown_job_notebook_is_404(logged_in): ...
 
 **Files:** Modify `README.md`, `docs/GROK_PLAN.md`, `docs/NEW_PLAN_04_WORKSPACE.md` (status line + "Changed while implementing").
 
-- [ ] **Step 1: README "Workspace" section:**
+- [x] **Step 1: README "Workspace" section:**
   - the URLs (app :8090, JupyterLab :8888)
   - creating `C:\FinAiMine\notebooks` / `/DATA/FinAiMine/notebooks` (owned by `APP_UID` on Linux)
   - `spark` and `%%sql` in notebooks; table names `bronze.*` / `silver.*` / `gold.*`
   - SQL is read-only; papermill `parameters` cells
   - interactive sizing, plus what to lower on `server-12g` if memory runs out: `INTERACTIVE_SPARK_MEMORY=768m`, or stop the workspace container with `docker compose stop finaimine-workspace`
-- [ ] **Step 2: `GROK_PLAN.md` §Notebooks:** one line — *your* notebooks may run as jobs and pipeline steps (NEW_PLAN_04), while the pipeline's ETL stays in `etl/`.
+- [x] **Step 2: `GROK_PLAN.md` §Notebooks:** one line — *your* notebooks may run as jobs and pipeline steps (NEW_PLAN_04), while the pipeline's ETL stays in `etl/`.
 - [ ] **Step 3: Full suite** — Windows `.\.venv\Scripts\python -m pytest -q`; container `docker compose run --rm --no-deps finaimine-jobs python -m pytest -q` and `… -m spark -q` with the cluster up → all PASS.
 - [ ] **Step 4: End-to-end on Docker Desktop** (laptop profile, `http://localhost:8090`):
   - [ ] **Jobs:** folders start closed and survive the refresh; 📓 opens a read-only notebook; Copy to workspace creates `C:\FinAiMine\notebooks\Jobs (copies)\ingest_prices.ipynb`.
@@ -1006,4 +1016,4 @@ def test_unknown_job_notebook_is_404(logged_in): ...
   - [ ] **Pipelines:** Prices → notebook → Build Silver gives ✓ ✓ ✓; a broken notebook gives ✓ ✗ ↷; schedule + Run now.
   - [ ] **Restart:** `docker compose restart finaimine-jobs` during a pipeline → the parent and the step both show "interrupted by restart"; the next run works.
 - [ ] **Step 5: 👤 Owner, on the CasaOS server:** deploy; run one job and one SQL query at the same time and watch `docker stats`; confirm that the server-12g sizes hold.
-- [ ] **Step 6: Commit** — `git commit -m "docs: workspace guide; NEW_PLAN_04 done"`
+- [x] **Step 6: Commit** — `git commit -m "docs: workspace guide; NEW_PLAN_04 done"`
