@@ -7,7 +7,12 @@
     <label>Job
       <select name="job">
         <option value="">All jobs</option>
-        {% for j in jobs %}<option value="{{ j.id }}"{{ ' selected' if j.id == job }}>{{ j.title }}</option>{% endfor %}
+        {% if job and not job_listed %}<option value="{{ job }}" selected>{{ job_title }}</option>{% endif %}
+        {% for group, items in target_groups %}
+        <optgroup label="{{ group }}">
+          {% for value, label in items %}<option value="{{ value }}"{{ ' selected' if value == job }}>{{ label }}</option>{% endfor %}
+        </optgroup>
+        {% endfor %}
       </select>
     </label>
     <label>Status
@@ -26,7 +31,7 @@
     {% for r in runs %}
       <tr>
         <td><a href="/runs/{{ r.id }}" class="mono">{{ r.id }}</a></td>
-        <td>{{ r.job_id }}</td>
+        <td>{{ titles[r.job_id] }}</td>
         <td class="muted">{{ r.trigger }}</td>
         <td class="nowrap">{{ r.queued_at|when }}</td>
         <td class="nowrap">{{ r|duration }}</td>
@@ -39,7 +44,7 @@
   </table>
 </div>
 <div class="pager">
-  {% if page > 1 %}<a class="btn btn-ghost btn-sm" href="/runs?job={{ job }}&status={{ status }}&page={{ page - 1 }}">← Newer</a>{% endif %}
-  {% if has_next %}<a class="btn btn-ghost btn-sm" href="/runs?job={{ job }}&status={{ status }}&page={{ page + 1 }}">Older →</a>{% endif %}
+  {% if page > 1 %}<a class="btn btn-ghost btn-sm" href="/runs?job={{ job|urlencode }}&status={{ status }}&page={{ page - 1 }}">← Newer</a>{% endif %}
+  {% if has_next %}<a class="btn btn-ghost btn-sm" href="/runs?job={{ job|urlencode }}&status={{ status }}&page={{ page + 1 }}">Older →</a>{% endif %}
 </div>
 {% endblock %}

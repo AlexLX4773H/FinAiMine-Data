@@ -4,8 +4,21 @@
 <div id="run-header">
   {% include "partials/run_header.html" %}
 </div>
+{% if steps is not none %}{% include "partials/pipeline_steps.html" %}{% endif %}
+{% if run.output_path %}
+<nav class="tabs" aria-label="Run views">
+  <a class="tab{{ ' active' if tab == 'log' }}" href="/runs/{{ run.id }}"{% if tab == 'log' %} aria-current="page"{% endif %}>Log</a>
+  <a class="tab{{ ' active' if tab == 'output' }}" href="/runs/{{ run.id }}?tab=output"{% if tab == 'output' %} aria-current="page"{% endif %}>Notebook output</a>
+</nav>
+{% endif %}
+{% if tab == 'output' %}
+<div class="card nb-output-card" hx-get="/runs/{{ run.id }}/output" hx-trigger="load" hx-swap="innerHTML">
+  <p class="muted pad">Loading the notebook…</p>
+</div>
+{% else %}
 <div class="card log-card">
 <pre id="log" class="log"{% if run_active %} data-stream="/runs/{{ run.id }}/stream" data-run="{{ run.id }}"{% endif %}>{% for line in lines %}<span class="{{ line|logclass }}">{{ line }}
 </span>{% endfor %}</pre>
 </div>
+{% endif %}
 {% endblock %}

@@ -116,3 +116,82 @@ async def test_scheduled_fire_enqueues_on_the_event_loop_thread(db, settings):
         assert seen == [threading.main_thread()]
     finally:
         s.shutdown()
+
+
+@pytest.mark.anyio
+async def test_schedule_for_a_pipeline_queues_the_pipeline(db, fake_queue, settings):
+    from jobrunner.db import StepRow
+
+    pid = db.save_pipeline(None, "Mine", "", [StepRow("job", "qa_checks", {}, 30.0)])
+    s = JobScheduler(db, fake_queue, settings)
+    s.start()
+    try:
+        sid = s.upsert(None, "Mine nightly", f"pipeline:{pid}", "0 22 * * *", {}, True)
+        assert s._scheduler.get_job(f"schedule-{sid}") is not None
+        await s._fire(sid)
+        assert fake_queue.enqueued[-1] == (f"pipeline:{pid}", {}, "schedule")
+        with pytest.raises(ValueError, match="unknown pipeline: 999"):
+            s.upsert(None, "Gone", "pipeline:999", "0 22 * * *", {}, True)
+        with pytest.raises(ValueError, match="no parameters"):
+            s.upsert(None, "P", f"pipeline:{pid}", "0 22 * * *", {"tickers": "TCS.NS"}, True)
+    finally:
+        s.shutdown()
+
+
+@pytest.mark.anyio
+async def test_schedule_for_a_deleted_pipeline_is_not_registered(db, fake_queue, settings):
+    db.insert_schedule("Orphan", "pipeline:42", "0 22 * * *", {})
+    s = JobScheduler(db, fake_queue, settings)
+    s.start()
+    try:
+        orphan = [x for x in db.list_schedules() if x.name == "Orphan"][0]
+        assert s._scheduler.get_job(f"schedule-{orphan.id}") is None
+    finally:
+        s.shutdown()
+
+
+def test_housekeeping_deletes_notebook_outputs_too(db, tmp_path):
+    log, out = tmp_path / "old.log", tmp_path / "old.ipynb"
+    log.write_text("x")
+    out.write_text("{}")
+    db.insert_run(RunRow(id="old", job_id="notebook:a.ipynb", params={}, status="SUCCEEDED", trigger="manual",
+                         queued_at="2026-08-01T00:00:00+00:00", log_path=str(log), output_path=str(out)))
+    housekeeping(db, tmp_path, 90, now=datetime(2026, 12, 2, tzinfo=timezone.utc))
+    assert not log.exists() and not out.exists()
+
+
+@pytest.mark.anyio
+async def test_schedule_accepts_pipeline_target(db, fake_queue, settings):
+    from jobrunner.db import StepRow
+
+    pid = db.save_pipeline(None, "Mine", "", [StepRow("job", "qa_checks", {}, 30.0)])
+    s = JobScheduler(db, fake_queue, settings)
+    s.start()
+    try:
+        sid = s.upsert(None, "Nightly", f"pipeline:{pid}", "0 22 * * *", {"tickers": " "}, True)
+        assert db.get_schedule(sid).job_id == f"pipeline:{pid}" and db.get_schedule(sid).params == {}
+        assert s.run_now(sid) == "run000000001"
+        assert fake_queue.enqueued == [(f"pipeline:{pid}", {}, "schedule")]
+    finally:
+        s.shutdown()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("target, message", [
+    ("notebook:missing.ipynb", "notebook not found: missing.ipynb"),
+    ("notebook:../x.ipynb", "invalid notebook path"),
+    ("other:1", "invalid target"),
+    ("nope", "unknown job: nope"),
+])
+async def test_schedule_rejects_unknown_target(db, fake_queue, settings, tmp_path, target, message):
+    import dataclasses
+
+    s = JobScheduler(db, fake_queue, dataclasses.replace(settings, notebooks_dir=tmp_path))
+    s.start()
+    try:
+        before = len(db.list_schedules())
+        with pytest.raises(ValueError, match=message):
+            s.upsert(None, "Bad", target, "0 22 * * *", {}, True)
+        assert len(db.list_schedules()) == before
+    finally:
+        s.shutdown()

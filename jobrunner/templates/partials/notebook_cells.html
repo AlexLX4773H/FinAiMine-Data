@@ -1,0 +1,11 @@
+<div class="nb-cells">
+{% for c in cells %}
+  <div class="nb-cell nb-{{ c.kind }}">
+    <div class="nb-prompt mono" aria-hidden="true">{% if c.kind == 'code' %}[{{ c.execution_count if c.execution_count is not none else ' ' }}]{% endif %}</div>
+    <div class="nb-body">
+      {{ c.html }}
+      {% for o in c.outputs %}<div class="nb-output">{{ o }}</div>{% endfor %}
+    </div>
+  </div>
+{% endfor %}
+</div>

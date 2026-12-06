@@ -1,0 +1,43 @@
+{# One query's result. While it runs, it replaces itself every second. #}
+<div id="sql-result" class="card sql-result"
+     {%- if not r.finished %} hx-get="/sql/results/{{ r.id }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+  <div class="sql-result-head">
+    {% if r.status == 'starting' %}
+      <span class="status st-queued"><span aria-hidden="true">◌</span> Starting the SQL engine…</span>
+      <span class="muted small">The first query after a quiet spell starts Spark; that can take a minute.</span>
+    {% elif r.status == 'running' %}
+      <span class="status st-running"><span aria-hidden="true">⟳</span> Running…</span>
+    {% elif r.status == 'done' %}
+      {% set n = r.rows|length %}
+      <span class="status st-ok"><span aria-hidden="true">✓</span> {{ '{:,}'.format(n) }} row{{ '' if n == 1 else 's' }}
+        {%- if r.truncated %} (more not shown){% endif %}</span>
+      <span class="muted small">{{ r.duration_ms|ms }}</span>
+    {% elif r.status == 'error' %}
+      <span class="status st-fail"><span aria-hidden="true">✗</span> Failed</span>
+      <span class="muted small">{{ r.duration_ms|ms }}</span>
+    {% else %}
+      <span class="status st-cancelled"><span aria-hidden="true">■</span> Cancelled</span>
+    {% endif %}
+    <span class="sql-result-actions">
+      {% if not r.finished %}
+      <button class="btn btn-danger btn-sm" hx-post="/sql/cancel/{{ r.id }}" hx-target="#sql-result"
+              hx-swap="outerHTML">■ Cancel</button>
+      {% elif r.status == 'done' and r.columns %}
+      <a class="btn btn-ghost btn-sm" href="/sql/results/{{ r.id }}.csv" download>⤓ CSV</a>
+      {% endif %}
+    </span>
+  </div>
+  {% if r.error %}<pre class="sql-error">{{ r.error }}</pre>{% endif %}
+  {% if r.columns %}
+  <div class="preview-scroll sql-grid">
+    <table class="table small">
+      <thead><tr>{% for c in r.columns %}<th title="{{ r.types[loop.index0] if loop.index0 < r.types|length else '' }}">{{ c }}</th>{% endfor %}</tr></thead>
+      <tbody>
+      {% for row in r.rows %}
+        <tr>{% for v in row %}<td class="mono">{% if v is none %}<span class="muted">null</span>{% else %}{{ v }}{% endif %}</td>{% endfor %}</tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>

@@ -1,0 +1,30 @@
+{# The SQL editor's side panel: layers → tables → columns. Clicking a name puts it in the editor at the cursor. #}
+{% for layer in layers %}
+<div class="folder sql-layer" data-folder="sql:{{ layer.name }}">
+  <div class="nb-folder-head">
+    <button type="button" class="folder-toggle" aria-expanded="false">{{ layer.name }}</button>
+    <span class="folder-summary">{{ layer.tables|length }}</span>
+  </div>
+  <div class="folder-body">
+    {% for t in layer.tables %}
+    <div class="folder sql-table" data-folder="sql:{{ t.sql_name }}">
+      <div class="sql-table-head">
+        <button type="button" class="folder-toggle" aria-expanded="false" aria-label="Columns of {{ t.sql_name }}"></button>
+        <button type="button" class="sql-insert mono" data-insert="{{ t.sql_name }}"
+                title="Put {{ t.sql_name }} in the editor">{{ t.name }}</button>
+      </div>
+      <ul class="folder-body sql-columns">
+        {% for c in t.columns %}
+        <li><button type="button" class="sql-insert mono" data-insert="{{ c.insert }}">{{ c.name }}</button>
+          <span class="muted small">{{ c.type }}</span></li>
+        {% else %}
+        <li class="muted small">Columns can't be read right now.</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% else %}
+    <p class="muted small sql-empty">No {{ layer.name }} tables yet.</p>
+    {% endfor %}
+  </div>
+</div>
+{% endfor %}

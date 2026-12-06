@@ -247,6 +247,8 @@ No pytest suite is required on day one; a `python -m etl.qa` (or functions calle
 
 Explorer may use `deltalake.DeltaTable` so it works without Java.
 
+**Since NEW_PLAN_04:** *your* notebooks may run as jobs and as pipeline steps from the job app, while the pipeline's own ETL stays in `etl/` (and `models/`).
+
 ---
 
 ## 12. Contract for FinAiMine-AI / UI

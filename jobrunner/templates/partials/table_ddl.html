@@ -1,0 +1,7 @@
+<div class="ddl">
+  <div class="ddl-actions">
+    <span class="muted small">CREATE statement, built from the table's Delta log</span>
+    <button type="button" class="btn btn-ghost btn-sm" data-copy="#ddl-{{ table }}">Copy</button>
+  </div>
+  <pre class="log ddl-code" id="ddl-{{ table }}">{{ statement }}</pre>
+</div>

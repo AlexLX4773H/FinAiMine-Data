@@ -1,5 +1,6 @@
 """
-Schedules: APScheduler 3.x in IST. A fired schedule just enqueues a run (trigger "schedule").
+Schedules: APScheduler 3.x in IST. A fired schedule just enqueues a run (trigger "schedule") of its
+target: a job, "pipeline:<id>" or "notebook:<path>" (jobrunner/targets.py; stored in schedules.job_id).
 
 Day-of-week must use names (mon..sun): APScheduler 3 numbers days from Monday=0, unlike crontab.
 """
@@ -14,9 +15,9 @@ from zoneinfo import ZoneInfo
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
+from jobrunner import targets
 from jobrunner.config import Settings
 from jobrunner.db import Db, ScheduleRow
-from jobrunner.jobs import available_jobs, validate_params
 
 logger = logging.getLogger(__name__)
 
@@ -52,14 +53,14 @@ def format_ist(dt: datetime) -> str:
 
 
 def housekeeping(db: Db, logs_dir: Path, retention_days: int, now: Optional[datetime] = None) -> int:
-    """Delete runs (and their log files) older than retention_days. Returns how many runs."""
+    """Delete runs older than retention_days with their logs and executed notebooks. Returns how many files."""
     now = now or datetime.now(timezone.utc)
     cutoff = (now - timedelta(days=retention_days)).astimezone(timezone.utc).isoformat(timespec="seconds")
     paths = db.delete_runs_before(cutoff)
     for path in paths:
         Path(path).unlink(missing_ok=True)
     if paths:
-        logger.info("Housekeeping removed %d runs older than %d days.", len(paths), retention_days)
+        logger.info("Housekeeping removed runs older than %d days (%d files).", retention_days, len(paths))
     return len(paths)
 
 
@@ -98,7 +99,7 @@ class JobScheduler:
         if not name:
             raise ValueError("name is required")
         validate_cron(cron, self.settings.tz)
-        clean = validate_params(job_id, params)
+        clean = targets.validate_target_params(targets.resolve(job_id, self.db, self.settings), params)
         if schedule_id is None:
             schedule_id = self.db.insert_schedule(name, job_id, cron, clean, enabled)
         else:
@@ -130,8 +131,10 @@ class JobScheduler:
             self._scheduler.remove_job(key)
         if not schedule.enabled:
             return
-        if schedule.job_id not in {j.id for j in available_jobs(self.settings.repo_dir)}:
-            logger.warning("Schedule %r points at unavailable job %s; not registered.", schedule.name, schedule.job_id)
+        try:
+            targets.resolve(schedule.job_id, self.db, self.settings)
+        except ValueError as e:
+            logger.warning("Schedule %r is not registered: %s", schedule.name, e)
             return
         self._scheduler.add_job(
             self._fire, CronTrigger.from_crontab(schedule.cron, timezone=self.settings.tz),

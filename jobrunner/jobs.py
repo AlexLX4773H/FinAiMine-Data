@@ -7,9 +7,10 @@ Jobs run as argument lists (never through a shell), wrapped in flock on the shar
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 LOCK_BUSY_EXIT_CODE = 75  # flock --conflict-exit-code: another write job holds the lock
+PIPELINE_GROUP = "Pipelines"  # shown on the Pipelines tab, not the Jobs page
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,55 @@ def available_jobs(repo_dir: Path) -> List[JobSpec]:
     return [j for j in JOBS.values() if not j.needs_module or (Path(repo_dir) / j.needs_module).is_file()]
 
 
+_RUNNING = ("QUEUED", "RUNNING")
+_FAILED = ("FAILED", "TIMED_OUT")
+
+
+@dataclass
+class JobGroup:
+    """One folder of jobs, with counts of what its jobs' last runs are doing."""
+    name: str
+    slug: str
+    rows: List[Tuple[JobSpec, Optional[Any]]]  # (spec, last RunRow or None)
+    running: int
+    failed: int
+
+    @property
+    def summary(self) -> str:
+        text = f"{len(self.rows)} job{'' if len(self.rows) == 1 else 's'}"
+        if self.running:
+            text += f" · ⟳ {self.running} running"
+        if self.failed:
+            text += f" · ✗ {self.failed} failed"
+        return text
+
+
+def group_jobs(specs: Sequence[JobSpec], last: Mapping[str, Any]) -> List[JobGroup]:
+    """Folders in catalog order; `last` maps a job id to its last run (anything with .status)."""
+    groups: List[JobGroup] = []
+    for spec in specs:
+        if not groups or groups[-1].name != spec.group:
+            groups.append(JobGroup(spec.group, spec.group.lower(), [], 0, 0))
+        run = last.get(spec.id)
+        group = groups[-1]
+        group.rows.append((spec, run))
+        if run is not None and run.status in _RUNNING:
+            group.running += 1
+        elif run is not None and run.status in _FAILED:
+            group.failed += 1
+    return groups
+
+
+VIEWS = ("jobs", "pipelines")
+
+
+def groups_for_view(view: str, repo_dir: Path, last: Mapping[str, Any]) -> List[JobGroup]:
+    """The Jobs page shows every group but Pipelines; the Pipelines tab shows only that group."""
+    want_pipelines = view == "pipelines"
+    specs = [s for s in available_jobs(repo_dir) if (s.group == PIPELINE_GROUP) == want_pipelines]
+    return group_jobs(specs, last)
+
+
 def validate_params(job_id: str, params: Mapping[str, str]) -> Dict[str, str]:
     """Normalised params for job_id. Raises ValueError for anything unexpected."""
     spec = JOBS.get(job_id)
@@ -110,6 +160,11 @@ def validate_params(job_id: str, params: Mapping[str, str]) -> Dict[str, str]:
     return clean
 
 
+def flock_prefix(lock_path: Path, wait_s: int) -> List[str]:
+    """Run the rest of the command while holding the writer lock (wait up to wait_s, then exit 75)."""
+    return ["flock", "--wait", str(wait_s), "--conflict-exit-code", str(LOCK_BUSY_EXIT_CODE), str(lock_path)]
+
+
 def build_argv(job_id: str, params: Mapping[str, str], lock_path: Path, lock_wait_s: int) -> List[str]:
     """The exact argument list for a run (no shell)."""
     clean = validate_params(job_id, params)
@@ -121,5 +176,4 @@ def build_argv(job_id: str, params: Mapping[str, str], lock_path: Path, lock_wai
         flags.append("--skip-news")
     if "period" in clean:
         flags += ["--period", clean["period"]]
-    return ["flock", "--wait", str(lock_wait_s), "--conflict-exit-code", str(LOCK_BUSY_EXIT_CODE),
-            str(lock_path), *spec.argv, *flags]
+    return [*flock_prefix(lock_path, lock_wait_s), *spec.argv, *flags]

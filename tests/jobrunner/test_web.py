@@ -13,6 +13,12 @@ def _finished_run(db, settings, run_id, log_text, status="SUCCEEDED"):
                          exit_code=0))
 
 
+def test_csp_allows_framing_jupyter_only(logged_in):
+    csp = logged_in.get("/").headers["Content-Security-Policy"]
+    assert "frame-src http://localhost:8888" in csp
+    assert "frame-ancestors 'none'" in csp  # the app itself still can't be framed
+
+
 def test_pages_require_login(client):
     r = client.get("/", follow_redirects=False)
     assert (r.status_code, r.headers["location"]) == (303, "/login")
@@ -76,3 +82,49 @@ def test_main_pages_render_for_a_logged_in_user(logged_in, db, settings):
 
 def test_unknown_run_is_404(logged_in):
     assert logged_in.get("/runs/nope").status_code == 404
+
+
+# --------------------------------------------------------------------------- run targets (NEW_PLAN_04)
+
+def _target_run(db, settings, run_id, job_id, status="SUCCEEDED", **extra):
+    db.insert_run(RunRow(id=run_id, job_id=job_id, params={}, status=status, trigger="manual",
+                         queued_at="2026-12-02T13:30:00+00:00", log_path=str(settings.logs_dir / f"{run_id}.log"),
+                         **extra))
+
+
+def test_runs_page_names_pipelines_and_notebooks(logged_in, db, settings):
+    from jobrunner.db import StepRow
+
+    pid = db.save_pipeline(None, "My mine", "", [StepRow("job", "qa_checks", {}, 30.0)])
+    _target_run(db, settings, "run0000000p1", f"pipeline:{pid}")
+    _target_run(db, settings, "run0000000n1", "notebook:My work/a b.ipynb", status="FAILED")
+    _target_run(db, settings, "run0000000s1", "qa_checks", status="SKIPPED", parent_run_id="run0000000p1",
+                step_index=0)
+    page = logged_in.get("/runs").text
+    assert "My mine" in page and "a b.ipynb" in page
+    assert "run0000000s1" not in page  # steps show on their pipeline's run, not in the list
+    assert '<optgroup label="Your pipelines">' in page
+
+
+def test_runs_filter_accepts_any_target(logged_in, db, settings):
+    _target_run(db, settings, "run0000000n1", "notebook:My work/a b.ipynb")
+    _target_run(db, settings, "run0000000j1", "qa_checks")
+    page = logged_in.get("/runs", params={"job": "notebook:My work/a b.ipynb"}).text
+    assert "run0000000n1" in page and "run0000000j1" not in page
+    assert logged_in.get("/runs", params={"job": "../../etc"}).status_code == 200  # ignored, not an error
+
+
+def test_skipped_status_has_a_label(logged_in, db, settings):
+    _target_run(db, settings, "run0000000s1", "qa_checks", status="SKIPPED")
+    page = logged_in.get("/runs/run0000000s1").text
+    assert "Skipped" in page
+
+
+def test_status_bar_shows_the_pipeline_step(logged_in, db, settings, fake_queue):
+    from jobrunner.db import StepRow
+
+    pid = db.save_pipeline(None, "My mine", "", [StepRow("job", "qa_checks", {}, 30.0)])
+    _target_run(db, settings, "run0000000p1", f"pipeline:{pid}", status="RUNNING")
+    fake_queue.current_run_id = "run0000000p1"
+    fake_queue.current_step = (2, 4, "Gold")
+    assert "My mine · step 2/4" in logged_in.get("/partials/status").text

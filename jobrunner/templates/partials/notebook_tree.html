@@ -1,0 +1,46 @@
+{# The notebook folder tree. Import with context: rows read `last` (the newest run of each notebook). #}
+{% macro count(folder) -%}
+  {%- set n = folder.notebooks|length -%}
+  {{ n }} notebook{{ '' if n == 1 else 's' }}{% if folder.folders %} · {{ folder.folders|length }} folder{{ '' if folder.folders|length == 1 else 's' }}{% endif %}
+{%- endmacro %}
+
+{% macro folder_tree(folder) %}
+  {% for child in folder.folders %}
+  <div class="folder nb-folder" data-folder="nb:{{ child.rel }}">
+    <div class="nb-folder-head">
+      <button type="button" class="folder-toggle" aria-expanded="false">{{ child.name }}</button>
+      <span class="folder-summary">{{ count(child) }}</span>
+    </div>
+    <div class="folder-body">{{ folder_tree(child) }}</div>
+  </div>
+  {% endfor %}
+  {% for n in folder.notebooks %}
+  {% set target = 'notebook:' ~ n.rel %}
+  {% set run = last.get(n.rel) %}
+  <div class="nb-row">
+    <a class="nb-name" href="/notebooks/open?path={{ n.rel|urlencode }}">{{ n.name }}</a>
+    <span class="muted small nowrap">changed {{ n.modified_utc|when }} IST</span>
+    <span class="nowrap">{% if run %}<a href="/runs/{{ run.id }}">{{ status_label(run.status) }}</a>{% else %}<span class="muted small">never run</span>{% endif %}</span>
+    <span class="nb-actions nowrap">
+      <a class="btn btn-ghost btn-sm" href="/notebooks/open?path={{ n.rel|urlencode }}">Open</a>
+      <button class="btn btn-primary btn-sm" hx-post="/notebooks/run" hx-vals='{{ {"path": n.rel}|tojson }}'
+              hx-swap="none" title="Run as a job (on the cluster)" aria-label="Run {{ n.name }} as a job">▶ Run</button>
+      <details class="options add-to-pipeline">
+        <summary class="btn btn-ghost btn-sm" aria-label="Add {{ n.name }} to a pipeline">+ Pipeline</summary>
+        <div class="options-form">
+          {% for p in pipelines %}
+          <form method="post" action="/pipelines/{{ p.id }}/steps" class="inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf }}">
+            <input type="hidden" name="path" value="{{ n.rel }}">
+            <button class="btn btn-ghost btn-sm">Add to {{ p.name }}</button>
+          </form>
+          {% endfor %}
+          <a class="btn btn-ghost btn-sm" href="/pipelines/new?notebook={{ n.rel|urlencode }}">New pipeline with it</a>
+        </div>
+      </details>
+      <a class="btn btn-ghost btn-sm" href="/runs?job={{ target|urlencode }}" title="Runs of this notebook"
+         aria-label="Runs of {{ n.name }}">≡ Runs</a>
+    </span>
+  </div>
+  {% endfor %}
+{% endmacro %}

@@ -1,0 +1,12 @@
+{# Steps as chips: `chips` = [{icon, title, css, href, missing}] #}
+<span class="chips">
+{%- for c in chips -%}
+  {%- if not loop.first %}<span class="chip-sep" aria-hidden="true"> → </span>{% endif -%}
+  <span class="chip {{ c.css }}">
+    {%- if c.href %}<a href="{{ c.href }}">{% endif -%}
+    {%- if c.icon %}{{ c.icon }} {% endif %}{{ c.title }}
+    {%- if c.href %}</a>{% endif -%}
+    {%- if c.missing %} <span class="chip-warn">⚠ missing</span>{% endif -%}
+  </span>
+{%- endfor -%}
+</span>

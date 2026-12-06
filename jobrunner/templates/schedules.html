@@ -4,9 +4,14 @@
 <form class="schedule-form" method="post" action="{{ action }}">
   <input type="hidden" name="csrf_token" value="{{ csrf }}">
   <label>Name <input name="name" value="{{ s.name if s else '' }}" required></label>
-  <label>Job
+  <label>Runs
     <select name="job_id">
-      {% for j in jobs %}<option value="{{ j.id }}"{{ ' selected' if s and s.job_id == j.id }}>{{ j.title }}</option>{% endfor %}
+      {% if s and s.job_id not in known_targets %}<option value="{{ s.job_id }}" selected>{{ s.job_id }} (missing)</option>{% endif %}
+      {% for group, items in target_groups %}
+      <optgroup label="{{ group }}">
+        {% for value, label in items %}<option value="{{ value }}"{{ ' selected' if s and s.job_id == value }}>{{ label }}</option>{% endfor %}
+      </optgroup>
+      {% endfor %}
     </select>
   </label>
   <label>Cron (IST) <input name="cron" value="{{ s.cron if s else '0 19 * * mon-fri' }}" list="cron-presets" spellcheck="false" required></label>
@@ -20,7 +25,7 @@
 {% block content %}
 <div class="page-head">
   <h1>Schedules</h1>
-  <p class="muted">Times are India time (IST). Day-of-week uses names: <span class="mono">mon-fri</span>, <span class="mono">sat</span>, <span class="mono">sun</span>. Parameters a job doesn't take must stay empty.</p>
+  <p class="muted">Times are India time (IST). Day-of-week uses names: <span class="mono">mon-fri</span>, <span class="mono">sat</span>, <span class="mono">sun</span>. Tickers, period and skip news are for jobs that take them; leave them empty for pipelines and notebooks.</p>
 </div>
 {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
 <datalist id="cron-presets">

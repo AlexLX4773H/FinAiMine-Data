@@ -1,4 +1,5 @@
-# FinAiMine with Docker: Spark standalone cluster + job app + command-line pipeline runner.
+# FinAiMine with Docker: Spark standalone cluster + job app + JupyterLab workspace + command-line
+# pipeline runner.
 # Works on Linux (the CasaOS server, a Linux PC) and on Windows with Docker Desktop.
 #   cp .env.example .env               (Linux)    copy .env.windows.example .env   (Windows)
 #   docker compose build && docker compose up -d
@@ -19,6 +20,8 @@ x-finaimine: &finaimine
     # A folder path binds that folder; left empty, the data goes in a Docker volume.
     - ${FINAIMINE_WAREHOUSE_DIR:-finaimine-warehouse}:/data/delta_warehouse
     - ${FINAIMINE_STATE_DIR:-finaimine-state}:/data/state
+    # Your notebooks, in a host folder you can open (empty = the repo's notebooks/ folder).
+    - ${FINAIMINE_NOTEBOOKS_DIR:-../../notebooks}:/data/notebooks
   networks: [finaimine]
 
 services:
@@ -135,6 +138,8 @@ services:
       SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-}
       SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-}
       SPARK_EVENT_LOG_DIR: file:///data/state/spark-events
+      INTERACTIVE_SPARK_CORES: ${INTERACTIVE_SPARK_CORES:-}
+      INTERACTIVE_SPARK_MEMORY: ${INTERACTIVE_SPARK_MEMORY:-}
       JOBRUNNER_STATE_DIR: /data/state
       JOBRUNNER_REPO_DIR: /app
     ports: ["8090:8090", "9040:9040"]
@@ -142,6 +147,29 @@ services:
     stop_grace_period: 30s   # time to stop a running job cleanly (Docker's default is 10 s)
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8090/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  # JupyterLab on the shared notebook folder (same password as the job app). Its notebooks run Spark
+  # locally with their own small budget (INTERACTIVE_SPARK_*), never on the cluster.
+  finaimine-workspace:
+    <<: *finaimine
+    hostname: finaimine-workspace
+    command: ["jupyter", "lab", "--config=/app/docker/jupyter_server_config.py"]
+    environment:
+      <<: *base-env
+      FINAIMINE_SPARK_ROLE: interactive
+      DELTA_ENGINE: spark
+      DELTA_WAREHOUSE_PATH: /data/delta_warehouse
+      ARTIFACTS_DIR: /data/state/artifacts/models
+      SPARK_EVENT_LOG_DIR: file:///data/state/spark-events
+      INTERACTIVE_SPARK_CORES: ${INTERACTIVE_SPARK_CORES:-}
+      INTERACTIVE_SPARK_MEMORY: ${INTERACTIVE_SPARK_MEMORY:-}
+    ports: ["8888:8888"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8888/login"]
       interval: 30s
       timeout: 5s
       retries: 5

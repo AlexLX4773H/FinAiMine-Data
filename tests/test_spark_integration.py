@@ -42,6 +42,22 @@ def test_spark_upsert_casts_all_null_column_to_table_type(spark_engine, shared_t
     assert pd.isna(out["pe"].iloc[1])
 
 
+def test_sql_kernel_reads_a_registered_table(spark_engine, shared_tmp_dir, monkeypatch):
+    """The SQL editor's kernel code: bronze.t is registered from TABLE_PATHS and queried by name."""
+    from deltalake import write_deltalake
+
+    import config.settings as cfg
+    from workspace import catalog, notebook_helpers, sql_kernel
+
+    path = shared_tmp_dir / "t"
+    write_deltalake(str(path), pd.DataFrame({"x": [1, 2, 3]}))
+    monkeypatch.setattr(cfg, "TABLE_PATHS", {"bronze_t": str(path)})
+    monkeypatch.setattr(catalog, "_REGISTERED", {})
+    monkeypatch.setattr(notebook_helpers, "_SESSION", None)
+    out = sql_kernel.run_payload("SHOW TABLES IN bronze; SELECT count(*) AS n FROM bronze.t", 10, "g")
+    assert out["rows"] == [["3"]] and out["columns"] == ["n"] and out["truncated"] is False
+
+
 def test_spark_upsert_keeps_columns_missing_from_batch(spark_engine, shared_tmp_dir):
     path = str(shared_tmp_dir / "missing")
     upsert_delta_table(pd.DataFrame({"k": ["a"], "v": [1.0], "delivery_pct": [55.0]}), path, key_cols=["k"])

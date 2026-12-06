@@ -4,6 +4,7 @@ FinAiMine-Data — Settings & Configuration (Grok Plan v1: India)
 
 import os
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 from dotenv import load_dotenv
@@ -109,6 +110,24 @@ SPARK_EXECUTOR_MEMORY = os.getenv("SPARK_EXECUTOR_MEMORY", "2g")
 SPARK_CORES_MAX = os.getenv("SPARK_CORES_MAX", "")  # "" = not set
 SPARK_SHUFFLE_PARTITIONS = int(os.getenv("SPARK_SHUFFLE_PARTITIONS", "8"))
 SPARK_EVENT_LOG_DIR = os.getenv("SPARK_EVENT_LOG_DIR", "")  # "" = event logs off
+
+# Who is starting Spark (NEW_PLAN_04): "job" = pipeline jobs, on SPARK_MASTER (the cluster in Docker);
+# "interactive" = notebooks and the SQL editor, always local[N] with their own small budget, so they never
+# take the cluster's one executor away from a job (or wait behind one).
+FINAIMINE_SPARK_ROLE = os.getenv("FINAIMINE_SPARK_ROLE", "job").strip().lower() or "job"
+if FINAIMINE_SPARK_ROLE not in {"job", "interactive"}:
+    raise ValueError("FINAIMINE_SPARK_ROLE must be 'job' or 'interactive'")
+INTERACTIVE_SPARK_CORES = os.getenv("INTERACTIVE_SPARK_CORES", "").strip() or "2"
+INTERACTIVE_SPARK_MEMORY = os.getenv("INTERACTIVE_SPARK_MEMORY", "").strip() or "2g"
+if FINAIMINE_SPARK_ROLE == "interactive":
+    SPARK_MASTER = f"local[{INTERACTIVE_SPARK_CORES}]"
+    SPARK_DRIVER_MEMORY = INTERACTIVE_SPARK_MEMORY
+    SPARK_UI_PORT = int(os.getenv("INTERACTIVE_SPARK_UI_PORT", "").strip() or "4041")
+# Where Spark keeps CREATE DATABASE folders. Interactive sessions use a scratch folder, so registering
+# bronze/silver/gold never leaves *.db folders in the real warehouse.
+_DEFAULT_SQL_WAREHOUSE = (str(Path(tempfile.gettempdir()) / "finaimine-spark-warehouse")
+                          if FINAIMINE_SPARK_ROLE == "interactive" else str(DELTA_WAREHOUSE_PATH))
+SPARK_SQL_WAREHOUSE_DIR = os.getenv("SPARK_SQL_WAREHOUSE_DIR", "").strip() or _DEFAULT_SQL_WAREHOUSE
 
 BRONZE_DIR = DELTA_WAREHOUSE_PATH / "bronze"
 SILVER_DIR = DELTA_WAREHOUSE_PATH / "silver"

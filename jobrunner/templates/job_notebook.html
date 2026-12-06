@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}{{ spec.title }} · notebook{% endblock %}
+{% block content %}
+<div class="nb-open-head">
+  <a class="muted small" href="{{ back }}">← {{ back_label }}</a>
+  <h1>{{ spec.title }}</h1>
+  {% if rel %}<span class="muted small mono">{{ rel }}</span>{% endif %}
+  {% if info.convertible %}
+  <div class="nb-open-actions">
+    <form method="post" action="/jobs/{{ spec.id }}/notebook/copy" class="inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="btn btn-primary btn-sm" title="Saves an editable copy in your notebook folder, under Jobs (copies)">Copy to workspace</button>
+    </form>
+    <a class="btn btn-ghost btn-sm" href="/jobs/{{ spec.id }}/notebook.ipynb" download>⤓ Download .ipynb</a>
+  </div>
+  {% endif %}
+</div>
+{% if info.convertible %}
+<p class="muted small">Read-only. Built from the job's code each time you open it, so it always matches what runs;
+  the job itself keeps running the .py file. A copy in your workspace is yours to change.</p>
+<div class="card">{% include "partials/notebook_cells.html" %}</div>
+{% else %}
+<div class="alert" role="status">Script only: {{ info.reason }}.</div>
+{% if source_text is not none %}
+<div class="card"><pre class="nb-source mono">{{ source_text }}</pre></div>
+{% endif %}
+{% endif %}
+{% endblock %}

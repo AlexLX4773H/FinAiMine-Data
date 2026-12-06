@@ -9,6 +9,7 @@ reads Delta through deltalake only.
 
 import importlib.metadata
 import json
+import logging
 import os
 import platform
 from contextlib import asynccontextmanager
@@ -27,27 +28,35 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from jobrunner.auth import LoginRateLimiter, LoginRequired, check_password, csrf_token, require_csrf, require_login
 from jobrunner.config import Settings, load_settings
+from jobrunner import targets
 from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
-from jobrunner.jobs import JOBS, available_jobs, validate_params
+from jobrunner.jobs import JOBS, VIEWS, available_jobs, groups_for_view, validate_params
+from jobrunner.labels import STATUS_LABELS
+from jobrunner.notebook_view import inspect_job
+from jobrunner.pipelines import run_steps as pipeline_steps
+from jobrunner.pages import Web
 from jobrunner.scheduler import format_ist
 from jobrunner.spark_status import fetch_cluster_status
-from jobrunner.tables import preview, table_infos
+
+logger = logging.getLogger(__name__)
 
 HERE = Path(__file__).resolve().parent
 IST = ZoneInfo("Asia/Kolkata")
 PAGE_SIZE = 50
 LOG_TAIL_LINES = 500
 
-NAV = [("/", "Jobs"), ("/runs", "Runs"), ("/schedules", "Schedules"), ("/tables", "Tables"), ("/settings", "Settings")]
 
-STATUS_LABELS = {
-    "RUNNING": ("⟳", "Running", "st-running"),
-    "QUEUED": ("◌", "Queued", "st-queued"),
-    "SUCCEEDED": ("✓", "Succeeded", "st-ok"),
-    "FAILED": ("✗", "Failed", "st-fail"),
-    "TIMED_OUT": ("⏱", "Timed out", "st-fail"),
-    "CANCELLED": ("■", "Cancelled", "st-cancelled"),
-}
+def nav_sections(settings: Settings) -> list:
+    """Sidebar: (section label, [(href, label, opens in a new tab)])."""
+    return [
+        ("Workspace", [("/notebooks", "Notebooks", False)]),
+        ("Data", [("/tables", "Tables", False), ("/sql", "SQL editor", False)]),
+        ("Workflows", [("/pipelines", "Pipelines", False), ("/", "Jobs", False), ("/runs", "Runs", False),
+                       ("/schedules", "Schedules", False)]),
+        ("Compute", [(settings.link_master, "Cluster ↗", True), (settings.link_history, "History ↗", True),
+                     ("/settings", "Settings", False)]),
+    ]
+
 
 CRON_PRESETS = [
     ("0 19 * * mon-fri", "Weekdays 19:00"),
@@ -58,6 +67,11 @@ CRON_PRESETS = [
 
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
        "connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+
+
+def csp_header(jupyter_url: str) -> str:
+    """The app's CSP; the only page it may show in a frame is JupyterLab (the Notebooks page)."""
+    return f"{CSP}; frame-src {jupyter_url}"
 
 
 # ---------------------------------------------------------------- template helpers
@@ -139,7 +153,7 @@ def _version(package: str) -> str:
 # ---------------------------------------------------------------- app factory
 
 def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=None, db: Optional[Db] = None,
-               start_background: bool = True) -> FastAPI:
+               sql_engine=None, start_background: bool = True) -> FastAPI:
     settings = settings or load_settings()
     db = db or Db(settings.db_path)
     db.init()
@@ -151,16 +165,29 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         from jobrunner.scheduler import JobScheduler
 
         scheduler = JobScheduler(db, queue, settings)
+    if sql_engine is None:
+        from jobrunner.sql_engine import SqlEngine
+
+        sql_engine = SqlEngine(db, settings)  # starts no kernel until the first query
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        try:
+            from jobrunner.notebooks import EXAMPLE_NOTEBOOK, seed
+
+            if seed(settings.notebooks_dir, EXAMPLE_NOTEBOOK):
+                logger.info("Put %s into the empty notebook folder.", EXAMPLE_NOTEBOOK.name)
+        except OSError:
+            logger.warning("Could not put the example notebook into %s", settings.notebooks_dir, exc_info=True)
         if start_background:
             await queue.start()
             scheduler.start()
+            await sql_engine.start()
         try:
             yield
         finally:
             if start_background:
+                await sql_engine.stop()
                 scheduler.shutdown()
                 await queue.stop()
 
@@ -171,17 +198,20 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters.update(time=fmt_time, when=fmt_when, duration=fmt_duration, logclass=log_class)
-    templates.env.globals.update(status_label=status_label, NAV=NAV,
+    templates.env.globals.update(status_label=status_label, nav=nav_sections(settings),
+                                 job_notebook=lambda spec: inspect_job(spec, settings.repo_dir),
                                  links={"master": settings.link_master, "history": settings.link_history,
                                         "live": settings.link_live})
     limiter = LoginRateLimiter()
     logged_in = [Depends(require_login)]
     protected = [Depends(require_login), Depends(require_csrf)]
 
+    csp = csp_header(settings.jupyter_url)
+
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
         response = await call_next(request)
-        response.headers.setdefault("Content-Security-Policy", CSP)
+        response.headers.setdefault("Content-Security-Policy", csp)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "same-origin")
         return response
@@ -200,17 +230,13 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         context["csrf"] = csrf_token(request)
         return templates.TemplateResponse(request, name, context, status_code=status_code)
 
-    def job_groups():
-        last = db.last_run_per_job()
-        groups = []
-        for spec in available_jobs(settings.repo_dir):
-            if not groups or groups[-1][0] != spec.group:
-                groups.append((spec.group, []))
-            groups[-1][1].append((spec, last.get(spec.id)))
-        return groups
+    def job_view(view: str) -> dict:
+        view = view if view in VIEWS else "jobs"
+        return {"groups": groups_for_view(view, settings.repo_dir, db.last_run_per_job()), "view": view,
+                "collapsible": view == "jobs"}
 
-    def job_rows(request: Request, status_code: int = 200, toast: Optional[str] = None):
-        response = render(request, "partials/job_rows.html", status_code, groups=job_groups())
+    def job_table(request: Request, view: str, status_code: int = 200, toast: Optional[str] = None):
+        response = render(request, "partials/job_table.html", status_code, **job_view(view))
         if toast:
             response.headers["HX-Trigger"] = json.dumps({"showToast": toast})
         return response
@@ -222,9 +248,15 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return run
 
     def run_context(run: RunRow) -> dict:
-        spec = JOBS.get(run.job_id)
-        return {"run": run, "title": spec.title if spec else run.job_id,
-                "run_active": run.status in ACTIVE_STATUSES}
+        # A pipeline run keeps the name it had when it ran (the pipeline may since be renamed or deleted).
+        title = (run.spec or {}).get("name") or targets.title_of(run.job_id, db, settings)
+        ctx = {"run": run, "title": title, "run_active": run.status in ACTIVE_STATUSES, "parent": None}
+        if run.parent_run_id:
+            parent = db.get_run(run.parent_run_id)
+            if parent is not None:
+                ctx.update(parent=parent, step_total=len((parent.spec or {}).get("steps", [])),
+                           parent_title=(parent.spec or {}).get("name") or targets.title_of(parent.job_id, db, settings))
+        return ctx
 
     # ------------------------------------------------------------ public
     @app.get("/api/health")
@@ -259,21 +291,25 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     # ------------------------------------------------------------ jobs
     @app.get("/", dependencies=logged_in)
     def jobs_page(request: Request):
-        return render(request, "jobs.html", active="/", groups=job_groups())
+        return render(request, "jobs.html", active="/", **job_view("jobs"))
 
     @app.get("/partials/jobs", dependencies=logged_in)
-    def jobs_partial(request: Request):
-        return job_rows(request)
+    def jobs_partial(request: Request, view: str = "jobs"):
+        return job_table(request, view)
 
     @app.get("/partials/status", dependencies=logged_in)
     def status_partial(request: Request):
         current = db.get_run(queue.current_run_id) if queue.current_run_id else None
-        running = JOBS[current.job_id].title if current and current.job_id in JOBS else None
+        running = targets.title_of(current.job_id, db, settings) if current else None
+        step = getattr(queue, "current_step", None)
+        if running and step:
+            running = f"{running} · step {step[0]}/{step[1]}"
         return render(request, "partials/status_bar.html", spark=fetch_cluster_status(settings.spark_master_ui_url),
-                      queue_length=queue.queue_length, running=running, running_id=current.id if current else None)
+                      queue_length=queue.queue_length, running=running, running_id=current.id if current else None,
+                      sql_state=sql_engine.state)
 
     @app.post("/jobs/{job_id}/run", dependencies=protected)
-    async def run_job(request: Request, job_id: str):
+    async def run_job(request: Request, job_id: str, view: str = "jobs"):
         if job_id not in {j.id for j in available_jobs(settings.repo_dir)}:
             raise HTTPException(status_code=404, detail="No such job")
         form = await request.form()
@@ -284,26 +320,36 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             return PlainTextResponse(str(e), status_code=400)
         run_id = queue.enqueue(job_id, clean, "manual")
         if request.headers.get("HX-Request"):
-            return job_rows(request, toast=f"Queued: {JOBS[job_id].title}")
+            return job_table(request, view, toast=f"Queued: {JOBS[job_id].title}")
         return RedirectResponse(f"/runs/{run_id}", status_code=303)
 
     # ------------------------------------------------------------ runs
     @app.get("/runs", dependencies=logged_in)
     def runs_page(request: Request, job: str = "", status: str = "", page: int = 1):
         page = max(1, page)
-        job = job if job in JOBS else ""
+        try:
+            targets.parse(job)
+        except ValueError:
+            job = ""
         status = status if status in RUN_STATUSES else ""
         rows = db.list_runs(job_id=job or None, status=status or None, limit=PAGE_SIZE + 1,
                             offset=(page - 1) * PAGE_SIZE)
+        groups = targets.all_targets(db, settings)
+        known = {value for _, items in groups for value, _ in items}
+        titles = {r.job_id: targets.title_of(r.job_id, db, settings) for r in rows}
         return render(request, "runs.html", active="/runs", runs=rows[:PAGE_SIZE], has_next=len(rows) > PAGE_SIZE,
-                      page=page, job=job, status=status, jobs=list(JOBS.values()), statuses=RUN_STATUSES)
+                      page=page, job=job, job_title=targets.title_of(job, db, settings) if job else "",
+                      job_listed=job in known, target_groups=groups, titles=titles, status=status,
+                      statuses=RUN_STATUSES)
 
     @app.get("/runs/{run_id}", dependencies=logged_in)
-    def run_page(request: Request, run_id: str):
+    def run_page(request: Request, run_id: str, tab: str = "log"):
         run = get_run_or_404(run_id)
         ctx = run_context(run)
-        lines = [] if ctx["run_active"] else _tail(run.log_path)
-        return render(request, "run_detail.html", active="/runs", lines=lines, **ctx)
+        tab = "output" if tab == "output" and run.output_path else "log"
+        lines = [] if ctx["run_active"] or tab == "output" else _tail(run.log_path)
+        steps = pipeline_steps(run, db.list_steps(run.id)) if run.spec is not None else None
+        return render(request, "run_detail.html", active="/runs", lines=lines, tab=tab, steps=steps, **ctx)
 
     @app.get("/runs/{run_id}/partials/header", dependencies=logged_in)
     def run_header(request: Request, run_id: str):
@@ -323,11 +369,11 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @app.post("/runs/{run_id}/cancel", dependencies=protected)
-    async def cancel_run(request: Request, run_id: str):
+    async def cancel_run(request: Request, run_id: str, view: str = "jobs"):
         get_run_or_404(run_id)
         await queue.cancel(run_id)
-        if request.headers.get("HX-Target") == "job-rows":
-            return job_rows(request, toast="Stopping…")
+        if request.headers.get("HX-Target") == "job-table":
+            return job_table(request, view, toast="Stopping…")
         if request.headers.get("HX-Request"):
             return render(request, "partials/run_header.html", **run_context(get_run_or_404(run_id)))
         return RedirectResponse(f"/runs/{run_id}", status_code=303)
@@ -337,10 +383,12 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         rows = []
         for s in db.list_schedules():
             nxt = scheduler.next_run(s.id)
-            rows.append({"s": s, "title": JOBS[s.job_id].title if s.job_id in JOBS else s.job_id,
+            rows.append({"s": s, "title": targets.title_of(s.job_id, db, settings),
                          "next": format_ist(nxt) if nxt else "—"})
+        groups = targets.all_targets(db, settings)
+        known = {value for _, items in groups for value, _ in items}
         return render(request, "schedules.html", status_code, active="/schedules", rows=rows, error=error,
-                      jobs=available_jobs(settings.repo_dir), presets=CRON_PRESETS)
+                      target_groups=groups, known_targets=known, presets=CRON_PRESETS)
 
     async def save_schedule(request: Request, schedule_id: Optional[int]):
         form = await request.form()
@@ -372,26 +420,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             raise HTTPException(status_code=404, detail="No such schedule")
         return RedirectResponse(f"/runs/{scheduler.run_now(schedule_id)}", status_code=303)
 
-    # ------------------------------------------------------------ tables & settings
-    @app.get("/tables", dependencies=logged_in)
-    def tables_page(request: Request):
-        from config.settings import TABLE_PATHS
-
-        return render(request, "tables.html", active="/tables", tables=table_infos(TABLE_PATHS))
-
-    @app.get("/tables/{name}/preview", dependencies=logged_in)
-    def table_preview(request: Request, name: str):
-        from config.settings import TABLE_PATHS
-
-        if name not in TABLE_PATHS:
-            raise HTTPException(status_code=404, detail="No such table")
-        try:
-            df = preview(TABLE_PATHS[name])
-        except Exception:
-            return PlainTextResponse("This table can't be read yet.", status_code=404)
-        rows = [["" if v is None else str(v) for v in row] for row in df.itertuples(index=False)]
-        return render(request, "partials/table_preview.html", columns=[str(c) for c in df.columns], rows=rows)
-
+    # ------------------------------------------------------------ settings (tables: pages/catalog.py)
     @app.get("/settings", dependencies=logged_in)
     def settings_page(request: Request):
         from config import settings as cfg
@@ -414,4 +443,17 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return {"running": queue.current_run_id, "queue": queue.queue_length,
                 "spark": asdict(fetch_cluster_status(settings.spark_master_ui_url))}
 
+    from jobrunner.pages import catalog as catalog_pages
+    from jobrunner.pages import job_notebooks as job_notebook_pages
+    from jobrunner.pages import notebooks as notebook_pages
+    from jobrunner.pages import pipelines as pipelines_pages
+    from jobrunner.pages import sql as sql_pages
+
+    web = Web(settings=settings, db=db, queue=queue, scheduler=scheduler, render=render, templates=templates,
+              sql_engine=sql_engine)
+    catalog_pages.register(app, web)
+    notebook_pages.register(app, web)
+    pipelines_pages.register(app, web)
+    sql_pages.register(app, web)
+    job_notebook_pages.register(app, web)
     return app

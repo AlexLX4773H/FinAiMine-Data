@@ -95,6 +95,46 @@ def fake_scheduler():
     return FakeScheduler()
 
 
+class FakeSqlEngine:
+    """Stands in for SqlEngine in web tests: the real guard, no kernel; tests put results in .results."""
+
+    def __init__(self):
+        self.state = "stopped"
+        self.results = {}
+        self.submitted = []
+        self.cancelled = []
+        self.busy = False
+
+    async def submit(self, sql, limit):
+        from jobrunner.sql_engine import EngineBusy, QueryResult, check_read_only
+
+        check_read_only(sql)
+        if self.busy:
+            raise EngineBusy("A query is already running.")
+        self.submitted.append((sql, limit))
+        qid = f"q{len(self.submitted)}"
+        self.results[qid] = QueryResult(id=qid, sql=sql, status="running", started_at="2026-12-06T10:00:00+00:00")
+        return qid
+
+    def get(self, qid):
+        return self.results.get(qid)
+
+    async def cancel(self, qid):
+        self.cancelled.append(qid)
+        return qid in self.results
+
+    async def start(self):
+        pass
+
+    async def stop(self):
+        pass
+
+
+@pytest.fixture
+def fake_sql():
+    return FakeSqlEngine()
+
+
 _CSRF_RE = __import__("re").compile(r'name="csrf-token" content="([^"]+)"')
 
 
@@ -119,12 +159,13 @@ def post_with_csrf():
 
 
 @pytest.fixture
-def client(settings, fake_queue, fake_scheduler, db):
+def client(settings, fake_queue, fake_scheduler, db, fake_sql):
     from fastapi.testclient import TestClient
 
     from jobrunner.main import create_app
 
-    app = create_app(settings, queue=fake_queue, scheduler=fake_scheduler, db=db, start_background=False)
+    app = create_app(settings, queue=fake_queue, scheduler=fake_scheduler, db=db, sql_engine=fake_sql,
+                     start_background=False)
     return TestClient(app)
 
 

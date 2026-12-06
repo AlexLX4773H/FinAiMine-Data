@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Pipelines{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Pipelines</h1>
+  <p class="muted">Several steps in one run. A pipeline takes one place in the queue: nothing else runs between its steps.</p>
+</div>
+{% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
+<div class="section-head">
+  <h2 class="section-title">Your pipelines</h2>
+  <a class="btn btn-primary btn-sm" href="/pipelines/new">+ New pipeline</a>
+</div>
+<div class="card">
+  <table class="table">
+    <thead><tr><th>Pipeline</th><th>Steps</th><th>Last run</th><th class="actions-col"></th></tr></thead>
+    <tbody>
+    {% for p in yours %}
+      <tr>
+        <td>{{ p.row.name }}{% if p.row.description %}<div class="muted small">{{ p.row.description }}</div>{% endif %}</td>
+        <td>{% set chips = p.chips %}{% include "partials/step_chips.html" %}</td>
+        <td class="nowrap">{% if p.last %}<a href="/runs/{{ p.last.id }}">{{ status_label(p.last.status) }}</a>
+          <div class="muted small">{{ p.last.queued_at|when }} IST</div>{% else %}<span class="muted">never</span>{% endif %}</td>
+        <td class="actions-col nowrap">
+          <button class="btn btn-primary btn-sm" hx-post="/pipelines/{{ p.row.id }}/run" hx-swap="none"
+                  aria-label="Run {{ p.row.name }}">▶ Run</button>
+          <a class="btn btn-ghost btn-sm" href="/pipelines/{{ p.row.id }}">Edit</a>
+          <a class="btn btn-ghost btn-sm" href="/runs?job=pipeline%3A{{ p.row.id }}" aria-label="Runs of {{ p.row.name }}">≡ Runs</a>
+          <button class="btn btn-danger btn-sm" hx-post="/pipelines/{{ p.row.id }}/delete" hx-swap="none"
+                  hx-confirm="Delete the pipeline {{ p.row.name }}? Its past runs stay." aria-label="Delete {{ p.row.name }}">✕</button>
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="4" class="muted">None yet. A pipeline chains jobs and your notebooks:
+        for example Prices → your notebook → Build Silver tables. <a href="/pipelines/new">Create one</a>.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<h2 class="section-title">Built-in</h2>
+<div class="card">
+  <table id="job-table" class="table jobs" data-poll="/partials/jobs?view=pipelines" data-poll-every="5000">
+    {% include "partials/job_table.html" %}
+  </table>
+</div>
+{% endblock %}

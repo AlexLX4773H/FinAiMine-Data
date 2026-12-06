@@ -13,7 +13,8 @@ ENV PYTHONUNBUFFERED=1 \
     DELTA_ENGINE=spark \
     DELTA_JARS_BAKED=1 \
     DELTA_WAREHOUSE_PATH=/data/delta_warehouse \
-    ARTIFACTS_DIR=/data/state/artifacts/models
+    ARTIFACTS_DIR=/data/state/artifacts/models \
+    PYTHONPATH=/app
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -45,6 +46,12 @@ RUN groupadd -o -g "${APP_GID}" app && useradd -o -u "${APP_UID}" -g "${APP_GID}
  && mkdir -p /data/state /data/delta_warehouse && chown -R app:app /data \
  && chown app:app /app
 COPY --chown=app:app . /app
+# Every IPython kernel (JupyterLab, notebook runs) gets a lazy `spark` and %%sql: workspace/notebook_helpers.py
+RUN install -d -o app -g app /home/app/.ipython /home/app/.ipython/profile_default \
+      /home/app/.ipython/profile_default/startup \
+ && install -o app -g app -m 644 /app/docker/ipython_startup.py \
+      /home/app/.ipython/profile_default/startup/00-finaimine.py \
+ && mkdir -p /data/notebooks && chown app:app /data/notebooks
 
 # Resource defaults baked into the image (after the copy, so changing one doesn't re-run pip).
 # Empty = decide when the container starts. Runtime settings (.env, CasaOS) still win over these.
@@ -60,6 +67,8 @@ ARG SPARK_EXECUTOR_MEMORY=
 ARG SPARK_DRIVER_MEMORY=
 ARG SPARK_DAEMON_MEMORY=
 ARG SPARK_SHUFFLE_PARTITIONS=
+ARG INTERACTIVE_SPARK_CORES=
+ARG INTERACTIVE_SPARK_MEMORY=
 RUN mkdir -p /etc/finaimine \
  && printf '%s\n' "# Written by docker build from --build-arg; see config/resources.py" \
       "FINAIMINE_PROFILE=${FINAIMINE_PROFILE}" \
@@ -71,6 +80,8 @@ RUN mkdir -p /etc/finaimine \
       "SPARK_DRIVER_MEMORY=${SPARK_DRIVER_MEMORY}" \
       "SPARK_DAEMON_MEMORY=${SPARK_DAEMON_MEMORY}" \
       "SPARK_SHUFFLE_PARTITIONS=${SPARK_SHUFFLE_PARTITIONS}" \
+      "INTERACTIVE_SPARK_CORES=${INTERACTIVE_SPARK_CORES}" \
+      "INTERACTIVE_SPARK_MEMORY=${INTERACTIVE_SPARK_MEMORY}" \
       > /etc/finaimine/build.env \
  && env -i PATH="$PATH" python -m config.resources --check
 USER app

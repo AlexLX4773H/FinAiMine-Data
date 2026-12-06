@@ -1,5 +1,7 @@
 <div class="run-head">
   <a class="muted small" href="/runs">← Runs</a>
+  {% if parent %}<span class="muted small">· Step {{ run.step_index + 1 }} of {{ step_total }} ·
+    <a href="/runs/{{ parent.id }}">↑ {{ parent_title }}</a></span>{% endif %}
   <div class="run-title">
     <h1>{{ title }}</h1>
     {{ status_label(run.status) }}

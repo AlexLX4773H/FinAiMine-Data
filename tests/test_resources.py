@@ -14,8 +14,8 @@ LAPTOP_LINUX = r.Host(cpus=16, memory_mib=31950, kind="linux")      # the same l
 LAPTOP_DD_TODAY = r.Host(cpus=16, memory_mib=1961, kind="docker-desktop")  # Docker Desktop's 2 GB default
 
 
-def plan(cores, worker, executor, driver, daemon, shuffle):
-    return dict(zip(SIZING, (cores, worker, executor, driver, daemon, shuffle)))
+def plan(cores, worker, executor, driver, daemon, shuffle, icores, imem):
+    return dict(zip(SIZING, (cores, worker, executor, driver, daemon, shuffle, icores, imem)))
 
 
 # --------------------------------------------------------------------------- sizes
@@ -42,17 +42,17 @@ def test_format_uses_whole_gigabytes_when_it_can(mib, text):
 # --------------------------------------------------------------------------- auto sizing
 
 @pytest.mark.parametrize("host, expected", [
-    (SERVER, plan("3", "3g", "2304m", "1g", "512m", "6")),
-    (LAPTOP_DD, plan("12", "9g", "7g", "2304m", "1g", "24")),
-    (LAPTOP_LINUX, plan("12", "10g", "8g", "2816m", "1g", "24")),
-    (LAPTOP_DD_TODAY, plan("12", "1g", "768m", "1g", "512m", "24")),
+    (SERVER, plan("3", "2560m", "2g", "1g", "512m", "6", "1", "512m")),
+    (LAPTOP_DD, plan("12", "7680m", "6g", "2304m", "1g", "24", "3", "1536m")),
+    (LAPTOP_LINUX, plan("12", "8g", "6400m", "2816m", "1g", "24", "3", "1792m")),
+    (LAPTOP_DD_TODAY, plan("12", "1g", "768m", "1g", "512m", "24", "3", "512m")),
 ], ids=["server-linux-12g", "laptop-docker-desktop-20g", "laptop-linux-32g", "laptop-docker-desktop-2g"])
 def test_auto_plan_fits_the_machine(host, expected):
     assert r.auto_plan(host) == expected
 
 
 def test_auto_plan_uses_the_given_budget_instead_of_measuring():
-    assert r.auto_plan(LAPTOP_LINUX, cpus=4, memory_mib=8192) == plan("4", "4608m", "3584m", "1g", "512m", "8")
+    assert r.auto_plan(LAPTOP_LINUX, cpus=4, memory_mib=8192) == plan("4", "3584m", "2816m", "1g", "512m", "8", "1", "768m")
 
 
 @pytest.mark.parametrize("cpus, cores", [(1, "1"), (2, "1"), (4, "3"), (8, "6"), (16, "12")])
@@ -68,11 +68,15 @@ def test_profiles_fit_an_executor_in_the_worker(name):
 
 
 def test_server_profile_keeps_the_server_sizes():
-    assert r.PROFILES["server-12g"] == plan("3", "4g", "3g", "1536m", "512m", "6")
+    assert r.PROFILES["server-12g"] == plan("3", "4g", "3g", "1536m", "512m", "6", "1", "1g")
+
+
+def test_laptop_profile_fits_docker_desktop_with_an_interactive_session():
+    assert r.resolve({}, {"FINAIMINE_PROFILE": "laptop-32g"}, LAPTOP_DD).warnings == []
 
 
 def test_laptop_profile_is_the_balanced_share():
-    assert r.PROFILES["laptop-32g"] == plan("12", "9g", "7g", "3g", "1g", "24")
+    assert r.PROFILES["laptop-32g"] == plan("12", "9g", "7g", "3g", "1g", "24", "4", "1536m")
 
 
 # --------------------------------------------------------------------------- precedence

@@ -28,3 +28,9 @@ jinja2>=3.1
 python-multipart>=0.0.9
 itsdangerous>=2.2
 httpx>=0.27
+# Workspace (NEW_PLAN_04): notebook runs, notebook rendering and the SQL editor's kernel
+papermill>=2.6
+nbformat>=5.9
+jupyter_client>=8
+bleach>=6
+mistune>=3

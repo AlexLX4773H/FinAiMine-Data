@@ -1,11 +1,15 @@
 """Delta table freshness and previews, read with deltalake only (no Spark in the web process)."""
 
+import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Mapping, Optional
+from typing import List, Mapping, Optional, Union
 
 import pandas as pd
+
+from workspace import catalog
 
 
 @dataclass
@@ -18,6 +22,32 @@ class TableInfo:
     last_operation: Optional[str] = None
     row_count: Optional[int] = None
     size_mb: Optional[float] = None
+    layer: str = ""
+    sql_name: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.layer:
+            try:
+                self.layer, self.sql_name = catalog.layer_of(self.name), catalog.sql_name(self.name)
+            except ValueError:
+                pass
+
+
+@dataclass
+class LayerGroup:
+    name: str
+    tables: List[TableInfo]
+    newest_commit_utc: Optional[str]
+
+
+def tables_by_layer(infos: List[TableInfo]) -> List[LayerGroup]:
+    """Always bronze, silver, gold (in that order), each with its tables in the given order."""
+    groups = []
+    for layer in catalog.LAYERS:
+        tables = [t for t in infos if t.layer == layer]
+        stamps = [t.last_commit_utc for t in tables if t.last_commit_utc]
+        groups.append(LayerGroup(layer, tables, max(stamps) if stamps else None))
+    return groups
 
 
 def _info(name: str, path: str) -> TableInfo:
@@ -51,3 +81,103 @@ def preview(path: str, limit: int = 50) -> pd.DataFrame:
     from deltalake import DeltaTable
 
     return DeltaTable(path).to_pandas().head(limit)
+
+
+# --------------------------------------------------------------------------- schema, history, CREATE
+
+@dataclass
+class Column:
+    name: str
+    type: str
+    nullable: bool
+    partition: bool
+
+
+@dataclass
+class HistoryEntry:
+    version: int
+    timestamp_utc: str
+    operation: str
+    parameters: str
+
+
+_SPARK_TYPES = {
+    "string": "STRING", "long": "BIGINT", "integer": "INT", "short": "SMALLINT", "byte": "TINYINT",
+    "float": "FLOAT", "double": "DOUBLE", "boolean": "BOOLEAN", "date": "DATE", "timestamp": "TIMESTAMP",
+    "timestamp_ntz": "TIMESTAMP_NTZ", "binary": "BINARY",
+}
+_PLAIN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def spark_type(delta_type: Union[str, dict]) -> str:
+    """A Delta schema type (string or nested dict, as in the Delta log) as Spark SQL DDL."""
+    if isinstance(delta_type, dict):
+        kind = delta_type.get("type")
+        if kind == "array":
+            return f"ARRAY<{spark_type(delta_type['elementType'])}>"
+        if kind == "map":
+            return f"MAP<{spark_type(delta_type['keyType'])}, {spark_type(delta_type['valueType'])}>"
+        if kind == "struct":
+            fields = ", ".join(f"{_column_name(f['name'])}: {spark_type(f['type'])}" for f in delta_type["fields"])
+            return f"STRUCT<{fields}>"
+        return str(kind).upper()
+    text = str(delta_type)
+    if text.startswith("decimal"):
+        return text.upper().replace(" ", "")
+    return _SPARK_TYPES.get(text, text.upper())
+
+
+def _column_name(name: str) -> str:
+    return name if _PLAIN_NAME.match(name) else "`" + name.replace("`", "``") + "`"
+
+
+def _sql_string(value: str) -> str:
+    return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def _delta(path: str):
+    from deltalake import DeltaTable
+
+    return DeltaTable(path)
+
+
+def table_schema(path: str) -> List[Column]:
+    dt = _delta(path)
+    partitions = set(dt.metadata().partition_columns)
+    fields = json.loads(dt.schema().to_json())["fields"]
+    return [Column(f["name"], spark_type(f["type"]), bool(f.get("nullable", True)), f["name"] in partitions)
+            for f in fields]
+
+
+def table_history(path: str, limit: int = 20) -> List[HistoryEntry]:
+    """Newest first."""
+    entries = []
+    for item in _delta(path).history(limit):
+        stamp = item.get("timestamp")
+        when = datetime.fromtimestamp(stamp / 1000, tz=timezone.utc).isoformat(timespec="seconds") if stamp else ""
+        params = item.get("operationParameters") or {}
+        text = ", ".join(f"{k}={v}" for k, v in params.items())
+        entries.append(HistoryEntry(int(item.get("version", -1)), when, str(item.get("operation", "")), text))
+    return sorted(entries, key=lambda e: e.version, reverse=True)
+
+
+def create_statement(key: str, path: str) -> str:
+    """CREATE TABLE IF NOT EXISTS <layer>.<name> (...) USING DELTA ... for a TABLE_PATHS entry."""
+    dt = _delta(path)
+    meta = dt.metadata()
+    columns = table_schema(path)
+    lines = [f"CREATE TABLE IF NOT EXISTS {catalog.sql_name(key)} ("]
+    for i, col in enumerate(columns):
+        not_null = "" if col.nullable else " NOT NULL"
+        comma = "," if i < len(columns) - 1 else ""
+        lines.append(f"  {_column_name(col.name)} {col.type}{not_null}{comma}")
+    lines += [")", "USING DELTA"]
+    if meta.partition_columns:
+        lines.append(f"PARTITIONED BY ({', '.join(_column_name(c) for c in meta.partition_columns)})")
+    lines.append(f"LOCATION {_sql_string(path)}")
+    if meta.description:
+        lines.append(f"COMMENT {_sql_string(meta.description)}")
+    if meta.configuration:
+        props = [f"  {_sql_string(k)} = {_sql_string(v)}" for k, v in sorted(meta.configuration.items())]
+        lines += ["TBLPROPERTIES (", ",\n".join(props), ")"]
+    return "\n".join(lines) + ";"
