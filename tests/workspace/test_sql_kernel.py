@@ -69,6 +69,7 @@ class FakeSpark:
 
     def sql(self, statement):
         self.statements.append(statement)
+        self.calls.append(("sql", statement))
         if self.error is not None:
             raise self.error
         return self.frames[statement]
@@ -80,7 +81,7 @@ def fake_session(monkeypatch):
         from workspace import notebook_helpers
 
         monkeypatch.setattr(notebook_helpers, "session", lambda: spark)
-        monkeypatch.setattr(sql_kernel, "harden_session", lambda s: spark.calls.append(("harden", s)))
+        monkeypatch.setattr(sql_kernel, "harden_session", lambda s: spark.calls.append(("harden",)))
         monkeypatch.setattr(sql_kernel, "check_plan", lambda f: spark.calls.append(("check", f)))
         return spark
 
@@ -101,18 +102,22 @@ def test_run_payload_hardens_the_session_then_checks_each_plan(fake_session):
     first, last = FakeFrame(["t"]), FakeFrame(["n"], pd.DataFrame({"n": [1]}))
     spark = fake_session(FakeSpark({"SHOW TABLES": first, "SELECT n FROM t": last}))
     sql_kernel.run_payload("SHOW TABLES; SELECT n FROM t", 5, "q1")
-    assert spark.calls == [("harden", spark), ("check", first), ("check", last)]
+    assert spark.calls == [("harden",), ("sql", "SHOW TABLES"), ("check", first),
+                           ("sql", "SELECT n FROM t"), ("check", last)]
 
 
 def test_a_refused_plan_stops_the_query(fake_session, monkeypatch):
-    spark = fake_session(FakeSpark({"SELECT 1": FakeFrame(["x"], pd.DataFrame({"x": [1]}))}))
+    frame = FakeFrame(["x"], pd.DataFrame({"x": [1]}))
+    spark = fake_session(FakeSpark({"SELECT 1": frame, "SELECT 2": frame}))
 
     def refuse(frame):
         raise PermissionError(sql_kernel.BLOCKED_MESSAGE)
 
     monkeypatch.setattr(sql_kernel, "check_plan", refuse)
     with pytest.raises(PermissionError, match="isn't allowed in the SQL editor"):
-        sql_kernel.run_payload("SELECT 1", 5, "q1")
+        sql_kernel.run_payload("SELECT 1; SELECT 2", 5, "q1")
+    assert spark.statements == ["SELECT 1"]  # the next statement never ran
+    assert frame.limits == []  # and nothing was collected
 
 
 def test_run_cancels_the_job_group_when_interrupted(fake_session, monkeypatch):
@@ -136,4 +141,4 @@ def test_run_displays_the_payload_as_its_own_mime_type(fake_session, monkeypatch
 def test_warm_up_starts_spark(fake_session):
     spark = fake_session(FakeSpark({"SELECT 1": FakeFrame(["1"], pd.DataFrame({"1": [1]}))}))
     sql_kernel.warm_up()
-    assert spark.statements == ["SELECT 1"]
+    assert spark.calls == [("harden",), ("sql", "SELECT 1")]  # hardened before anything runs

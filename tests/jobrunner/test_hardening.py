@@ -1,9 +1,11 @@
 """Children of the job app never see the login secrets; the app's own environment stays unreadable."""
 
+import os
 import subprocess
 import sys
 
 import pytest
+
 
 from jobrunner.hardening import SECRET_ENV, child_env, make_non_dumpable
 from jobrunner.sql_engine import JupyterKernel
@@ -50,10 +52,8 @@ class FakeKernelManager:
 
 @pytest.mark.anyio
 async def test_sql_kernel_starts_without_secrets(monkeypatch, settings):
-    import jupyter_client.manager
-
     FakeKernelManager.started = []
-    monkeypatch.setattr(jupyter_client.manager, "AsyncKernelManager", FakeKernelManager)
+    monkeypatch.setattr("jupyter_client.manager.AsyncKernelManager", FakeKernelManager)
     for name in SECRET_ENV:
         monkeypatch.setenv(name, "secret-value")
     await JupyterKernel(settings).start()
@@ -73,3 +73,24 @@ def test_non_dumpable_hides_the_process_environment():
             "make_non_dumpable(); print(os.stat('/proc/self/environ').st_uid)")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert out.strip() == "0"
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="needs /proc and a non-root user")
+def test_a_non_dumpable_parent_hides_its_environment_from_its_children_only():
+    child = "\n".join([
+        "import os",
+        "open('/proc/self/environ', 'rb').read()",
+        "try:",
+        "    open(f'/proc/{os.getppid()}/environ', 'rb').read()",
+        "    print('readable')",
+        "except PermissionError:",
+        "    print('denied')",
+    ])
+    parent = "\n".join([
+        "from jobrunner.hardening import make_non_dumpable; import subprocess, sys",
+        "assert make_non_dumpable()",
+        f"run = subprocess.run([sys.executable, '-c', {child!r}], capture_output=True, text=True, check=True)",
+        "print(run.stdout.strip())",
+    ])
+    out = subprocess.run([sys.executable, "-c", parent], capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "denied"

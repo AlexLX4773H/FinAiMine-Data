@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import platform
+import sys
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -187,7 +188,8 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         except OSError:
             logger.warning("Could not put the example notebook into %s", settings.notebooks_dir, exc_info=True)
         if start_background:
-            make_non_dumpable()
+            if sys.platform.startswith("linux") and not make_non_dumpable():
+                logger.warning("Could not mark the app non-dumpable; its environment may be readable by its children.")
             await queue.start()
             scheduler.start()
             await sql_engine.start()

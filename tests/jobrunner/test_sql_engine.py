@@ -5,7 +5,7 @@ import dataclasses
 
 import pytest
 
-from jobrunner.sql_engine import (DEAD_MESSAGE, RESULT_MIME, EngineBusy, JupyterKernel, KernelError, ReadOnlyError,
+from jobrunner.sql_engine import (BLOCKED_MESSAGE, DEAD_MESSAGE, RESULT_MIME, EngineBusy, JupyterKernel, KernelError, ReadOnlyError,
                                   SqlEngine)
 
 pytestmark = pytest.mark.anyio
@@ -281,3 +281,36 @@ async def test_jupyter_kernel_round_trip(settings):
     finally:
         await kernel.shutdown()
     assert not kernel.is_alive()
+
+
+class FakeKernelClient:
+    """Plays back the messages a kernel sends for one cell that failed."""
+
+    def __init__(self, ename, evalue):
+        self.messages = [{"msg_type": "error", "content": {"ename": ename, "evalue": evalue}},
+                         {"msg_type": "status", "content": {"execution_state": "idle"}}]
+
+    def execute(self, code, store_history, allow_stdin):
+        return "m1"
+
+    async def get_iopub_msg(self, timeout):
+        return {"parent_header": {"msg_id": "m1"}, **self.messages.pop(0)}
+
+    async def get_shell_msg(self, timeout):
+        return {"parent_header": {"msg_id": "m1"}}
+
+
+async def kernel_error_for(settings, ename, evalue):
+    kernel = JupyterKernel(settings)
+    kernel._kc = FakeKernelClient(ename, evalue)
+    with pytest.raises(KernelError) as caught:
+        await kernel.execute("code", 5)
+    return str(caught.value)
+
+
+async def test_a_refused_feature_reaches_the_user_as_exactly_the_blocked_message(settings):
+    assert await kernel_error_for(settings, "PermissionError", BLOCKED_MESSAGE) == BLOCKED_MESSAGE
+
+
+async def test_other_kernel_errors_keep_their_class_name(settings):
+    assert await kernel_error_for(settings, "AnalysisException", "nope") == "AnalysisException: nope"

@@ -220,7 +220,8 @@ class JupyterKernel:
             if kind == "display_data" and RESULT_MIME in content.get("data", {}):
                 payload = content["data"][RESULT_MIME]
             elif kind == "error":
-                error = f"{content.get('ename', 'Error')}: {content.get('evalue', '')}"
+                evalue = content.get("evalue", "")
+                error = evalue if evalue == BLOCKED_MESSAGE else f"{content.get('ename', 'Error')}: {evalue}"
             elif kind == "status" and content.get("execution_state") == "idle":
                 break
         await self._drain_reply(msg_id)

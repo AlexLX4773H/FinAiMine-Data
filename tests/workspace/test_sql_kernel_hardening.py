@@ -29,11 +29,12 @@ def spark(tmp_path_factory):
     "SELECT xpath('<a><b>1</b></a>', 'a/b/text()')",
     "SELECT call_function('java_method', 'java.lang.System', 'getProperty', 'user.name')",
     "SELECT * FROM text.`README.md`",
+    "SELECT * FROM text.`/etc/passwd`",
     "SELECT * FROM json.`/etc/passwd`",
 ])
-def test_the_session_refuses(spark, query):
+def test_the_session_refuses_at_analysis(spark, query):
     with pytest.raises(AnalysisException):
-        spark.sql(query).collect()
+        spark.sql(query)  # refused while the query is analysed, before anything is read
 
 
 def test_every_blocked_function_is_gone(spark):

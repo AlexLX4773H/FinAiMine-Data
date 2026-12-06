@@ -1,5 +1,6 @@
 import dataclasses
 import os
+from pathlib import Path
 
 import pytest
 
@@ -64,7 +65,7 @@ async def test_job_child_cannot_see_the_secret(queue, db, monkeypatch):
     monkeypatch.setenv("JOBRUNNER_SECRET_KEY", "hunter2-the-secret")
     r = queue.enqueue("showenv", {}, "manual")
     await wait_done(db, r)
-    log = open(db.get_run(r).log_path, encoding="utf-8").read()
+    log = Path(db.get_run(r).log_path).read_text(encoding="utf-8")
     assert db.get_run(r).status == "SUCCEEDED"
     assert "absent" in log and "hunter2-the-secret" not in log
 

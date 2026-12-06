@@ -10,6 +10,7 @@ import math
 from typing import Any, List, Optional
 
 from jobrunner.sql_engine import BLOCKED_MESSAGE, split_statements
+from workspace import notebook_helpers
 
 RESULT_MIME = "application/vnd.finaimine.result+json"
 INTEGER_TYPES = {"tinyint", "smallint", "int", "bigint"}
@@ -94,8 +95,6 @@ def check_plan(frame) -> None:
 
 def run_payload(sql: str, limit: int, group: str) -> dict:
     """Run each statement in order; the result is the last one that returns rows."""
-    from workspace import notebook_helpers
-
     spark = notebook_helpers.session()  # registers any table created since the last query
     harden_session(spark)
     spark.sparkContext.setJobGroup(group, "FinAiMine SQL", True)
@@ -118,8 +117,6 @@ def run(sql: str, limit: int, group: str) -> None:
     try:
         payload = run_payload(sql, limit, group)
     except KeyboardInterrupt:
-        from workspace import notebook_helpers
-
         try:
             notebook_helpers.session().sparkContext.cancelJobGroup(group)
         except Exception:
@@ -130,6 +127,6 @@ def run(sql: str, limit: int, group: str) -> None:
 
 def warm_up() -> None:
     """Start Spark now, so the first query doesn't pay for it."""
-    from workspace import notebook_helpers
-
-    notebook_helpers.session().sql("SELECT 1").collect()
+    spark = notebook_helpers.session()
+    harden_session(spark)
+    spark.sql("SELECT 1").collect()
