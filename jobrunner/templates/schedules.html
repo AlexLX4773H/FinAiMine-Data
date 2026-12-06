@@ -44,14 +44,18 @@
         <td class="nowrap">{{ row.next }}</td>
         <td>{% if s.enabled %}<span class="status st-ok">● On</span>{% else %}<span class="status st-cancelled">○ Off</span>{% endif %}</td>
         <td class="actions-col nowrap">
+          {% if can('writer') %}
           <form method="post" action="/schedules/{{ s.id }}/run-now" class="inline">
             <input type="hidden" name="csrf_token" value="{{ csrf }}">
             <button class="btn btn-primary btn-sm" title="Run this schedule's job now">▶ Run now</button>
           </form>
+          {% endif %}
+          {% if can('contributor') %}
           <details class="options">
             <summary class="btn btn-ghost btn-sm">Edit</summary>
             {{ schedule_form("/schedules/" ~ s.id, s) }}
           </details>
+          {% endif %}
         </td>
       </tr>
     {% else %}
@@ -60,8 +64,10 @@
     </tbody>
   </table>
 </div>
+{% if can('contributor') %}
 <details class="card add-schedule">
   <summary class="btn btn-ghost">+ Add schedule</summary>
   {{ schedule_form("/schedules", None, "Add") }}
 </details>
+{% endif %}
 {% endblock %}

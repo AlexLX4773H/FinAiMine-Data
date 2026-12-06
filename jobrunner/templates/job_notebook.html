@@ -7,10 +7,12 @@
   {% if rel %}<span class="muted small mono">{{ rel }}</span>{% endif %}
   {% if info.convertible %}
   <div class="nb-open-actions">
+    {% if can('contributor') %}
     <form method="post" action="/jobs/{{ spec.id }}/notebook/copy" class="inline">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
       <button class="btn btn-primary btn-sm" title="Saves an editable copy in your notebook folder, under Jobs (copies)">Copy to workspace</button>
     </form>
+    {% endif %}
     <a class="btn btn-ghost btn-sm" href="/jobs/{{ spec.id }}/notebook.ipynb" download>⤓ Download .ipynb</a>
   </div>
   {% endif %}

@@ -7,8 +7,10 @@
 </div>
 {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
 <form class="card pad pipeline-form" method="post" action="{{ '/pipelines/' ~ pipeline_id if pipeline_id else '/pipelines' }}">
+  {# Below contributor the whole form is disabled and has no Save: the server refuses the POST anyway. #}
+  {% if can('contributor') %}<fieldset>{% else %}<fieldset disabled>{% endif %}
   {# Enter in a text field submits with the first button: make that Save, not a step's ↑ ↓ ✕. #}
-  <button name="action" value="save" class="sr-only" tabindex="-1" aria-hidden="true">Save</button>
+  {% if can('contributor') %}<button name="action" value="save" class="sr-only" tabindex="-1" aria-hidden="true">Save</button>{% endif %}
   <input type="hidden" name="csrf_token" value="{{ csrf }}">
   <div class="pipeline-meta">
     <label>Name <input name="name" value="{{ pipeline_name }}" maxlength="80" required></label>
@@ -58,6 +60,7 @@
     <li class="muted">No steps. Add one below.</li>
   {% endfor %}
   </ol>
+  {% if can('contributor') %}
   <div class="form-actions">
     <button name="action" value="add" formnovalidate class="btn btn-ghost btn-sm">+ Add step</button>
     <button name="action" value="save" class="btn btn-primary">Save pipeline</button>
@@ -65,5 +68,7 @@
   <p class="muted small">↑ ↓ ✕ and + change the form only; nothing is saved until you press Save.
     Job parameters: <span class="mono">tickers</span>, <span class="mono">period</span>, <span class="mono">skip_news</span>
     where the job takes them. Notebook parameters go to its <span class="mono">parameters</span> cell.</p>
+  {% endif %}
+  </fieldset>
 </form>
 {% endblock %}

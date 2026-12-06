@@ -6,6 +6,7 @@
   <a class="muted small" href="/notebooks">← Notebooks</a>
   <h1 class="mono">{{ rel }}</h1>
   <div class="nb-open-actions">
+    {% if can('writer') %}
     <form hx-post="/notebooks/run" hx-swap="none" class="inline-form">
       <input type="hidden" name="path" value="{{ rel }}">
       <details class="options">
@@ -18,6 +19,7 @@
       </details>
       <button class="btn btn-primary btn-sm" title="Runs the notebook as saved">▶ Run as job</button>
     </form>
+    {% endif %}
     <a class="btn btn-ghost btn-sm" href="/runs?job={{ ('notebook:' ~ rel)|urlencode }}">≡ Runs</a>
     <a class="btn btn-ghost btn-sm" href="{{ lab }}" target="_blank" rel="noopener">Open in new tab ↗</a>
   </div>

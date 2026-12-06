@@ -264,3 +264,9 @@ def test_unknown_user_operations_say_no_such_user(users):
                  lambda: users.set_disabled("ghost", True), lambda: users.delete("ghost")):
         with pytest.raises(ValueError, match="No such user."):
             call()
+
+
+def test_anonymous_session_is_left_alone(db, settings):
+    session = {"csrf": "token-of-an-open-login-form"}
+    assert Users(db, settings, now=lambda: NOW).resolve(session) is None
+    assert session == {"csrf": "token-of-an-open-login-form"}

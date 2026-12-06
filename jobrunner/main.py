@@ -290,8 +290,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     @app.get("/login")
     def login_page(request: Request):
-        # Only a session that names a user is checked (resolve() clears a bad one); a visitor keeps their CSRF token.
-        if "user" in request.session and users.resolve(request.session):
+        if users.resolve(request.session):
             return RedirectResponse("/", status_code=303)
         return render(request, "login.html")
 
@@ -337,7 +336,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                       queue_length=queue.queue_length, running=running, running_id=current.id if current else None,
                       sql_state=sql_engine.state)
 
-    @app.post("/jobs/{job_id}/run", dependencies=need("reader", csrf=True))
+    @app.post("/jobs/{job_id}/run", dependencies=need("writer", csrf=True))
     async def run_job(request: Request, job_id: str, view: str = "jobs"):
         if job_id not in {j.id for j in available_jobs(settings.repo_dir)}:
             raise HTTPException(status_code=404, detail="No such job")
@@ -397,7 +396,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return StreamingResponse(events(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
-    @app.post("/runs/{run_id}/cancel", dependencies=need("reader", csrf=True))
+    @app.post("/runs/{run_id}/cancel", dependencies=need("writer", csrf=True))
     async def cancel_run(request: Request, run_id: str, view: str = "jobs"):
         get_run_or_404(run_id)
         await queue.cancel(run_id)
@@ -433,17 +432,17 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     def schedules_page(request: Request):
         return schedules_view(request)
 
-    @app.post("/schedules", dependencies=need("reader", csrf=True))
+    @app.post("/schedules", dependencies=need("contributor", csrf=True))
     async def create_schedule(request: Request):
         return await save_schedule(request, None)
 
-    @app.post("/schedules/{schedule_id}", dependencies=need("reader", csrf=True))
+    @app.post("/schedules/{schedule_id}", dependencies=need("contributor", csrf=True))
     async def update_schedule(request: Request, schedule_id: int):
         if db.get_schedule(schedule_id) is None:
             raise HTTPException(status_code=404, detail="No such schedule")
         return await save_schedule(request, schedule_id)
 
-    @app.post("/schedules/{schedule_id}/run-now", dependencies=need("reader", csrf=True))
+    @app.post("/schedules/{schedule_id}/run-now", dependencies=need("writer", csrf=True))
     def run_schedule_now(schedule_id: int):
         if db.get_schedule(schedule_id) is None:
             raise HTTPException(status_code=404, detail="No such schedule")

@@ -49,7 +49,7 @@ def register(app: FastAPI, web: Web) -> None:
         return Response(nbformat.writes(nb), media_type="application/x-ipynb+json",
                         headers={"Content-Disposition": f'attachment; filename="{spec.id}.ipynb"'})
 
-    @app.post("/jobs/{job_id}/notebook/copy", dependencies=web.need("reader", csrf=True))
+    @app.post("/jobs/{job_id}/notebook/copy", dependencies=web.need("contributor", csrf=True))
     def job_notebook_copy(job_id: str):
         spec = spec_or_404(job_id)
         try:

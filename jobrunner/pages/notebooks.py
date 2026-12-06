@@ -35,7 +35,7 @@ def register(app: FastAPI, web: Web) -> None:
     def notebooks_page(request: Request):
         return page(request)
 
-    @app.post("/notebooks/new", dependencies=web.need("reader", csrf=True))
+    @app.post("/notebooks/new", dependencies=web.need("contributor", csrf=True))
     async def new_notebook(request: Request):
         form = await request.form()
         try:
@@ -44,7 +44,7 @@ def register(app: FastAPI, web: Web) -> None:
             return page(request, 400, error=str(e))
         return RedirectResponse(_open_url(rel), status_code=303)
 
-    @app.post("/notebooks/folders", dependencies=web.need("reader", csrf=True))
+    @app.post("/notebooks/folders", dependencies=web.need("contributor", csrf=True))
     async def new_folder(request: Request):
         form = await request.form()
         try:
@@ -53,7 +53,7 @@ def register(app: FastAPI, web: Web) -> None:
             return page(request, 400, error=str(e))
         return RedirectResponse("/notebooks", status_code=303)
 
-    @app.get("/notebooks/open", dependencies=web.need("reader"))
+    @app.get("/notebooks/open", dependencies=web.need("contributor"))
     def open_notebook(request: Request, path: str = ""):
         try:
             nbs.resolve_notebook(root, path)
@@ -62,7 +62,7 @@ def register(app: FastAPI, web: Web) -> None:
         return web.render(request, "notebook_open.html", active="/notebooks", rel=path,
                           jupyter_url=web.settings.jupyter_url)
 
-    @app.post("/notebooks/run", dependencies=web.need("reader", csrf=True))
+    @app.post("/notebooks/run", dependencies=web.need("writer", csrf=True))
     async def run_notebook(request: Request):
         form = await request.form()
         rel = str(form.get("path", ""))

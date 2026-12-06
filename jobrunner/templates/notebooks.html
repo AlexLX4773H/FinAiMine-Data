@@ -9,6 +9,7 @@
 </div>
 {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
 <div class="card pad nb-toolbar">
+  {% if can('contributor') %}
   <form method="post" action="/notebooks/new" class="inline-form">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
     <label>Folder
@@ -25,13 +26,14 @@
     <label>Folder name <input name="name" required maxlength="81" placeholder="Research"></label>
     <button class="btn btn-ghost btn-sm">+ New folder</button>
   </form>
+  {% endif %}
   <a class="btn btn-ghost btn-sm nb-lab-link" href="{{ jupyter_url }}/lab" target="_blank" rel="noopener">JupyterLab ↗</a>
 </div>
 <div class="card nb-tree">
   {% if tree.folders or tree.notebooks %}
     {{ folder_tree(tree) }}
   {% else %}
-    <p class="muted pad">No notebooks yet. Create one above, or save one into the shared folder from JupyterLab.</p>
+    <p class="muted pad">No notebooks yet.{% if can('contributor') %} Create one above, or save one into the shared folder from JupyterLab.{% endif %}</p>
   {% endif %}
 </div>
 {% endblock %}

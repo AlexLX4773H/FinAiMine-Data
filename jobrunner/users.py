@@ -113,9 +113,10 @@ class Users:
         return {"user": user.name, "epoch": epoch, "iat": int(self._now())}
 
     def resolve(self, session: MutableMapping) -> Optional[CurrentUser]:
-        """The user a session still stands for, with their current role. Clears the session if it is no good."""
+        """The user a session still stands for, with their current role. Clears a session that names a user but is
+        no good; an anonymous one is left alone, so a login form open in another tab keeps its CSRF token."""
         user = self._resolve(session)
-        if user is None:
+        if user is None and "user" in session:
             session.clear()
         return user
 

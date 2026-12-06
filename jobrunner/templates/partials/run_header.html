@@ -5,7 +5,7 @@
   <div class="run-title">
     <h1>{{ title }}</h1>
     {{ status_label(run.status) }}
-    {% if run.status in ('RUNNING', 'QUEUED') %}
+    {% if run.status in ('RUNNING', 'QUEUED') and can('writer') %}
       <button class="btn btn-danger btn-sm" hx-post="/runs/{{ run.id }}/cancel" hx-target="#run-header"
               hx-swap="innerHTML" hx-confirm="Stop this run?">■ Cancel</button>
     {% endif %}

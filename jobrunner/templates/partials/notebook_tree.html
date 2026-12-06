@@ -18,13 +18,17 @@
   {% set target = 'notebook:' ~ n.rel %}
   {% set run = last.get(n.rel) %}
   <div class="nb-row">
-    <a class="nb-name" href="/notebooks/open?path={{ n.rel|urlencode }}">{{ n.name }}</a>
+    {% if can('contributor') %}<a class="nb-name" href="/notebooks/open?path={{ n.rel|urlencode }}">{{ n.name }}</a>
+    {% else %}<span class="nb-name">{{ n.name }}</span>{% endif %}
     <span class="muted small nowrap">changed {{ n.modified_utc|when }} IST</span>
     <span class="nowrap">{% if run %}<a href="/runs/{{ run.id }}">{{ status_label(run.status) }}</a>{% else %}<span class="muted small">never run</span>{% endif %}</span>
     <span class="nb-actions nowrap">
-      <a class="btn btn-ghost btn-sm" href="/notebooks/open?path={{ n.rel|urlencode }}">Open</a>
+      {% if can('contributor') %}<a class="btn btn-ghost btn-sm" href="/notebooks/open?path={{ n.rel|urlencode }}">Open</a>{% endif %}
+      {% if can('writer') %}
       <button class="btn btn-primary btn-sm" hx-post="/notebooks/run" hx-vals='{{ {"path": n.rel}|tojson }}'
               hx-swap="none" title="Run as a job (on the cluster)" aria-label="Run {{ n.name }} as a job">▶ Run</button>
+      {% endif %}
+      {% if can('contributor') %}
       <details class="options add-to-pipeline">
         <summary class="btn btn-ghost btn-sm" aria-label="Add {{ n.name }} to a pipeline">+ Pipeline</summary>
         <div class="options-form">
@@ -38,6 +42,7 @@
           <a class="btn btn-ghost btn-sm" href="/pipelines/new?notebook={{ n.rel|urlencode }}">New pipeline with it</a>
         </div>
       </details>
+      {% endif %}
       <a class="btn btn-ghost btn-sm" href="/runs?job={{ target|urlencode }}" title="Runs of this notebook"
          aria-label="Runs of {{ n.name }}">≡ Runs</a>
     </span>
