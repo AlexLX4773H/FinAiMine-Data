@@ -17,6 +17,7 @@ class Settings:
     spark_master_ui_url: str
     server_host: str
     tz: str = "Asia/Kolkata"
+    notebooks_dir: Path = Path("/data/notebooks")
 
     @property
     def db_path(self) -> Path:
@@ -41,6 +42,14 @@ class Settings:
     @property
     def link_live(self) -> str:
         return f"http://{self.server_host}:9040"
+
+    @property
+    def jupyter_url(self) -> str:
+        return f"http://{self.server_host}:8888"
+
+    @property
+    def notebook_runs_dir(self) -> Path:
+        return self.state_dir / "notebook_runs"
 
 
 def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -71,4 +80,5 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         lock_wait_s=_positive_int(env, "JOBRUNNER_LOCK_WAIT_S", 600),
         spark_master_ui_url=env.get("SPARK_MASTER_UI_URL") or "http://spark-master:9080",
         server_host=env.get("SERVER_HOST") or "localhost",
+        notebooks_dir=Path(env.get("JOBRUNNER_NOTEBOOKS_DIR") or "/data/notebooks"),
     )

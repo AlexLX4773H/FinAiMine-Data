@@ -10,8 +10,9 @@ from config import resources as r
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = yaml.safe_load((ROOT / "deploy/casaos/docker-compose.yml").read_text(encoding="utf-8"))
 CASA = yaml.safe_load((ROOT / "deploy/casaos/casaos-app.yml").read_text(encoding="utf-8"))
-ALWAYS_ON = ["spark-master", "spark-worker", "spark-history", "finaimine-jobs"]
-VOLUMES = ["/DATA/FinAiMine/delta_warehouse:/data/delta_warehouse", "/DATA/AppData/finaimine:/data/state"]
+ALWAYS_ON = ["spark-master", "spark-worker", "spark-history", "finaimine-jobs", "finaimine-workspace"]
+VOLUMES = ["/DATA/FinAiMine/delta_warehouse:/data/delta_warehouse", "/DATA/AppData/finaimine:/data/state",
+           "/DATA/FinAiMine/notebooks:/data/notebooks"]
 
 
 def _same_command(main_cmd, casa_cmd):
@@ -56,6 +57,26 @@ def test_casaos_app_opens_the_job_app():
 def test_casaos_template_ships_no_password():
     env = CASA["services"]["finaimine-jobs"]["environment"]
     assert env["JOBRUNNER_PASSWORD"] == "" and env["JOBRUNNER_SECRET_KEY"] == ""
+    assert CASA["services"]["finaimine-workspace"]["environment"]["JOBRUNNER_PASSWORD"] == ""
+
+
+def test_workspace_runs_jupyter_with_interactive_spark():
+    for compose in (MAIN, CASA):
+        ws = compose["services"]["finaimine-workspace"]
+        assert ws["ports"] == ["8888:8888"]
+        assert ws["command"] == ["jupyter", "lab", "--config=/app/docker/jupyter_server_config.py"]
+        assert ws["environment"]["FINAIMINE_SPARK_ROLE"] == "interactive"
+        assert {"INTERACTIVE_SPARK_CORES", "INTERACTIVE_SPARK_MEMORY"} <= set(ws["environment"])
+        # The SQL editor's kernel runs inside the job app (Task 8) and needs the same sizes.
+        jobs = compose["services"]["finaimine-jobs"]["environment"]
+        assert {"INTERACTIVE_SPARK_CORES", "INTERACTIVE_SPARK_MEMORY"} <= set(jobs)
+
+
+def test_notebooks_folder_is_mounted_everywhere():
+    notebooks = "${FINAIMINE_NOTEBOOKS_DIR:-../../notebooks}:/data/notebooks"
+    for name in ("finaimine-jobs", "finaimine-workspace"):
+        assert notebooks in MAIN["services"][name]["volumes"], name
+        assert "/DATA/FinAiMine/notebooks:/data/notebooks" in CASA["services"][name]["volumes"], name
 
 
 def test_job_app_gets_time_to_stop_cleanly():
@@ -104,7 +125,8 @@ def test_main_compose_leaves_unset_sizes_to_the_entrypoint():
 
 def test_main_compose_keeps_data_in_docker_volumes_unless_a_folder_is_given():
     volumes = ["${FINAIMINE_WAREHOUSE_DIR:-finaimine-warehouse}:/data/delta_warehouse",
-               "${FINAIMINE_STATE_DIR:-finaimine-state}:/data/state"]
+               "${FINAIMINE_STATE_DIR:-finaimine-state}:/data/state",
+               "${FINAIMINE_NOTEBOOKS_DIR:-../../notebooks}:/data/notebooks"]
     for name, svc in MAIN["services"].items():
         assert svc["volumes"] == volumes, name
     assert {"finaimine-warehouse", "finaimine-state"} <= set(MAIN["volumes"])
@@ -120,6 +142,9 @@ def test_casaos_app_keeps_the_server_sizes():
     assert (worker["SPARK_WORKER_CORES"], worker["SPARK_WORKER_MEMORY"]) == ("3", "4g")
     assert (jobs["SPARK_DRIVER_MEMORY"], jobs["SPARK_EXECUTOR_MEMORY"], jobs["SPARK_SHUFFLE_PARTITIONS"]) == \
         ("1536m", "3g", "6")
+    for name in ("finaimine-jobs", "finaimine-workspace"):
+        env = svc[name]["environment"]
+        assert (env["INTERACTIVE_SPARK_CORES"], env["INTERACTIVE_SPARK_MEMORY"]) == ("1", "1g"), name
 
 
 def test_image_takes_sizing_and_user_ids_as_build_args():
@@ -143,6 +168,8 @@ def test_linux_env_template_is_the_server():
     assert env["FINAIMINE_PROFILE"] == "server-12g"
     assert env["FINAIMINE_WAREHOUSE_DIR"] == "/DATA/FinAiMine/delta_warehouse"
     assert env["FINAIMINE_STATE_DIR"] == "/DATA/AppData/finaimine"
+    assert env["FINAIMINE_NOTEBOOKS_DIR"] == "/DATA/FinAiMine/notebooks"
+    assert {"INTERACTIVE_SPARK_CORES", "INTERACTIVE_SPARK_MEMORY"} <= set(env)
     r.validate(env, {})
 
 
@@ -151,6 +178,15 @@ def test_windows_env_template_is_the_laptop():
     assert env["FINAIMINE_PROFILE"] == "laptop-32g"
     assert env["FINAIMINE_WAREHOUSE_DIR"] == "C:/FinAiMine/delta_warehouse"
     assert env["FINAIMINE_STATE_DIR"] == ""  # SQLite and the writer lock stay in a Docker volume
+    assert env["FINAIMINE_NOTEBOOKS_DIR"] == "C:/FinAiMine/notebooks"
+    assert {"INTERACTIVE_SPARK_CORES", "INTERACTIVE_SPARK_MEMORY"} <= set(env)
     assert env["SERVER_HOST"] == "localhost"
     assert env["JOBRUNNER_PASSWORD"] == "" and env["JOBRUNNER_SECRET_KEY"] == ""
     r.validate(env, {})
+
+
+def test_image_runs_notebooks_with_the_app_on_the_path():
+    assert "PYTHONPATH=/app" in DOCKERFILE
+    assert "/home/app/.ipython/profile_default/startup/00-finaimine.py" in DOCKERFILE
+    entrypoint = (ROOT / "docker/entrypoint.sh").read_text(encoding="utf-8")
+    assert "/data/state/notebook_runs" in entrypoint

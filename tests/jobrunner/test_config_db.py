@@ -27,6 +27,15 @@ def test_load_settings_defaults_and_paths():
     assert s.db_path == Path("/data/state/jobrunner.db")
     assert s.lock_path == Path("/data/state/locks/writer.lock")
     assert (s.log_retention_days, s.lock_wait_s, s.link_history) == (90, 600, "http://localhost:9180")
+    assert s.notebooks_dir == Path("/data/notebooks")
+    assert s.notebook_runs_dir == Path("/data/state/notebook_runs")
+    assert s.jupyter_url == "http://localhost:8888"
+
+
+def test_load_settings_notebooks_dir_and_jupyter_host():
+    s = load_settings({"JOBRUNNER_PASSWORD": "p" * 12, "JOBRUNNER_SECRET_KEY": "k" * 32,
+                       "JOBRUNNER_NOTEBOOKS_DIR": "/srv/nb", "SERVER_HOST": "192.168.1.50"})
+    assert (s.notebooks_dir, s.jupyter_url) == (Path("/srv/nb"), "http://192.168.1.50:8888")
 
 
 def test_run_roundtrip(db):

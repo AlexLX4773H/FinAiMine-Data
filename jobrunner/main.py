@@ -69,6 +69,11 @@ CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src '
        "connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
 
 
+def csp_header(jupyter_url: str) -> str:
+    """The app's CSP; the only page it may show in a frame is JupyterLab (the Notebooks page)."""
+    return f"{CSP}; frame-src {jupyter_url}"
+
+
 # ---------------------------------------------------------------- template helpers
 
 def _parse(iso: Optional[str]) -> Optional[datetime]:
@@ -187,10 +192,12 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     logged_in = [Depends(require_login)]
     protected = [Depends(require_login), Depends(require_csrf)]
 
+    csp = csp_header(settings.jupyter_url)
+
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
         response = await call_next(request)
-        response.headers.setdefault("Content-Security-Policy", CSP)
+        response.headers.setdefault("Content-Security-Policy", csp)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "same-origin")
         return response

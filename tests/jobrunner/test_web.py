@@ -13,6 +13,12 @@ def _finished_run(db, settings, run_id, log_text, status="SUCCEEDED"):
                          exit_code=0))
 
 
+def test_csp_allows_framing_jupyter_only(logged_in):
+    csp = logged_in.get("/").headers["Content-Security-Policy"]
+    assert "frame-src http://localhost:8888" in csp
+    assert "frame-ancestors 'none'" in csp  # the app itself still can't be framed
+
+
 def test_pages_require_login(client):
     r = client.get("/", follow_redirects=False)
     assert (r.status_code, r.headers["location"]) == (303, "/login")
