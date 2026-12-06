@@ -28,17 +28,27 @@ from starlette.middleware.sessions import SessionMiddleware
 from jobrunner.auth import LoginRateLimiter, LoginRequired, check_password, csrf_token, require_csrf, require_login
 from jobrunner.config import Settings, load_settings
 from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
-from jobrunner.jobs import JOBS, available_jobs, validate_params
+from jobrunner.jobs import JOBS, VIEWS, available_jobs, groups_for_view, validate_params
+from jobrunner.pages import Web
 from jobrunner.scheduler import format_ist
 from jobrunner.spark_status import fetch_cluster_status
-from jobrunner.tables import preview, table_infos
+from jobrunner.tables import preview, table_infos, tables_by_layer
 
 HERE = Path(__file__).resolve().parent
 IST = ZoneInfo("Asia/Kolkata")
 PAGE_SIZE = 50
 LOG_TAIL_LINES = 500
 
-NAV = [("/", "Jobs"), ("/runs", "Runs"), ("/schedules", "Schedules"), ("/tables", "Tables"), ("/settings", "Settings")]
+
+def nav_sections(settings: Settings) -> list:
+    """Sidebar: (section label, [(href, label, opens in a new tab)])."""
+    return [
+        ("Data", [("/tables", "Tables", False)]),
+        ("Workflows", [("/pipelines", "Pipelines", False), ("/", "Jobs", False), ("/runs", "Runs", False),
+                       ("/schedules", "Schedules", False)]),
+        ("Compute", [(settings.link_master, "Cluster ↗", True), (settings.link_history, "History ↗", True),
+                     ("/settings", "Settings", False)]),
+    ]
 
 STATUS_LABELS = {
     "RUNNING": ("⟳", "Running", "st-running"),
@@ -171,7 +181,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters.update(time=fmt_time, when=fmt_when, duration=fmt_duration, logclass=log_class)
-    templates.env.globals.update(status_label=status_label, NAV=NAV,
+    templates.env.globals.update(status_label=status_label, nav=nav_sections(settings),
                                  links={"master": settings.link_master, "history": settings.link_history,
                                         "live": settings.link_live})
     limiter = LoginRateLimiter()
@@ -200,17 +210,13 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         context["csrf"] = csrf_token(request)
         return templates.TemplateResponse(request, name, context, status_code=status_code)
 
-    def job_groups():
-        last = db.last_run_per_job()
-        groups = []
-        for spec in available_jobs(settings.repo_dir):
-            if not groups or groups[-1][0] != spec.group:
-                groups.append((spec.group, []))
-            groups[-1][1].append((spec, last.get(spec.id)))
-        return groups
+    def job_view(view: str) -> dict:
+        view = view if view in VIEWS else "jobs"
+        return {"groups": groups_for_view(view, settings.repo_dir, db.last_run_per_job()), "view": view,
+                "collapsible": view == "jobs"}
 
-    def job_rows(request: Request, status_code: int = 200, toast: Optional[str] = None):
-        response = render(request, "partials/job_rows.html", status_code, groups=job_groups())
+    def job_table(request: Request, view: str, status_code: int = 200, toast: Optional[str] = None):
+        response = render(request, "partials/job_table.html", status_code, **job_view(view))
         if toast:
             response.headers["HX-Trigger"] = json.dumps({"showToast": toast})
         return response
@@ -259,11 +265,11 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     # ------------------------------------------------------------ jobs
     @app.get("/", dependencies=logged_in)
     def jobs_page(request: Request):
-        return render(request, "jobs.html", active="/", groups=job_groups())
+        return render(request, "jobs.html", active="/", **job_view("jobs"))
 
     @app.get("/partials/jobs", dependencies=logged_in)
-    def jobs_partial(request: Request):
-        return job_rows(request)
+    def jobs_partial(request: Request, view: str = "jobs"):
+        return job_table(request, view)
 
     @app.get("/partials/status", dependencies=logged_in)
     def status_partial(request: Request):
@@ -273,7 +279,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                       queue_length=queue.queue_length, running=running, running_id=current.id if current else None)
 
     @app.post("/jobs/{job_id}/run", dependencies=protected)
-    async def run_job(request: Request, job_id: str):
+    async def run_job(request: Request, job_id: str, view: str = "jobs"):
         if job_id not in {j.id for j in available_jobs(settings.repo_dir)}:
             raise HTTPException(status_code=404, detail="No such job")
         form = await request.form()
@@ -284,7 +290,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             return PlainTextResponse(str(e), status_code=400)
         run_id = queue.enqueue(job_id, clean, "manual")
         if request.headers.get("HX-Request"):
-            return job_rows(request, toast=f"Queued: {JOBS[job_id].title}")
+            return job_table(request, view, toast=f"Queued: {JOBS[job_id].title}")
         return RedirectResponse(f"/runs/{run_id}", status_code=303)
 
     # ------------------------------------------------------------ runs
@@ -323,11 +329,11 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @app.post("/runs/{run_id}/cancel", dependencies=protected)
-    async def cancel_run(request: Request, run_id: str):
+    async def cancel_run(request: Request, run_id: str, view: str = "jobs"):
         get_run_or_404(run_id)
         await queue.cancel(run_id)
-        if request.headers.get("HX-Target") == "job-rows":
-            return job_rows(request, toast="Stopping…")
+        if request.headers.get("HX-Target") == "job-table":
+            return job_table(request, view, toast="Stopping…")
         if request.headers.get("HX-Request"):
             return render(request, "partials/run_header.html", **run_context(get_run_or_404(run_id)))
         return RedirectResponse(f"/runs/{run_id}", status_code=303)
@@ -377,7 +383,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     def tables_page(request: Request):
         from config.settings import TABLE_PATHS
 
-        return render(request, "tables.html", active="/tables", tables=table_infos(TABLE_PATHS))
+        return render(request, "tables.html", active="/tables", layers=tables_by_layer(table_infos(TABLE_PATHS)))
 
     @app.get("/tables/{name}/preview", dependencies=logged_in)
     def table_preview(request: Request, name: str):
@@ -414,4 +420,8 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return {"running": queue.current_run_id, "queue": queue.queue_length,
                 "spark": asdict(fetch_cluster_status(settings.spark_master_ui_url))}
 
+    from jobrunner.pages import pipelines as pipelines_pages
+
+    web = Web(settings=settings, db=db, queue=queue, scheduler=scheduler, render=render, templates=templates)
+    pipelines_pages.register(app, web)
     return app

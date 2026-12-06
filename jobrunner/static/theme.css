@@ -111,6 +111,24 @@ a.pill:hover { text-decoration: none; color: var(--gold-bright); }
   font-size: 11px; font-variant: small-caps; text-transform: lowercase; letter-spacing: 0.14em;
   padding: 8px 14px;
 }
+/* folders: Jobs groups, table layers, notebook folders (NEW_PLAN_04) */
+.folder-head td { background: var(--bg) !important; padding: 8px 14px; }
+.folder-toggle, .folder-name {
+  background: none; border: 0; padding: 2px 6px 2px 0; border-radius: 4px;
+  color: var(--silver); font: inherit; font-size: 11px;
+  text-transform: uppercase; letter-spacing: 0.14em;
+}
+.folder-toggle { cursor: pointer; }
+.folder-toggle:hover { color: var(--platinum); }
+.folder-toggle::before { content: "▸"; display: inline-block; width: 1.4em; color: var(--gold); letter-spacing: 0; }
+.folder-toggle[aria-expanded="true"]::before { content: "▾"; }
+.folder-summary { margin-left: 10px; color: var(--silver-dim); font-size: 12px; }
+tbody.folder:not(.is-open) > tr:not(.folder-head) { display: none; }
+.folder:not(.is-open) > .folder-body { display: none; }
+.section-title {
+  margin: 20px 0 8px; font-size: 12px; font-weight: 500; color: var(--silver-dim);
+  text-transform: uppercase; letter-spacing: 0.12em;
+}
 .dot-col { width: 28px; }
 .actions-col { text-align: right; width: 1%; }
 .job-title { font-weight: 600; }

@@ -7,9 +7,10 @@ Jobs run as argument lists (never through a shell), wrapped in flock on the shar
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 LOCK_BUSY_EXIT_CODE = 75  # flock --conflict-exit-code: another write job holds the lock
+PIPELINE_GROUP = "Pipelines"  # shown on the Pipelines tab, not the Jobs page
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,55 @@ _TRUE = {"on", "true", "1"}
 def available_jobs(repo_dir: Path) -> List[JobSpec]:
     """The catalog, minus jobs whose script isn't present in this checkout."""
     return [j for j in JOBS.values() if not j.needs_module or (Path(repo_dir) / j.needs_module).is_file()]
+
+
+_RUNNING = ("QUEUED", "RUNNING")
+_FAILED = ("FAILED", "TIMED_OUT")
+
+
+@dataclass
+class JobGroup:
+    """One folder of jobs, with counts of what its jobs' last runs are doing."""
+    name: str
+    slug: str
+    rows: List[Tuple[JobSpec, Optional[Any]]]  # (spec, last RunRow or None)
+    running: int
+    failed: int
+
+    @property
+    def summary(self) -> str:
+        text = f"{len(self.rows)} job{'' if len(self.rows) == 1 else 's'}"
+        if self.running:
+            text += f" · ⟳ {self.running} running"
+        if self.failed:
+            text += f" · ✗ {self.failed} failed"
+        return text
+
+
+def group_jobs(specs: Sequence[JobSpec], last: Mapping[str, Any]) -> List[JobGroup]:
+    """Folders in catalog order; `last` maps a job id to its last run (anything with .status)."""
+    groups: List[JobGroup] = []
+    for spec in specs:
+        if not groups or groups[-1].name != spec.group:
+            groups.append(JobGroup(spec.group, spec.group.lower(), [], 0, 0))
+        run = last.get(spec.id)
+        group = groups[-1]
+        group.rows.append((spec, run))
+        if run is not None and run.status in _RUNNING:
+            group.running += 1
+        elif run is not None and run.status in _FAILED:
+            group.failed += 1
+    return groups
+
+
+VIEWS = ("jobs", "pipelines")
+
+
+def groups_for_view(view: str, repo_dir: Path, last: Mapping[str, Any]) -> List[JobGroup]:
+    """The Jobs page shows every group but Pipelines; the Pipelines tab shows only that group."""
+    want_pipelines = view == "pipelines"
+    specs = [s for s in available_jobs(repo_dir) if (s.group == PIPELINE_GROUP) == want_pipelines]
+    return group_jobs(specs, last)
 
 
 def validate_params(job_id: str, params: Mapping[str, str]) -> Dict[str, str]:

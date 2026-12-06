@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Pipelines{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Pipelines</h1>
+  <p class="muted">Several steps in one run. A pipeline takes one place in the queue: nothing else runs between its steps.</p>
+</div>
+<h2 class="section-title">Built-in</h2>
+<div class="card">
+  <table id="job-table" class="table jobs" data-poll="/partials/jobs?view=pipelines" data-poll-every="5000">
+    {% include "partials/job_table.html" %}
+  </table>
+</div>
+{% endblock %}

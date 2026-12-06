@@ -8,8 +8,13 @@
 <div class="card">
   <table class="table">
     <thead><tr><th>Table</th><th class="num">Rows</th><th class="num">Version</th><th>Last change</th><th>Operation</th><th class="num">Size</th><th class="actions-col"></th></tr></thead>
-    <tbody>
-    {% for t in tables %}
+    {% for g in layers %}
+    <tbody class="folder" data-folder="tables:{{ g.name }}">
+      <tr class="folder-head"><td colspan="7">
+        <button type="button" class="folder-toggle" aria-expanded="false">{{ g.name }}</button>
+        <span class="folder-summary">{{ g.tables|length }} table{{ '' if g.tables|length == 1 else 's' }}{% if g.newest_commit_utc %} · newest change {{ g.newest_commit_utc|when }} IST{% endif %}</span>
+      </td></tr>
+      {% for t in g.tables %}
       <tr>
         <td class="mono">{{ t.name }}</td>
         {% if t.exists %}
@@ -18,14 +23,15 @@
           <td class="nowrap">{{ t.last_commit_utc|when }} IST</td>
           <td>{{ t.last_operation or '—' }}</td>
           <td class="num nowrap">{{ t.size_mb }} MB</td>
-          <td class="actions-col"><button class="btn btn-ghost btn-sm" hx-get="/tables/{{ t.name }}/preview" hx-target="#preview-{{ t.name }}" hx-swap="innerHTML">Preview</button></td>
+          <td class="actions-col nowrap"><button class="btn btn-ghost btn-sm" hx-get="/tables/{{ t.name }}/preview" hx-target="#preview-{{ t.name }}" hx-swap="innerHTML">Preview</button></td>
         {% else %}
           <td class="num muted">—</td><td class="num muted">—</td><td class="muted">not created yet</td><td class="muted">—</td><td class="num muted">—</td><td></td>
         {% endif %}
       </tr>
       {% if t.exists %}<tr class="preview-row"><td colspan="7" id="preview-{{ t.name }}"></td></tr>{% endif %}
-    {% endfor %}
+      {% endfor %}
     </tbody>
+    {% endfor %}
   </table>
 </div>
 {% endblock %}

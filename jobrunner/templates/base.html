@@ -14,7 +14,7 @@
 <body hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'>
 {% if logged_in %}
   <header class="topbar">
-    <a class="brand" href="/"><span class="brand-mark">◆ FINAIMINE</span><span class="brand-sub">· JOBS</span></a>
+    <a class="brand" href="/"><span class="brand-mark">◆ FINAIMINE</span><span class="brand-sub">· WORKSPACE</span></a>
     <div class="topbar-status" hx-get="/partials/status" hx-trigger="load, every 10s" hx-swap="innerHTML"></div>
     <form method="post" action="/logout" class="logout">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
@@ -23,12 +23,16 @@
   </header>
   <div class="shell">
     <nav class="sidebar" aria-label="Main">
-      {% for href, label in NAV %}
+      {% for section, items in nav %}
+        <div class="nav-label">{{ section }}</div>
+        {% for href, label, external in items %}
+          {% if external %}
+        <a class="nav-link" href="{{ href }}" target="_blank" rel="noopener">{{ label }}</a>
+          {% else %}
         <a href="{{ href }}" class="nav-link{{ ' active' if active == href }}"{% if active == href %} aria-current="page"{% endif %}>{{ label }}</a>
+          {% endif %}
+        {% endfor %}
       {% endfor %}
-      <div class="nav-label">Spark</div>
-      <a class="nav-link" href="{{ links.master }}" target="_blank" rel="noopener">Cluster ↗</a>
-      <a class="nav-link" href="{{ links.history }}" target="_blank" rel="noopener">History ↗</a>
     </nav>
     <main class="content">
       {% block content %}{% endblock %}

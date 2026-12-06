@@ -7,6 +7,8 @@ from typing import List, Mapping, Optional
 
 import pandas as pd
 
+from workspace import catalog
+
 
 @dataclass
 class TableInfo:
@@ -18,6 +20,32 @@ class TableInfo:
     last_operation: Optional[str] = None
     row_count: Optional[int] = None
     size_mb: Optional[float] = None
+    layer: str = ""
+    sql_name: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.layer:
+            try:
+                self.layer, self.sql_name = catalog.layer_of(self.name), catalog.sql_name(self.name)
+            except ValueError:
+                pass
+
+
+@dataclass
+class LayerGroup:
+    name: str
+    tables: List[TableInfo]
+    newest_commit_utc: Optional[str]
+
+
+def tables_by_layer(infos: List[TableInfo]) -> List[LayerGroup]:
+    """Always bronze, silver, gold (in that order), each with its tables in the given order."""
+    groups = []
+    for layer in catalog.LAYERS:
+        tables = [t for t in infos if t.layer == layer]
+        stamps = [t.last_commit_utc for t in tables if t.last_commit_utc]
+        groups.append(LayerGroup(layer, tables, max(stamps) if stamps else None))
+    return groups
 
 
 def _info(name: str, path: str) -> TableInfo:

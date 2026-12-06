@@ -44,15 +44,72 @@
     });
   }
 
-  // Refresh a region every N ms, but never while someone is using a form inside it.
+  // Refresh a region every N ms, but never while someone is filling in a form inside it.
+  // (An open folder doesn't pause it: folders are put back by initFolders after the swap.)
   function startPolling(el) {
     var every = parseInt(el.getAttribute("data-poll-every") || "5000", 10);
     setInterval(function () {
       if (document.hidden || !window.htmx) return;
-      if (el.querySelector("details[open]") || el.contains(document.activeElement)) return;
+      if (el.querySelector("details.options[open]")) return;
+      var focused = document.activeElement;
+      if (focused && el.contains(focused) && /^(INPUT|SELECT|TEXTAREA)$/.test(focused.tagName)) return;
       window.htmx.ajax("GET", el.getAttribute("data-poll"), { target: el, swap: "innerHTML" });
     }, every);
   }
+
+  // Folders: any [data-folder] element with a .folder-toggle button. Open ones are remembered.
+  var FOLDER_KEY = "finaimine.folders";
+
+  function openFolderIds() {
+    try {
+      var ids = JSON.parse(window.localStorage.getItem(FOLDER_KEY) || "[]");
+      return Array.isArray(ids) ? ids : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveFolderIds(ids) {
+    try { window.localStorage.setItem(FOLDER_KEY, JSON.stringify(ids)); } catch (e) { /* private mode */ }
+  }
+
+  function ownToggle(folder) {
+    var buttons = folder.querySelectorAll(".folder-toggle");
+    for (var i = 0; i < buttons.length; i++) {
+      if (buttons[i].closest("[data-folder]") === folder) return buttons[i];
+    }
+    return null;
+  }
+
+  function setFolderOpen(folder, open) {
+    folder.classList.toggle("is-open", open);
+    var button = ownToggle(folder);
+    if (button) button.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  function initFolders(root) {
+    var ids = openFolderIds();
+    var folders = (root || document).querySelectorAll("[data-folder]");
+    for (var i = 0; i < folders.length; i++) {
+      setFolderOpen(folders[i], ids.indexOf(folders[i].getAttribute("data-folder")) !== -1);
+    }
+  }
+
+  document.body.addEventListener("click", function (event) {
+    var button = event.target.closest ? event.target.closest(".folder-toggle") : null;
+    if (!button) return;
+    var folder = button.closest("[data-folder]");
+    if (!folder) return;
+    var open = !folder.classList.contains("is-open");
+    setFolderOpen(folder, open);
+    var id = folder.getAttribute("data-folder");
+    var ids = openFolderIds().filter(function (x) { return x !== id; });
+    if (open) ids.push(id);
+    saveFolderIds(ids);
+  });
+  document.body.addEventListener("htmx:afterSwap", function (event) {
+    initFolders(event.detail && event.detail.target ? event.detail.target : document);
+  });
 
   var toastTimer = null;
   function toast(message, isError) {
@@ -73,6 +130,7 @@
     toast(event.detail && event.detail.value ? event.detail.value : "Done", false);
   });
 
+  initFolders(document);
   var log = document.querySelector("#log[data-stream]");
   if (log) startStream(log);
   var polled = document.querySelectorAll("[data-poll]");
