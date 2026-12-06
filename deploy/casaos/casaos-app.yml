@@ -1,7 +1,7 @@
 # FinAiMine for the CasaOS web UI.
 #
 # CasaOS can't build images, so build it once over SSH first (README: "Install from the CasaOS web UI"):
-#   docker build -f docker/Dockerfile -t finaimine-data:spark-3.5.3 .
+#   docker build -f docker/Dockerfile -t finaimine-data .
 # Then in CasaOS: "+" → Install a customized app → Import → paste this whole file → Install.
 #
 # Before importing, change:
@@ -16,7 +16,7 @@ name: finaimine
 
 services:
   spark-master:
-    image: finaimine-data:spark-3.5.3
+    image: finaimine-data
     pull_policy: never
     hostname: spark-master
     command: ["spark-class", "org.apache.spark.deploy.master.Master",
@@ -41,7 +41,7 @@ services:
       retries: 5
 
   spark-worker:
-    image: finaimine-data:spark-3.5.3
+    image: finaimine-data
     pull_policy: never
     hostname: spark-worker
     depends_on:
@@ -72,7 +72,7 @@ services:
       retries: 5
 
   spark-history:
-    image: finaimine-data:spark-3.5.3
+    image: finaimine-data
     pull_policy: never
     hostname: spark-history
     command: ["spark-class", "org.apache.spark.deploy.history.HistoryServer"]
@@ -97,7 +97,7 @@ services:
       retries: 5
 
   finaimine-jobs:
-    image: finaimine-data:spark-3.5.3
+    image: finaimine-data
     pull_policy: never
     hostname: finaimine-jobs
     depends_on:

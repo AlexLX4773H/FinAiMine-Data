@@ -50,7 +50,7 @@ Every source the pipeline uses is **free and needs no key**: yfinance, nselib (N
 
 ### What gets installed
 
-**One image** (`finaimine-data:spark-3.5.3`, built from [`docker/Dockerfile`](docker/Dockerfile)) runs **four containers** that stay up:
+**One image** (`finaimine-data`, built from [`docker/Dockerfile`](docker/Dockerfile)) runs **four containers** that stay up:
 
 | Container | Port(s) | What it is |
 |-----------|---------|------------|
@@ -111,8 +111,8 @@ If the repo is private, use a GitHub personal access token as the password. If `
 
 ```bash
 cd /DATA/AppData/finaimine-src
-docker build -f docker/Dockerfile -t finaimine-data:spark-3.5.3 .   # the first build can take 10–20 minutes
-docker images finaimine-data                                          # must list the spark-3.5.3 tag
+docker build -f docker/Dockerfile -t finaimine-data .   # the first build can take 10–20 minutes
+docker images finaimine-data                                          # must list the image
 ```
 
 **Note two values** you'll need in either route: the server's LAN IP (`hostname -I`, first address) and a random secret for the job app (`python3 -c "import secrets; print(secrets.token_urlsafe(48))"`).
@@ -135,7 +135,7 @@ Then follow **Route A** or **Route B**.
    The job app refuses to start while the password or secret is empty, so a forgotten value can't leave it open.
 4. Click **Install**. A **FinAiMine** tile appears on the dashboard; click it to open the job app on port 8090.
 
-**If the install stops with "pull access denied" or "image not found":** CasaOS couldn't find the image on the server. Run `docker images finaimine-data`; it must list `spark-3.5.3`, so rebuild if it doesn't. The file sets `pull_policy: never` so CasaOS uses the local image instead of looking for it online. If your CasaOS version still refuses, use Route B; everything else in this README works the same.
+**If the install stops with "pull access denied" or "image not found":** CasaOS couldn't find the image on the server. Run `docker images finaimine-data`; it must list the image, so rebuild if it doesn't. The file sets `pull_policy: never` so CasaOS uses the local image instead of looking for it online. If your CasaOS version still refuses, use Route B; everything else in this README works the same.
 
 **To change a setting later** (an API key, the password, the memory sizes): open the FinAiMine app's settings in CasaOS, edit the value and save. CasaOS re-creates the containers with the new values.
 
@@ -197,7 +197,7 @@ Rebuild the image over SSH, then re-create the containers so they use it:
 
 ```bash
 cd /DATA/AppData/finaimine-src && git pull
-docker build -f docker/Dockerfile -t finaimine-data:spark-3.5.3 .
+docker build -f docker/Dockerfile -t finaimine-data .
 ```
 
 - **Route A:** open the FinAiMine app's settings in CasaOS and save. CasaOS re-creates the containers from the new image. If your CasaOS version doesn't, re-create them from the folder where CasaOS keeps each app's compose file: `sudo ls /var/lib/casaos/apps` shows the folder, then run `sudo docker compose up -d --force-recreate` inside it.
@@ -226,7 +226,7 @@ The server is the only writer. To read the tables from your PC (notebooks, FinAi
 
 | Symptom | Fix |
 |---------|-----|
-| CasaOS install fails with "pull access denied" / "image not found" | The image isn't on the server: `docker images finaimine-data` must list `spark-3.5.3`. Rebuild (step 1), then install again. |
+| CasaOS install fails with "pull access denied" / "image not found" | The image isn't on the server: `docker images finaimine-data` must list it. Rebuild (step 1), then install again. |
 | `finaimine-jobs` keeps restarting | Check its logs (see **Monitor it**). Usually `JOBRUNNER_PASSWORD` (12+ characters) or `JOBRUNNER_SECRET_KEY` (32+) is empty: Route A in the app's settings, Route B in `.env`. |
 | Top bar shows **Spark ○ offline** | `docker ps --filter name=finaimine`: start the stopped Spark containers (CasaOS, or `docker start`). |
 | `Permission denied` under `/data` | `sudo chown -R 1000:1000 /DATA/FinAiMine /DATA/AppData/finaimine` |
@@ -319,7 +319,7 @@ The sizes you can set one by one: `SPARK_WORKER_CORES`, `SPARK_WORKER_MEMORY`, `
 **At build time.** This is useful for Route A, where the image is built once over SSH:
 
 ```bash
-docker build -f docker/Dockerfile -t finaimine-data:spark-3.5.3 \
+docker build -f docker/Dockerfile -t finaimine-data \
   --build-arg FINAIMINE_PROFILE=laptop-32g \
   --build-arg APP_UID=$(id -u) --build-arg APP_GID=$(id -g) .
 # Fixed sizes work too, for example: --build-arg SPARK_WORKER_MEMORY=6g

@@ -7,7 +7,7 @@
 name: finaimine
 
 x-finaimine: &finaimine
-  image: finaimine-data:spark-3.5.3
+  image: finaimine-data
   env_file: .env
   environment: &base-env
     TZ: Asia/Kolkata

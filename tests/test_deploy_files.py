@@ -25,6 +25,12 @@ def test_casaos_app_runs_the_always_on_services_only():
     assert sorted(CASA["services"]) == sorted(ALWAYS_ON)
 
 
+def test_every_service_uses_the_finaimine_data_image():
+    for compose in (MAIN, CASA):
+        for name, svc in compose["services"].items():
+            assert svc.get("image", MAIN["x-finaimine"]["image"]) == "finaimine-data", name
+
+
 def test_casaos_app_uses_the_local_image_and_never_builds_or_pulls():
     image = MAIN["services"]["spark-master"]["image"]
     for name, svc in CASA["services"].items():
