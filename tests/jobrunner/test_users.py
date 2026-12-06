@@ -209,22 +209,29 @@ def test_session_expires_after_seven_days(db, settings):
     assert Users(db, settings, now=lambda: 1000.0 + SESSION_MAX_AGE_S + 1).resolve(s) is None
 
 
+NOW = 1_000_000.0  # a fixed clock, so a session made with iat=NOW is fresh and only its other fields can fail it
+
+
 @pytest.mark.parametrize("session", [
-    {}, {"user": "admin"}, {"user": "admin", "epoch": 5, "iat": 1}, {"user": 7, "epoch": "x", "iat": 1},
-    {"user": "admin", "epoch": "x", "iat": "yesterday"}, {"user": "ghost", "epoch": "1", "iat": 1},
+    {}, {"user": "admin"}, {"user": "admin", "epoch": 5, "iat": int(NOW)}, {"user": 7, "epoch": "x", "iat": int(NOW)},
+    {"user": "admin", "epoch": "x", "iat": "yesterday"}, {"user": "admin", "epoch": "x", "iat": int(NOW)},
+    {"user": "ghost", "epoch": "1", "iat": int(NOW)},
 ])
-def test_malformed_or_unknown_session_fails_and_is_cleared(users, session):
-    assert users.resolve(session) is None and session == {}
+def test_malformed_or_unknown_session_fails_and_is_cleared(db, settings, session):
+    assert Users(db, settings, now=lambda: NOW).resolve(session) is None and session == {}
 
 
-def test_db_user_with_the_admins_name_is_shadowed(users, db, caplog):
+def test_db_user_with_the_admins_name_is_shadowed(db, settings, caplog):
+    users = Users(db, settings, now=lambda: NOW)
     db.insert_user(UserRecord("admin", "writer", hash_password("shadow-password-1"), False, 5,
                               "2026-12-07T00:00:00+00:00", "2026-12-07T00:00:00+00:00"))
     with caplog.at_level(logging.WARNING):
         assert users.authenticate("admin", "shadow-password-1") is None
         assert users.authenticate("admin", TEST_PASSWORD) == CurrentUser("admin", "admin", True)
     assert len([r for r in caplog.records if "admin" in r.getMessage()]) == 1  # warned once
-    assert users.resolve({"user": "admin", "epoch": "5", "iat": 1}) is None
+    # a fresh session carrying the shadow row's epoch must not resume as that DB user
+    assert users.resolve({"user": "admin", "epoch": "5", "iat": int(NOW)}) is None
+    assert users.resolve(users.session_for(CurrentUser("admin", "admin", True))) == CurrentUser("admin", "admin", True)
 
 
 def test_change_own_password(users):
