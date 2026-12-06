@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 READ_ONLY_MESSAGE = ("Only queries that read data run here (SELECT, WITH, SHOW, DESCRIBE, EXPLAIN, VALUES). "
                      "To change data, use a notebook.")
+BLOCKED_MESSAGE = "This SQL feature isn't allowed in the SQL editor. Use a notebook."
 DEAD_MESSAGE = "The SQL engine stopped unexpectedly. Run the query again to restart it."
 RESULT_MIME = "application/vnd.finaimine.result+json"
 MAX_STATEMENTS = 20
@@ -39,9 +40,17 @@ READ_KEYWORDS = {"SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "VALUE
 QUERY_KEYWORDS = {"SELECT", "WITH", "VALUES"}  # these may not hide a write inside them
 _WRITE_WORD = re.compile(r"\b(INSERT|MERGE|UPDATE|DELETE|CREATE|DROP|ALTER|TRUNCATE|OVERWRITE)\b", re.IGNORECASE)
 _FIRST_WORD = re.compile(r"^[\s(]*([A-Za-z]+)")
+# Run a shell command per row (TRANSFORM ... USING 'cmd'); join's USING (cols) is not followed by a string.
+_SCRIPT_TRANSFORM = re.compile(r"\bUSING\s*(''|\"\")|\bROW\s+FORMAT\b", re.IGNORECASE)
+# Call Java by name, directly or through IDENTIFIER(...), which can build any function name from strings.
+_JAVA_CALL = re.compile(r"\bIDENTIFIER\s*\(|\b(reflect|java_method|try_reflect|xpath\w*)\s*\(", re.IGNORECASE)
 
 
 class ReadOnlyError(ValueError):
+    pass
+
+
+class BlockedFeatureError(ReadOnlyError):
     pass
 
 
@@ -62,12 +71,15 @@ def _is_word_char(c: str) -> bool:
 def _scan(sql: str) -> List[tuple]:
     """
     Split into statements as Spark's parser sees them: comments removed (each becomes one space), strings and
-    `identifiers` kept whole. Returns (text, masked) pairs; masked has every quoted part emptied, for keyword checks.
+    `identifiers` kept whole. Returns (text, masked, names) triples. masked has every quoted part emptied, for keyword
+    checks. names has string literals emptied and the backtick characters removed (the names inside kept), for
+    function-name checks.
     A backslash escapes the next character inside '…' and "…" (Spark's default), except in raw strings (r'…').
     """
     pieces: List[tuple] = []
     text: List[str] = []
     masked: List[str] = []
+    names: List[str] = []
     i, n = 0, len(sql)
     while i < n:
         c = sql[i]
@@ -76,11 +88,13 @@ def _scan(sql: str) -> List[tuple]:
             i = n if end < 0 else end
             text.append(" ")
             masked.append(" ")
+            names.append(" ")
         elif sql.startswith("/*", i):
             end = sql.find("*/", i + 2)
             i = n if end < 0 else end + 2
             text.append(" ")
             masked.append(" ")
+            names.append(" ")
         elif c in "'\"`":
             raw = (c != "`" and i > 0 and sql[i - 1] in "rR" and (i < 2 or not _is_word_char(sql[i - 2])))
             j = i + 1
@@ -89,39 +103,43 @@ def _scan(sql: str) -> List[tuple]:
             end = min(j + 1, n)
             text.append(sql[i:end])
             masked.append(c + c)
+            names.append(sql[i:end].replace("`", "") if c == "`" else c + c)
             i = end
         elif c == ";":
-            pieces.append(("".join(text).strip(), "".join(masked).strip()))
-            text, masked = [], []
+            pieces.append(("".join(text).strip(), "".join(masked).strip(), "".join(names).strip()))
+            text, masked, names = [], [], []
             i += 1
         else:
             text.append(c)
             masked.append(c)
+            names.append(c)
             i += 1
-    pieces.append(("".join(text).strip(), "".join(masked).strip()))
+    pieces.append(("".join(text).strip(), "".join(masked).strip(), "".join(names).strip()))
     return [p for p in pieces if p[0]]
 
 
 def split_statements(sql: str) -> List[str]:
     """The statements in `sql`, without comments, split on ; outside quotes; empty ones dropped."""
-    return [text for text, _ in _scan(sql)]
+    return [piece[0] for piece in _scan(sql)]
 
 
 def check_read_only(sql: str) -> List[str]:
-    """The statements to run, or ValueError / ReadOnlyError saying why not."""
+    """The statements to run, or ValueError / ReadOnlyError / BlockedFeatureError saying why not."""
     pieces = _scan(sql or "")
     if not pieces:
         raise ValueError("Nothing to run.")
     if len(pieces) > MAX_STATEMENTS:
         raise ValueError(f"At most {MAX_STATEMENTS} statements at a time.")
-    for _, masked in pieces:
+    for _, masked, names in pieces:
+        if _SCRIPT_TRANSFORM.search(masked) or _JAVA_CALL.search(names):  # first: `FROM t SELECT TRANSFORM(...)`
+            raise BlockedFeatureError(BLOCKED_MESSAGE)
         first = _FIRST_WORD.match(masked)
         keyword = first.group(1).upper() if first else ""
         if keyword not in READ_KEYWORDS:
             raise ReadOnlyError(READ_ONLY_MESSAGE)
         if keyword in QUERY_KEYWORDS and _WRITE_WORD.search(masked):
             raise ReadOnlyError(READ_ONLY_MESSAGE)
-    return [text for text, _ in pieces]
+    return [piece[0] for piece in pieces]
 
 
 # ---------------------------------------------------------------- results

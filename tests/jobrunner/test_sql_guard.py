@@ -1,8 +1,11 @@
 """The SQL editor's read-only guard (NEW_PLAN_04 W2): only queries that read data run."""
 
+import re
+
 import pytest
 
-from jobrunner.sql_engine import READ_ONLY_MESSAGE, ReadOnlyError, check_read_only, split_statements
+from jobrunner.sql_engine import (BLOCKED_MESSAGE, READ_ONLY_MESSAGE, BlockedFeatureError, ReadOnlyError,
+                                  check_read_only, split_statements)
 
 
 @pytest.mark.parametrize("sql, n", [
@@ -49,3 +52,47 @@ def test_split_strips_comments_and_keeps_strings():
     assert split_statements("SELECT 1 /* x; y */ AS a; -- tail\nSELECT ';' -- c\n;;") == ["SELECT 1   AS a", "SELECT ';'"]
     assert split_statements("SELECT `a;b` FROM t") == ["SELECT `a;b` FROM t"]
     assert split_statements("SELECT '-- not a comment'") == ["SELECT '-- not a comment'"]
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT TRANSFORM(a) USING 'cat' FROM t",
+    'select transform(a) using "sh -c env" from t',
+    "FROM t SELECT TRANSFORM(a) ROW FORMAT DELIMITED USING 'cat'",
+    "SELECT java_method('java.lang.System', 'getenv')",
+    "SELECT REFLECT ('a', 'b')",
+    "SELECT `reflect`('a', 'b')",
+    "SELECT try_reflect('a', 'b')",
+    "SELECT xpath('<a/>', 'a')",
+    "SELECT xpath_string('<a/>', 'a')",
+    "SELECT IDENTIFIER('java_' || 'method')('a', 'b')",
+    "SELECT 1; SELECT java_method('a', 'b')",
+    "SELECT /* hi */ java_method('a', 'b')",
+    # Spellings around quotes and comments that must not hide a call.
+    "SELECT 'it''s' AS s, java_method('a', 'b')",
+    'SELECT "say ""hi""" AS s, java_method(\'a\', \'b\')',
+    "SELECT java_method /* c */ ('a', 'b')",
+    "SELECT TRANSFORM(a) USING 'it''s' FROM t",
+    "SELECT TRANSFORM(a) USING \"it\\\"s\" FROM t",
+])
+def test_blocked_features_are_refused(sql):
+    with pytest.raises(BlockedFeatureError, match=re.escape(BLOCKED_MESSAGE)):
+        check_read_only(sql)
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT * FROM a JOIN b USING (id)",
+    "SELECT transform(array(1, 2), x -> x + 1)",
+    "SELECT 'java_method(' AS s",
+    "SELECT 'USING ''x''' AS s",
+    "SELECT reflected, row_format FROM t",
+    "SELECT `my reflect col` FROM t",
+    'SELECT "reflect(" AS s',
+    "SELECT 1 -- java_method('a', 'b')",
+])
+def test_ordinary_queries_still_pass(sql):
+    assert check_read_only(sql)
+
+
+def test_blocked_message_is_the_w2_sentence_and_a_read_only_error():
+    assert BLOCKED_MESSAGE == "This SQL feature isn't allowed in the SQL editor. Use a notebook."
+    assert issubclass(BlockedFeatureError, ReadOnlyError)

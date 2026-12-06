@@ -4,6 +4,7 @@ import re
 
 import pytest
 from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
 
 from jobrunner import notebooks as nbs
 from jobrunner.db import RunRow, StepRow
@@ -197,8 +198,6 @@ def test_a_notebook_run_records_the_user(client_as, fake_queue, settings):
 
 
 def test_only_the_owner_or_the_admin_cancels_a_query(client_as, app, fake_sql, login):
-    from fastapi.testclient import TestClient
-
     owner = client_as("reader")
     r = owner.post("/sql/run", data={"sql": "SELECT 1", "limit": "10"}, headers={"X-CSRF-Token": owner.csrf})
     assert r.status_code == 200 and fake_sql.results["q1"].username == "reader1"
