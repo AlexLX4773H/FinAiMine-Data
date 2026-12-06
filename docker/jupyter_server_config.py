@@ -21,6 +21,7 @@ c.AppLoginIdentityProvider.forbidden_url = s["forbidden_url"]
 c.IdentityProvider.token = ""
 # Every endpoint needs that login unless it is marked public: an extension handler that forgets to ask
 # gets 403 (or the login redirect), never an anonymous user.
+# Expected at start: two JupyterServerAuthWarning lines (LSP websocket, TermSocket) name endpoints this closes.
 c.ServerApp.allow_unauthenticated_access = False
 # Only the job app (port 8090) may show JupyterLab in a frame.
 c.ServerApp.tornado_settings = {"headers": {"Content-Security-Policy": s["csp"]}}

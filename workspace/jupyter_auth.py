@@ -107,8 +107,12 @@ class AppLoginRedirectHandler(JupyterHandler):
             self.redirect(self.base_url)
             return
         provider = cast("AppLoginIdentityProvider", self.identity_provider)
-        kind, _ = await provider.verdict_for(self)  # the verdict get_user just reached, from the cache
+        kind, _ = await provider.verdict_for(self)  # the verdict get_user reached for this request
         self.redirect(provider.forbidden_url if kind == "forbid" else provider.login_url)
+
+    # Jupyter's prepare() sends an unauthenticated HEAD through tornado's redirect to /login too: answer it
+    # here (the same function keeps the decorator's flag) instead of redirecting to ourselves for ever.
+    head = get
 
 
 class AppLoginIdentityProvider(IdentityProvider):
@@ -134,7 +138,17 @@ class AppLoginIdentityProvider(IdentityProvider):
         return User(username=name) if kind == "allow" and name else None
 
     async def verdict_for(self, handler) -> Verdict:
-        """The verdict for the request's session cookie: cached, or asked of the app."""
+        """
+        The verdict for the request's session cookie, reached once per request (kept on the handler, so
+        /login reuses what get_user found even when the app is down and nothing was cached).
+        """
+        known = getattr(handler, "_app_login_verdict", None)
+        if known is None:
+            known = handler._app_login_verdict = await self._verdict(handler)
+        return known
+
+    async def _verdict(self, handler) -> Verdict:
+        """The cached verdict for the session cookie, or the app's answer."""
         cookie = handler.get_cookie(SESSION_COOKIE)
         if not looks_like_a_session(cookie):
             return LOGIN

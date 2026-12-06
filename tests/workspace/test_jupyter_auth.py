@@ -3,6 +3,7 @@
 import base64
 import json
 from io import BytesIO
+from urllib.parse import urlencode
 
 import pytest
 from itsdangerous import TimestampSigner
@@ -54,6 +55,10 @@ def test_verdicts():
 ])
 def test_odd_answers_never_let_anyone_in(status, payload):
     assert verdict(status, payload)[0] != "allow"
+
+
+def test_a_blank_user_means_login():
+    assert verdict(200, {"user": "   ", "role": "admin"}) == ("login", None)
 
 
 def test_cache_expires_and_never_keeps_the_raw_cookie():
@@ -172,22 +177,35 @@ async def test_no_or_malformed_cookie_never_asks_the_app(monkeypatch, provider, 
 @pytest.mark.anyio
 async def test_answers_are_cached_for_30_seconds(monkeypatch, provider, clock):
     client = use(monkeypatch, FakeClient(whoami("bob", "admin"), whoami("bob", "writer")))
-    handler = FakeHandler({"finaimine_session": "abc.def"})
-    assert (await provider.get_user(handler)).username == "bob"
+    assert (await provider.get_user(FakeHandler({"finaimine_session": "abc.def"}))).username == "bob"
     clock[0] += CACHE_S - 1
-    assert (await provider.get_user(handler)).username == "bob"
+    assert (await provider.get_user(FakeHandler({"finaimine_session": "abc.def"}))).username == "bob"
     assert len(client.requests) == 1
     clock[0] += 2
-    assert await provider.get_user(handler) is None  # asked again: now a writer
+    assert await provider.get_user(FakeHandler({"finaimine_session": "abc.def"})) is None  # asked again: a writer
     assert len(client.requests) == 2
+
+
+@pytest.mark.anyio
+async def test_two_cookies_never_share_an_answer(monkeypatch, provider, clock):
+    client = use(monkeypatch, FakeClient(whoami("bob", "admin"), whoami("w", "writer")))
+    a, b = FakeHandler({"finaimine_session": "cookie.a"}), FakeHandler({"finaimine_session": "cookie.b"})
+    assert (await provider.get_user(a)).username == "bob"
+    assert await provider.get_user(b) is None
+    clock[0] += CACHE_S - 1
+    # Fresh requests (new handlers), both answered from the cache: each cookie keeps its own answer.
+    a, b = FakeHandler({"finaimine_session": "cookie.a"}), FakeHandler({"finaimine_session": "cookie.b"})
+    assert await provider.get_user(b) is None
+    assert (await provider.get_user(a)).username == "bob"
+    assert [r.headers["Cookie"] for r in client.requests] == ["finaimine_session=cookie.a",
+                                                              "finaimine_session=cookie.b"]
 
 
 @pytest.mark.anyio
 async def test_a_failed_request_is_not_cached(monkeypatch, provider, clock):
     client = use(monkeypatch, FakeClient(HTTPTimeoutError("Timeout"), whoami("bob", "admin")))
-    handler = FakeHandler({"finaimine_session": "abc.def"})
-    assert await provider.get_user(handler) is None
-    assert (await provider.get_user(handler)).username == "bob"
+    assert await provider.get_user(FakeHandler({"finaimine_session": "abc.def"})) is None
+    assert (await provider.get_user(FakeHandler({"finaimine_session": "abc.def"}))).username == "bob"
     assert len(client.requests) == 2
 
 
@@ -227,7 +245,7 @@ class FakeWhoami(web.RequestHandler):
 @pytest.fixture
 async def jupyter():
     """A tornado app wired as Jupyter wires it, plus the fake job app, on one local port.
-    Returns get(path, session=None) -> the response (redirects not followed)."""
+    Returns get(path, session=None, method="GET") -> the response (redirects not followed)."""
     sock, port = bind_unused_port()
     provider = AppLoginIdentityProvider(app_url=f"http://127.0.0.1:{port}", login_url=LOGIN_URL,
                                         forbidden_url=FORBIDDEN_URL, token="")
@@ -240,9 +258,9 @@ async def jupyter():
     server.add_sockets([sock])
     FakeWhoami.seen = []
 
-    async def get(path, session=None):
+    async def get(path, session=None, method="GET"):
         headers = {"Cookie": f"_xsrf=2|a|b|c; finaimine_session={session}"} if session else {}
-        return await AsyncHTTPClient().fetch(f"http://127.0.0.1:{port}{path}", headers=headers,
+        return await AsyncHTTPClient().fetch(f"http://127.0.0.1:{port}{path}", method=method, headers=headers,
                                              follow_redirects=False, raise_error=False)
 
     yield get
@@ -257,6 +275,7 @@ def test_login_handler_is_the_redirect():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
 @pytest.mark.parametrize("session, target", [
     (None, LOGIN_URL),
     ("nobody", LOGIN_URL),
@@ -265,9 +284,25 @@ def test_login_handler_is_the_redirect():
     ("contributor", "/"),
     ("admin", "/"),
 ])
-async def test_login_page_sends_the_browser_on(jupyter, session, target):
-    r = await jupyter("/login?next=%2Flab", session)
+async def test_login_page_sends_the_browser_on(jupyter, session, target, method):
+    r = await jupyter("/login?next=%2Flab", session, method)
     assert r.code == 302 and r.headers["Location"] == target
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("next_url", ["http://evil.example/x", "//evil.example/x", "/%2F%2Fevil.example"])
+@pytest.mark.parametrize("session, target", [(None, LOGIN_URL), ("writer", FORBIDDEN_URL), ("admin", "/")])
+async def test_login_page_never_follows_next(jupyter, next_url, session, target):
+    r = await jupyter("/login?" + urlencode({"next": next_url}), session)
+    assert r.code == 302 and r.headers["Location"] == target
+
+
+@pytest.mark.anyio
+async def test_one_login_request_asks_the_app_once_when_it_is_down(monkeypatch, jupyter):
+    client = use(monkeypatch, FakeClient(HTTPTimeoutError("Timeout"), HTTPTimeoutError("Timeout")))
+    r = await jupyter("/login?next=%2Flab", "contributor")
+    assert r.code == 302 and r.headers["Location"] == LOGIN_URL
+    assert len(client.requests) == 1
 
 
 @pytest.mark.anyio
