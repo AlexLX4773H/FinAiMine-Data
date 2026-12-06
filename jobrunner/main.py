@@ -31,6 +31,8 @@ from jobrunner.config import Settings, load_settings
 from jobrunner import targets
 from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
 from jobrunner.jobs import JOBS, VIEWS, available_jobs, groups_for_view, validate_params
+from jobrunner.labels import STATUS_LABELS
+from jobrunner.pipelines import run_steps as pipeline_steps
 from jobrunner.pages import Web
 from jobrunner.scheduler import format_ist
 from jobrunner.spark_status import fetch_cluster_status
@@ -54,15 +56,6 @@ def nav_sections(settings: Settings) -> list:
                      ("/settings", "Settings", False)]),
     ]
 
-STATUS_LABELS = {
-    "RUNNING": ("⟳", "Running", "st-running"),
-    "QUEUED": ("◌", "Queued", "st-queued"),
-    "SUCCEEDED": ("✓", "Succeeded", "st-ok"),
-    "FAILED": ("✗", "Failed", "st-fail"),
-    "TIMED_OUT": ("⏱", "Timed out", "st-fail"),
-    "CANCELLED": ("■", "Cancelled", "st-cancelled"),
-    "SKIPPED": ("↷", "Skipped", "st-cancelled"),
-}
 
 CRON_PRESETS = [
     ("0 19 * * mon-fri", "Weekdays 19:00"),
@@ -247,8 +240,15 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return run
 
     def run_context(run: RunRow) -> dict:
-        return {"run": run, "title": targets.title_of(run.job_id, db, settings),
-                "run_active": run.status in ACTIVE_STATUSES}
+        # A pipeline run keeps the name it had when it ran (the pipeline may since be renamed or deleted).
+        title = (run.spec or {}).get("name") or targets.title_of(run.job_id, db, settings)
+        ctx = {"run": run, "title": title, "run_active": run.status in ACTIVE_STATUSES, "parent": None}
+        if run.parent_run_id:
+            parent = db.get_run(run.parent_run_id)
+            if parent is not None:
+                ctx.update(parent=parent, step_total=len((parent.spec or {}).get("steps", [])),
+                           parent_title=(parent.spec or {}).get("name") or targets.title_of(parent.job_id, db, settings))
+        return ctx
 
     # ------------------------------------------------------------ public
     @app.get("/api/health")
@@ -339,7 +339,8 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         ctx = run_context(run)
         tab = "output" if tab == "output" and run.output_path else "log"
         lines = [] if ctx["run_active"] or tab == "output" else _tail(run.log_path)
-        return render(request, "run_detail.html", active="/runs", lines=lines, tab=tab, **ctx)
+        steps = pipeline_steps(run, db.list_steps(run.id)) if run.spec is not None else None
+        return render(request, "run_detail.html", active="/runs", lines=lines, tab=tab, steps=steps, **ctx)
 
     @app.get("/runs/{run_id}/partials/header", dependencies=logged_in)
     def run_header(request: Request, run_id: str):
@@ -375,8 +376,10 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             nxt = scheduler.next_run(s.id)
             rows.append({"s": s, "title": targets.title_of(s.job_id, db, settings),
                          "next": format_ist(nxt) if nxt else "—"})
+        groups = targets.all_targets(db, settings)
+        known = {value for _, items in groups for value, _ in items}
         return render(request, "schedules.html", status_code, active="/schedules", rows=rows, error=error,
-                      jobs=available_jobs(settings.repo_dir), presets=CRON_PRESETS)
+                      target_groups=groups, known_targets=known, presets=CRON_PRESETS)
 
     async def save_schedule(request: Request, schedule_id: Optional[int]):
         form = await request.form()

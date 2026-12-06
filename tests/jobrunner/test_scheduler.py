@@ -158,3 +158,40 @@ def test_housekeeping_deletes_notebook_outputs_too(db, tmp_path):
                          queued_at="2026-08-01T00:00:00+00:00", log_path=str(log), output_path=str(out)))
     housekeeping(db, tmp_path, 90, now=datetime(2026, 12, 2, tzinfo=timezone.utc))
     assert not log.exists() and not out.exists()
+
+
+@pytest.mark.anyio
+async def test_schedule_accepts_pipeline_target(db, fake_queue, settings):
+    from jobrunner.db import StepRow
+
+    pid = db.save_pipeline(None, "Mine", "", [StepRow("job", "qa_checks", {}, 30.0)])
+    s = JobScheduler(db, fake_queue, settings)
+    s.start()
+    try:
+        sid = s.upsert(None, "Nightly", f"pipeline:{pid}", "0 22 * * *", {"tickers": " "}, True)
+        assert db.get_schedule(sid).job_id == f"pipeline:{pid}" and db.get_schedule(sid).params == {}
+        assert s.run_now(sid) == "run000000001"
+        assert fake_queue.enqueued == [(f"pipeline:{pid}", {}, "schedule")]
+    finally:
+        s.shutdown()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("target, message", [
+    ("notebook:missing.ipynb", "notebook not found: missing.ipynb"),
+    ("notebook:../x.ipynb", "invalid notebook path"),
+    ("other:1", "invalid target"),
+    ("nope", "unknown job: nope"),
+])
+async def test_schedule_rejects_unknown_target(db, fake_queue, settings, tmp_path, target, message):
+    import dataclasses
+
+    s = JobScheduler(db, fake_queue, dataclasses.replace(settings, notebooks_dir=tmp_path))
+    s.start()
+    try:
+        before = len(db.list_schedules())
+        with pytest.raises(ValueError, match=message):
+            s.upsert(None, "Bad", target, "0 22 * * *", {}, True)
+        assert len(db.list_schedules()) == before
+    finally:
+        s.shutdown()

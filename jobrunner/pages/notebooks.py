@@ -31,7 +31,8 @@ def register(app: FastAPI, web: Web) -> None:
         last = {job_id[len("notebook:"):]: run for job_id, run in web.db.last_run_per_job().items()
                 if job_id.startswith("notebook:")}
         return web.render(request, "notebooks.html", status_code, active="/notebooks", tree=nbs.tree(root),
-                          folders=nbs.all_folders(root), last=last, error=error, jupyter_url=web.settings.jupyter_url)
+                          folders=nbs.all_folders(root), last=last, error=error, jupyter_url=web.settings.jupyter_url,
+                          pipelines=web.db.list_pipelines())
 
     @app.get("/notebooks", dependencies=logged_in)
     def notebooks_page(request: Request):

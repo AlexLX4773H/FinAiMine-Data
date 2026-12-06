@@ -1,17 +1,140 @@
-"""The Pipelines tab: the built-in run_pipeline.py pipelines (and, from Task 7, your own)."""
+"""
+The Pipelines tab: the built-in run_pipeline.py pipelines, and your own pipelines of jobs and notebooks
+(create, edit, run, delete; a pipeline run's steps).
+"""
 
-from fastapi import Depends, FastAPI, Request
+import json
+from typing import Dict, List, Optional
 
-from jobrunner.auth import require_login
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import PlainTextResponse, RedirectResponse, Response
+
+from jobrunner import pipelines as pl
+from jobrunner import targets
+from jobrunner.auth import require_csrf, require_login
+from jobrunner.db import ACTIVE_STATUSES, PipelineRow, StepRow
 from jobrunner.jobs import groups_for_view
+from jobrunner.notebooks import list_notebooks, resolve_notebook
 from jobrunner.pages import Web
 
 
 def register(app: FastAPI, web: Web) -> None:
     logged_in = [Depends(require_login)]
+    protected = [Depends(require_login), Depends(require_csrf)]
+    db, settings = web.db, web.settings
+
+    def pipeline_or_404(pipeline_id: int) -> PipelineRow:
+        pipeline = db.get_pipeline(pipeline_id)
+        if pipeline is None:
+            raise HTTPException(status_code=404, detail="No such pipeline")
+        return pipeline
+
+    def list_page(request: Request, status_code: int = 200, error: Optional[str] = None):
+        last = db.last_run_per_job()
+        yours = [{"row": p, "chips": pl.definition_chips(db.get_steps(p.id), db, settings),
+                  "last": last.get(f"pipeline:{p.id}")} for p in db.list_pipelines()]
+        groups = groups_for_view("pipelines", settings.repo_dir, last)
+        return web.render(request, "pipelines.html", status_code, active="/pipelines", groups=groups,
+                          view="pipelines", collapsible=False, yours=yours, error=error)
+
+    def editor(request: Request, pipeline_id: Optional[int], name: str, description: str,
+               rows: List[Dict[str, str]], status_code: int = 200, error: Optional[str] = None):
+        job_groups = [(group, items) for group, items in targets.all_targets(db, settings)
+                      if group in ("Jobs", "Built-in pipelines")]
+        known_jobs = {value for _, items in job_groups for value, _ in items}
+        notebooks = list_notebooks(settings.notebooks_dir)
+        return web.render(request, "pipeline_edit.html", status_code, active="/pipelines", pipeline_id=pipeline_id,
+                          pipeline_name=name, description=description, rows=rows, error=error, job_groups=job_groups,
+                          known_jobs=known_jobs, notebooks=notebooks,
+                          titles={r["target"]: targets.title_of(r["target"], db, settings) for r in rows})
 
     @app.get("/pipelines", dependencies=logged_in)
     def pipelines_page(request: Request):
-        groups = groups_for_view("pipelines", web.settings.repo_dir, web.db.last_run_per_job())
-        return web.render(request, "pipelines.html", active="/pipelines", groups=groups, view="pipelines",
-                          collapsible=False)
+        return list_page(request)
+
+    @app.get("/pipelines/new", dependencies=logged_in)
+    def new_pipeline(request: Request, notebook: str = ""):
+        first = pl.DEFAULT_STEP
+        if notebook:
+            try:
+                resolve_notebook(settings.notebooks_dir, notebook)
+                first = StepRow("notebook", notebook, {}, targets.NOTEBOOK_TIMEOUT_MIN)
+            except ValueError:
+                pass
+        return editor(request, None, "", "", [pl.row_of(first)])
+
+    @app.get("/pipelines/{pipeline_id}", dependencies=logged_in)
+    def edit_pipeline(request: Request, pipeline_id: int):
+        pipeline = pipeline_or_404(pipeline_id)
+        return editor(request, pipeline.id, pipeline.name, pipeline.description,
+                      [pl.row_of(step) for step in db.get_steps(pipeline.id)])
+
+    async def save(request: Request, pipeline_id: Optional[int]):
+        form = await request.form()
+        fields = {k: str(v) for k, v in form.items()}
+        name, description = fields.get("name", ""), fields.get("description", "").strip()[:300]
+        action = fields.get("action", "save")
+        if action != "save":
+            rows = pl.apply_action(pl.form_rows(fields), action, new_item=pl.row_of(pl.DEFAULT_STEP))
+            return editor(request, pipeline_id, name, description, rows)
+        try:
+            steps = pl.validate_pipeline(name, pl.steps_from_form(fields), db, settings, pipeline_id)
+            db.save_pipeline(pipeline_id, name.strip(), description, steps)
+        except ValueError as e:
+            return editor(request, pipeline_id, name, description, pl.form_rows(fields), 400, error=str(e))
+        return RedirectResponse("/pipelines", status_code=303)
+
+    @app.post("/pipelines", dependencies=protected)
+    async def create_pipeline(request: Request):
+        return await save(request, None)
+
+    @app.post("/pipelines/{pipeline_id}", dependencies=protected)
+    async def update_pipeline(request: Request, pipeline_id: int):
+        pipeline_or_404(pipeline_id)
+        return await save(request, pipeline_id)
+
+    @app.post("/pipelines/{pipeline_id}/delete", dependencies=protected)
+    def delete_pipeline(request: Request, pipeline_id: int):
+        pipeline = pipeline_or_404(pipeline_id)
+        used = db.schedules_for(f"pipeline:{pipeline.id}")
+        if used:
+            message = f"{pipeline.name} is used by schedule {used[0].name}: delete or change that schedule first"
+            if request.headers.get("HX-Request"):
+                return PlainTextResponse(message, status_code=400)
+            return list_page(request, 400, error=message)
+        db.delete_pipeline(pipeline.id)
+        if request.headers.get("HX-Request"):
+            return Response(status_code=204, headers={"HX-Redirect": "/pipelines"})
+        return RedirectResponse("/pipelines", status_code=303)
+
+    @app.post("/pipelines/{pipeline_id}/run", dependencies=protected)
+    def run_pipeline(request: Request, pipeline_id: int):
+        pipeline = pipeline_or_404(pipeline_id)
+        try:
+            run_id = web.queue.enqueue(f"pipeline:{pipeline.id}", {}, "manual")
+        except ValueError as e:
+            return PlainTextResponse(str(e), status_code=400)
+        if request.headers.get("HX-Request"):
+            return Response(status_code=204, headers={"HX-Trigger": json.dumps({"showToast": f"Queued: {pipeline.name}"})})
+        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+
+    @app.post("/pipelines/{pipeline_id}/steps", dependencies=protected)
+    async def add_notebook_step(request: Request, pipeline_id: int):
+        pipeline = pipeline_or_404(pipeline_id)
+        rel = str((await request.form()).get("path", ""))
+        try:
+            resolve_notebook(settings.notebooks_dir, rel)
+            steps = db.get_steps(pipeline.id) + [StepRow("notebook", rel, {}, targets.NOTEBOOK_TIMEOUT_MIN)]
+            db.save_pipeline(pipeline.id, pipeline.name, pipeline.description, steps)
+        except ValueError as e:
+            return PlainTextResponse(str(e), status_code=400)
+        return RedirectResponse(f"/pipelines/{pipeline.id}", status_code=303)
+
+    @app.get("/runs/{run_id}/partials/steps", dependencies=logged_in)
+    def run_steps_partial(request: Request, run_id: str):
+        run = db.get_run(run_id)
+        if run is None or run.spec is None:
+            raise HTTPException(status_code=404, detail="Not a pipeline run")
+        return web.render(request, "partials/pipeline_steps.html", run=run, run_active=run.status in ACTIVE_STATUSES,
+                          steps=pl.run_steps(run, db.list_steps(run.id)))
+

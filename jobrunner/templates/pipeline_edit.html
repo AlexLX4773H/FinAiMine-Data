@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}{{ pipeline_name or 'New pipeline' }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <a class="muted small" href="/pipelines">← Pipelines</a>
+  <h1>{{ 'Edit pipeline' if pipeline_id else 'New pipeline' }}</h1>
+</div>
+{% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
+<form class="card pad pipeline-form" method="post" action="{{ '/pipelines/' ~ pipeline_id if pipeline_id else '/pipelines' }}">
+  {# Enter in a text field submits with the first button: make that Save, not a step's ↑ ↓ ✕. #}
+  <button name="action" value="save" class="sr-only" tabindex="-1" aria-hidden="true">Save</button>
+  <input type="hidden" name="csrf_token" value="{{ csrf }}">
+  <div class="pipeline-meta">
+    <label>Name <input name="name" value="{{ pipeline_name }}" maxlength="80" required></label>
+    <label class="grow">Description <input name="description" value="{{ description }}" maxlength="300"></label>
+  </div>
+  <h2>Steps <span class="muted small">run in this order; the first one that fails stops the rest</span></h2>
+  <ol class="step-list">
+  {% for row in rows %}{% set i = loop.index0 %}
+    <li class="step-row">
+      <span class="step-no" aria-hidden="true">{{ loop.index }}</span>
+      <label>Kind
+        <select name="steps-{{ i }}-kind">
+          <option value="job"{{ ' selected' if row.kind == 'job' }}>Job</option>
+          <option value="notebook"{{ ' selected' if row.kind == 'notebook' }}>Notebook</option>
+        </select>
+      </label>
+      <label>Job <span class="muted small">(if Kind is Job)</span>
+        <select name="steps-{{ i }}-target-job">
+          {% if row.kind == 'job' and row.target not in known_jobs %}<option value="{{ row.target }}" selected>{{ titles[row.target] }} (missing)</option>{% endif %}
+          {% for group, items in job_groups %}
+          <optgroup label="{{ group }}">
+            {% for value, label in items %}<option value="{{ value }}"{{ ' selected' if row.kind == 'job' and value == row.target }}>{{ label }}</option>{% endfor %}
+          </optgroup>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Notebook <span class="muted small">(if Kind is Notebook)</span>
+        <select name="steps-{{ i }}-target-notebook">
+          {% if row.kind == 'notebook' and row.target not in notebooks %}<option value="{{ row.target }}" selected>{{ row.target }} (missing)</option>{% endif %}
+          {% for rel in notebooks %}<option value="{{ rel }}"{{ ' selected' if row.kind == 'notebook' and rel == row.target }}>{{ rel }}</option>{% else %}<option value="">(no notebooks yet)</option>{% endfor %}
+        </select>
+      </label>
+      <label>Parameters <span class="muted small">key=value per line</span>
+        <textarea name="steps-{{ i }}-params" rows="2" class="mono" spellcheck="false">{{ row.params }}</textarea>
+      </label>
+      <label>Timeout (min) <input name="steps-{{ i }}-timeout" value="{{ row.timeout }}" size="5" inputmode="decimal"></label>
+      <span class="step-buttons">
+        <button name="action" value="up:{{ i }}" formnovalidate class="btn btn-ghost btn-sm btn-icon"
+                aria-label="Move step {{ loop.index }} up"{{ ' disabled' if loop.first }}>↑</button>
+        <button name="action" value="down:{{ i }}" formnovalidate class="btn btn-ghost btn-sm btn-icon"
+                aria-label="Move step {{ loop.index }} down"{{ ' disabled' if loop.last }}>↓</button>
+        <button name="action" value="remove:{{ i }}" formnovalidate class="btn btn-danger btn-sm btn-icon"
+                aria-label="Remove step {{ loop.index }}">✕</button>
+      </span>
+    </li>
+  {% else %}
+    <li class="muted">No steps. Add one below.</li>
+  {% endfor %}
+  </ol>
+  <div class="form-actions">
+    <button name="action" value="add" formnovalidate class="btn btn-ghost btn-sm">+ Add step</button>
+    <button name="action" value="save" class="btn btn-primary">Save pipeline</button>
+  </div>
+  <p class="muted small">↑ ↓ ✕ and + change the form only; nothing is saved until you press Save.
+    Job parameters: <span class="mono">tickers</span>, <span class="mono">period</span>, <span class="mono">skip_news</span>
+    where the job takes them. Notebook parameters go to its <span class="mono">parameters</span> cell.</p>
+</form>
+{% endblock %}

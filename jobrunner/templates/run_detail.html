@@ -4,6 +4,7 @@
 <div id="run-header">
   {% include "partials/run_header.html" %}
 </div>
+{% if steps is not none %}{% include "partials/pipeline_steps.html" %}{% endif %}
 {% if run.output_path %}
 <nav class="tabs" aria-label="Run views">
   <a class="tab{{ ' active' if tab == 'log' }}" href="/runs/{{ run.id }}"{% if tab == 'log' %} aria-current="page"{% endif %}>Log</a>
