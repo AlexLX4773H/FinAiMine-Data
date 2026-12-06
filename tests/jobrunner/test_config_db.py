@@ -38,6 +38,17 @@ def test_load_settings_notebooks_dir_and_jupyter_host():
     assert (s.notebooks_dir, s.jupyter_url) == (Path("/srv/nb"), "http://192.168.1.50:8888")
 
 
+def test_load_settings_sql_editor_limits():
+    base = {"JOBRUNNER_PASSWORD": "p" * 12, "JOBRUNNER_SECRET_KEY": "k" * 32}
+    s = load_settings(base)
+    assert (s.sql_idle_min, s.sql_timeout_s, s.sql_max_rows) == (20, 300, 1000)
+    s = load_settings({**base, "JOBRUNNER_SQL_IDLE_MIN": "5", "JOBRUNNER_SQL_TIMEOUT_S": "60",
+                       "JOBRUNNER_SQL_MAX_ROWS": "50"})
+    assert (s.sql_idle_min, s.sql_timeout_s, s.sql_max_rows) == (5, 60, 50)
+    with pytest.raises(ValueError, match="JOBRUNNER_SQL_MAX_ROWS"):
+        load_settings({**base, "JOBRUNNER_SQL_MAX_ROWS": "0"})
+
+
 def test_run_roundtrip(db):
     db.insert_run(RunRow(id="r1", job_id="qa_checks", params={"a": "1"}, status="QUEUED",
                          trigger="manual", queued_at="2026-12-02T13:30:00+00:00", log_path="/x/r1.log"))

@@ -326,3 +326,32 @@ textarea:focus { border-color: var(--gold); outline: none; box-shadow: 0 0 0 2px
 @media (prefers-reduced-motion: reduce) {
   .dot-running { animation: none; }
 }
+
+/* ---------------------------------------------------------------- workspace: SQL editor (NEW_PLAN_04) */
+.sql-layout { display: grid; grid-template-columns: minmax(200px, 260px) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .sql-layout { grid-template-columns: minmax(0, 1fr); } }
+.sql-tree { padding: 6px 0; max-height: calc(100vh - 150px); overflow: auto; position: sticky; top: 16px; }
+.sql-main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.sql-form { display: flex; flex-direction: column; gap: 10px; }
+.sql-form textarea { width: 100%; min-height: 200px; tab-size: 2; }
+.sql-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.sql-engine { margin-left: auto; }
+.sql-table-head { display: flex; align-items: center; padding: 2px 8px; }
+.sql-table .folder-toggle::before { width: 1.2em; }
+.sql-insert, .sql-load { background: none; border: 0; color: var(--platinum); cursor: pointer; padding: 2px 4px; text-align: left; }
+.sql-insert:hover, .sql-load:hover { color: var(--gold-bright); text-decoration: underline; }
+.sql-columns { list-style: none; margin: 0 0 6px 30px; padding: 0; }
+.sql-columns li { padding: 1px 0; }
+.sql-empty { padding: 6px 14px; margin: 0; }
+.sql-result { overflow: hidden; }
+.sql-result.muted { padding: 14px 16px; }
+.sql-result-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 14px; }
+.sql-result-actions { margin-left: auto; display: inline-flex; gap: 6px; }
+.sql-error { margin: 0 14px 12px; color: var(--fail); white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 12.5px; }
+.sql-grid { margin: 0 14px 14px; max-height: 60vh; }
+.sql-grid th { position: sticky; top: 0; background: var(--surface); }
+.sql-history-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 6px 14px; border-bottom: 1px solid var(--border); }
+.sql-load { padding: 0; overflow-wrap: anywhere; font-size: 12.5px; }
+.sql-history-error { overflow-wrap: anywhere; }
+.pill-sql-ready span, .pill-sql-busy, .pill-sql-busy span { color: var(--gold); }
+.pill-sql-starting { color: var(--silver); }

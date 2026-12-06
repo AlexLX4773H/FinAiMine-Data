@@ -1,0 +1,3 @@
+{% set icon, label = {'stopped': ('○', 'stopped'), 'starting': ('◌', 'starting'), 'ready': ('●', 'ready'),
+                     'busy': ('⟳', 'running')}.get(sql_state, ('○', sql_state)) %}
+<a class="pill pill-sql-{{ sql_state }}" href="/sql" title="The SQL editor's engine: it starts with the first query and stops after a quiet spell">SQL <span aria-hidden="true">{{ icon }}</span> {{ label }}</a>

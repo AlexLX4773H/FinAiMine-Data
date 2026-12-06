@@ -1,0 +1,139 @@
+"""
+The SQL editor (NEW_PLAN_04 W2, W7): read-only Spark SQL over bronze.*, silver.* and gold.*, run on the managed
+kernel (jobrunner/sql_engine.py). A query runs in the background; its result partial polls until it finishes.
+"""
+
+import csv
+import io
+import re
+from pathlib import Path
+from typing import Optional
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import PlainTextResponse, Response
+
+from jobrunner.auth import require_csrf, require_login
+from jobrunner.pages import Web
+from jobrunner.sql_engine import EngineBusy, QueryResult
+from jobrunner.tables import table_schema
+from workspace import catalog
+
+HISTORY_SHOWN = 50
+GONE = "This result is no longer kept. Run the query again."
+_PLAIN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_cell(value: Optional[str]) -> str:
+    """A spreadsheet must not run a cell as a formula: prefix ' unless the cell is just a number."""
+    if value is None:
+        return ""
+    if value.startswith(_FORMULA_START) and not _NUMBER.fullmatch(value):
+        return "'" + value
+    return value
+
+
+def fmt_ms(ms: Optional[int]) -> str:
+    if ms is None:
+        return ""
+    seconds = ms / 1000
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    minutes, rest = divmod(int(seconds), 60)
+    return f"{minutes}m {rest:02d}s"
+
+
+def _identifier(name: str) -> str:
+    return name if _PLAIN_NAME.match(name) else "`" + name.replace("`", "``") + "`"
+
+
+def table_tree() -> list:
+    """Layers → tables that exist → columns, for the editor's side panel."""
+    from config.settings import TABLE_PATHS
+
+    layers = {layer: [] for layer in catalog.LAYERS}
+    for key, path in TABLE_PATHS.items():
+        try:
+            layer, name = catalog.layer_of(key), catalog.sql_name(key)
+        except ValueError:
+            continue
+        if not (Path(path) / "_delta_log").is_dir():
+            continue
+        try:
+            columns = [{"name": c.name, "insert": _identifier(c.name), "type": c.type} for c in table_schema(path)]
+        except Exception:
+            columns = []
+        layers[layer].append({"name": name.split(".", 1)[1], "sql_name": name, "columns": columns})
+    return [{"name": layer, "tables": tables} for layer, tables in layers.items()]
+
+
+def register(app: FastAPI, web: Web) -> None:
+    logged_in = [Depends(require_login)]
+    protected = [Depends(require_login), Depends(require_csrf)]
+    engine = web.sql_engine
+    web.templates.env.filters["ms"] = fmt_ms
+
+    def result_response(request: Request, result: QueryResult):
+        response = web.render(request, "partials/sql_result.html", r=result)
+        if result.finished:
+            response.headers["HX-Trigger"] = "sqlDone"  # the history list reloads
+        return response
+
+    @app.get("/sql", dependencies=logged_in)
+    def sql_page(request: Request, q: str = ""):
+        return web.render(request, "sql.html", active="/sql", layers=table_tree(), q=q,
+                          limit=web.settings.sql_max_rows, history=web.db.list_queries(HISTORY_SHOWN),
+                          history_shown=HISTORY_SHOWN, sql_state=engine.state)
+
+    @app.post("/sql/run", dependencies=protected)
+    async def sql_run(request: Request):
+        form = await request.form()
+        raw_limit = str(form.get("limit", "")).strip()
+        try:
+            limit = int(raw_limit) if raw_limit else web.settings.sql_max_rows
+        except ValueError:
+            return PlainTextResponse("Limit must be a whole number.", status_code=400)
+        try:
+            qid = await engine.submit(str(form.get("sql", "")), limit)
+        except EngineBusy as e:
+            return PlainTextResponse(str(e), status_code=409)
+        except ValueError as e:  # the read-only guard, "Nothing to run.", too many statements
+            return PlainTextResponse(str(e), status_code=400)
+        return result_response(request, engine.get(qid))
+
+    @app.get("/sql/results/{qid}.csv", dependencies=logged_in)
+    def sql_csv(qid: str):
+        result = engine.get(qid)
+        if result is None:
+            return PlainTextResponse(GONE, status_code=404)
+        if not result.finished:
+            return PlainTextResponse("The query hasn't finished yet.", status_code=409)
+        out = io.StringIO()
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow([csv_cell(c) for c in result.columns])
+        writer.writerows([csv_cell(v) for v in row] for row in result.rows)
+        return Response(out.getvalue(), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="query-{result.id}.csv"'})
+
+    @app.get("/sql/results/{qid}", dependencies=logged_in)
+    def sql_result(request: Request, qid: str):
+        result = engine.get(qid)
+        if result is None:
+            return PlainTextResponse(GONE, status_code=404)
+        return result_response(request, result)
+
+    @app.post("/sql/cancel/{qid}", dependencies=protected)
+    async def sql_cancel(request: Request, qid: str):
+        if engine.get(qid) is None:
+            return PlainTextResponse(GONE, status_code=404)
+        await engine.cancel(qid)
+        return result_response(request, engine.get(qid))
+
+    @app.get("/sql/history", dependencies=logged_in)
+    def sql_history(request: Request):
+        return web.render(request, "partials/sql_history.html", history=web.db.list_queries(HISTORY_SHOWN))
+
+    @app.get("/partials/sql-status", dependencies=logged_in)
+    def sql_status(request: Request):
+        return web.render(request, "partials/sql_status.html", sql_state=engine.state)

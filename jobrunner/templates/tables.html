@@ -27,6 +27,8 @@
             {% for action, label in (('preview', 'Preview'), ('schema', 'Schema'), ('history', 'History'), ('ddl', 'CREATE')) %}
             <button class="btn btn-ghost btn-sm" hx-get="/tables/{{ t.name }}/{{ action }}" hx-target="#preview-{{ t.name }}" hx-swap="innerHTML">{{ label }}</button>
             {% endfor %}
+            {% if t.sql_name %}<a class="btn btn-ghost btn-sm" href="/sql?q={{ ('SELECT * FROM ' ~ t.sql_name ~ ' LIMIT 100')|urlencode }}"
+               title="Open the SQL editor with this table">Query ↗</a>{% endif %}
           </td>
         {% else %}
           <td class="num muted">—</td><td class="num muted">—</td><td class="muted">not created yet</td><td class="muted">—</td><td class="num muted">—</td><td></td>

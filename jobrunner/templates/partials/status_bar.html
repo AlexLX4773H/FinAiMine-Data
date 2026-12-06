@@ -3,5 +3,6 @@
 {% else %}
 <span class="pill pill-off" title="Spark cluster">Spark <span aria-hidden="true">○</span> offline</span>
 {% endif %}
+{% include "partials/sql_status.html" %}
 <span class="pill">Queue {{ queue_length }}</span>
 {% if running %}<a class="pill pill-run" href="/runs/{{ running_id }}">⟳ {{ running }}</a>{% endif %}

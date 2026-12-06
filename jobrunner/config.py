@@ -18,6 +18,9 @@ class Settings:
     server_host: str
     tz: str = "Asia/Kolkata"
     notebooks_dir: Path = Path("/data/notebooks")
+    sql_idle_min: int = 20
+    sql_timeout_s: int = 300
+    sql_max_rows: int = 1000
 
     @property
     def db_path(self) -> Path:
@@ -81,4 +84,7 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         spark_master_ui_url=env.get("SPARK_MASTER_UI_URL") or "http://spark-master:9080",
         server_host=env.get("SERVER_HOST") or "localhost",
         notebooks_dir=Path(env.get("JOBRUNNER_NOTEBOOKS_DIR") or "/data/notebooks"),
+        sql_idle_min=_positive_int(env, "JOBRUNNER_SQL_IDLE_MIN", 20),
+        sql_timeout_s=_positive_int(env, "JOBRUNNER_SQL_TIMEOUT_S", 300),
+        sql_max_rows=_positive_int(env, "JOBRUNNER_SQL_MAX_ROWS", 1000),
     )

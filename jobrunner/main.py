@@ -49,7 +49,7 @@ def nav_sections(settings: Settings) -> list:
     """Sidebar: (section label, [(href, label, opens in a new tab)])."""
     return [
         ("Workspace", [("/notebooks", "Notebooks", False)]),
-        ("Data", [("/tables", "Tables", False)]),
+        ("Data", [("/tables", "Tables", False), ("/sql", "SQL editor", False)]),
         ("Workflows", [("/pipelines", "Pipelines", False), ("/", "Jobs", False), ("/runs", "Runs", False),
                        ("/schedules", "Schedules", False)]),
         ("Compute", [(settings.link_master, "Cluster ↗", True), (settings.link_history, "History ↗", True),
@@ -152,7 +152,7 @@ def _version(package: str) -> str:
 # ---------------------------------------------------------------- app factory
 
 def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=None, db: Optional[Db] = None,
-               start_background: bool = True) -> FastAPI:
+               sql_engine=None, start_background: bool = True) -> FastAPI:
     settings = settings or load_settings()
     db = db or Db(settings.db_path)
     db.init()
@@ -164,6 +164,10 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         from jobrunner.scheduler import JobScheduler
 
         scheduler = JobScheduler(db, queue, settings)
+    if sql_engine is None:
+        from jobrunner.sql_engine import SqlEngine
+
+        sql_engine = SqlEngine(db, settings)  # starts no kernel until the first query
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -177,10 +181,12 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         if start_background:
             await queue.start()
             scheduler.start()
+            await sql_engine.start()
         try:
             yield
         finally:
             if start_background:
+                await sql_engine.stop()
                 scheduler.shutdown()
                 await queue.stop()
 
@@ -297,7 +303,8 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         if running and step:
             running = f"{running} · step {step[0]}/{step[1]}"
         return render(request, "partials/status_bar.html", spark=fetch_cluster_status(settings.spark_master_ui_url),
-                      queue_length=queue.queue_length, running=running, running_id=current.id if current else None)
+                      queue_length=queue.queue_length, running=running, running_id=current.id if current else None,
+                      sql_state=sql_engine.state)
 
     @app.post("/jobs/{job_id}/run", dependencies=protected)
     async def run_job(request: Request, job_id: str, view: str = "jobs"):
@@ -437,9 +444,12 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     from jobrunner.pages import catalog as catalog_pages
     from jobrunner.pages import notebooks as notebook_pages
     from jobrunner.pages import pipelines as pipelines_pages
+    from jobrunner.pages import sql as sql_pages
 
-    web = Web(settings=settings, db=db, queue=queue, scheduler=scheduler, render=render, templates=templates)
+    web = Web(settings=settings, db=db, queue=queue, scheduler=scheduler, render=render, templates=templates,
+              sql_engine=sql_engine)
     catalog_pages.register(app, web)
     notebook_pages.register(app, web)
     pipelines_pages.register(app, web)
+    sql_pages.register(app, web)
     return app

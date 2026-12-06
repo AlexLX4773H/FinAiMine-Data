@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}SQL editor{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>SQL editor</h1>
+  <p class="muted">Spark SQL over the bronze, silver and gold tables. Read-only: SELECT, WITH, SHOW, DESCRIBE,
+    EXPLAIN and VALUES. To change data, use a notebook.</p>
+</div>
+<div class="sql-layout">
+  <aside class="card sql-tree" aria-label="Tables">
+    {% include "partials/sql_tree.html" %}
+  </aside>
+  <section class="sql-main">
+    <form id="sql-form" class="card pad sql-form" hx-post="/sql/run" hx-target="#sql-result" hx-swap="outerHTML">
+      <label for="sql-editor">Query
+        <span class="muted small">Ctrl+Enter runs it. With text selected, only the selection runs. Tab indents;
+          press Esc first to leave the editor with Tab.</span></label>
+      <textarea id="sql-editor" name="sql" rows="10" class="mono" spellcheck="false" autocomplete="off"
+                autofocus>{{ q }}</textarea>
+      <div class="sql-toolbar">
+        <button class="btn btn-primary btn-sm">▶ Run</button>
+        <label>Limit <input name="limit" value="{{ limit }}" size="6" inputmode="numeric"
+                            title="At most {{ limit }} rows are shown"></label>
+        <span class="sql-engine" hx-get="/partials/sql-status" hx-trigger="every 5s" hx-swap="innerHTML">
+          {%- include "partials/sql_status.html" -%}
+        </span>
+      </div>
+    </form>
+    <div id="sql-result" class="card pad sql-result muted">Results show here.</div>
+    <div class="card folder sql-history" data-folder="sql:history">
+      <div class="nb-folder-head">
+        <button type="button" class="folder-toggle" aria-expanded="false">History</button>
+        <span class="folder-summary">the last {{ history_shown }} queries · click one to put it back in the editor</span>
+      </div>
+      <div class="folder-body" hx-get="/sql/history" hx-trigger="sqlDone from:body" hx-swap="innerHTML">
+        {% include "partials/sql_history.html" %}
+      </div>
+    </div>
+  </section>
+</div>
+{% endblock %}

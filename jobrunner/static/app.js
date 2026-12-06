@@ -157,6 +157,55 @@
     toast(event.detail && event.detail.value ? event.detail.value : "Done", false);
   });
 
+  // SQL editor: Tab indents (Esc first lets Tab leave), Ctrl+Enter runs, a selection runs on its own,
+  // and names from the table tree or the history go into the editor.
+  function sqlEditor() { return document.getElementById("sql-editor"); }
+
+  function insertAtCursor(editor, text) {
+    editor.focus();
+    editor.setRangeText(text, editor.selectionStart, editor.selectionEnd, "end");
+  }
+
+  var editor = sqlEditor();
+  if (editor) {
+    var tabLeaves = false;
+    editor.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") { tabLeaves = true; return; }
+      var plainTab = event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
+      if (plainTab && !tabLeaves) {
+        event.preventDefault();
+        insertAtCursor(editor, "  ");
+      }
+      tabLeaves = false;
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        if (editor.form.requestSubmit) editor.form.requestSubmit();
+      }
+    });
+  }
+
+  document.body.addEventListener("htmx:configRequest", function (event) {
+    var ed = sqlEditor();
+    if (!ed || event.detail.elt !== ed.form) return;
+    if (ed.selectionEnd > ed.selectionStart) {
+      var selected = ed.value.substring(ed.selectionStart, ed.selectionEnd);
+      if (selected.trim()) event.detail.parameters["sql"] = selected;
+    }
+  });
+
+  document.body.addEventListener("click", function (event) {
+    var button = event.target.closest ? event.target.closest("[data-insert], [data-load-sql]") : null;
+    var ed = sqlEditor();
+    if (!button || !ed) return;
+    if (button.hasAttribute("data-load-sql")) {
+      ed.value = button.getAttribute("data-load-sql");
+      ed.focus();
+      ed.setSelectionRange(ed.value.length, ed.value.length);
+    } else {
+      insertAtCursor(ed, button.getAttribute("data-insert"));
+    }
+  });
+
   initFolders(document);
   var log = document.querySelector("#log[data-stream]");
   if (log) startStream(log);
