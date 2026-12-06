@@ -158,12 +158,71 @@ def test_migrates_v0_database_without_losing_rows(tmp_path):
     assert (run.parent_run_id, run.step_index, run.output_path, run.spec) == (None, None, None, None)
     assert db.get_schedule(1).name == "s"
     with sqlite3.connect(tmp_path / "old.db") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
         indexes = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
     assert {"idx_runs_job_queued", "idx_runs_parent"} <= indexes
     db.update_run("r1", status="SKIPPED")  # the new CHECK accepts it
     db.init()  # running init again changes nothing
     assert db.get_run("r1").status == "SKIPPED"
+
+
+def test_v1_database_migrates_to_v2_and_keeps_runs(tmp_path):
+    import sqlite3
+
+    from jobrunner.db import MIGRATIONS, SCHEMA, Db
+
+    path = tmp_path / "v1.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(SCHEMA + MIGRATIONS[1])
+        conn.execute("PRAGMA user_version = 1")
+        conn.execute("INSERT INTO runs (id, job_id, status, \"trigger\", queued_at, log_path) "
+                     "VALUES ('r1', 'qa_checks', 'SUCCEEDED', 'manual', '2026-12-01T13:30:00+00:00', '/x/r1.log')")
+        conn.execute("INSERT INTO query_history (sql, started_at, duration_ms) VALUES ('select 1', 'now', 5)")
+    db = Db(path)
+    db.init()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("SELECT started_by FROM runs").fetchone() == (None,)
+        assert conn.execute("SELECT username FROM query_history").fetchone() == (None,)
+    assert db.get_run("r1").job_id == "qa_checks"
+    assert db.list_users() == []
+    db.init()  # running init again changes nothing
+    assert db.get_run("r1").job_id == "qa_checks"
+
+
+def _user(name, **over):
+    from jobrunner.db import UserRecord
+
+    fields = dict(username=name, role="reader", password_hash="h", disabled=False, session_epoch=1,
+                  created_at="2026-12-07T00:00:00+00:00", updated_at="2026-12-07T00:00:00+00:00")
+    return UserRecord(**{**fields, **over})
+
+
+def test_user_roundtrip_and_ordering(db):
+    db.insert_user(_user("zed", role="writer", disabled=True))
+    db.insert_user(_user("amy"))
+    assert [u.username for u in db.list_users()] == ["amy", "zed"]
+    zed = db.get_user("zed")
+    assert (zed.role, zed.disabled, zed.last_login_at) == ("writer", True, None)
+    assert db.get_user("nobody") is None
+    db.update_user("zed", role="contributor", disabled=False, session_epoch=9, last_login_at="2026-12-07T01:00:00+00:00")
+    zed = db.get_user("zed")
+    assert (zed.role, zed.disabled, zed.session_epoch, zed.last_login_at) == \
+        ("contributor", False, 9, "2026-12-07T01:00:00+00:00")
+    db.delete_user("zed")
+    assert db.get_user("zed") is None
+
+
+def test_user_table_rules(db):
+    import sqlite3
+
+    db.insert_user(_user("amy"))
+    with pytest.raises(sqlite3.IntegrityError):
+        db.insert_user(_user("amy"))
+    with pytest.raises(sqlite3.IntegrityError):
+        db.insert_user(_user("root", role="admin"))
+    with pytest.raises(ValueError, match="unknown fields"):
+        db.update_user("amy", created_at="x")
 
 
 def test_run_keeps_pipeline_fields(db):

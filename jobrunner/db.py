@@ -95,7 +95,23 @@ CREATE TABLE IF NOT EXISTS query_history (
 );
 """
 
-MIGRATIONS = {1: _V1}
+# v2 (NEW_PLAN_05): users and roles, and who started each run and SQL query. The admin lives in .env, not here.
+_V2 = """
+CREATE TABLE users (
+  username      TEXT PRIMARY KEY,
+  role          TEXT NOT NULL CHECK (role IN ('reader','writer','contributor')),
+  password_hash TEXT NOT NULL,
+  disabled      INTEGER NOT NULL DEFAULT 0,
+  session_epoch INTEGER NOT NULL,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  last_login_at TEXT
+);
+ALTER TABLE runs ADD COLUMN started_by TEXT;
+ALTER TABLE query_history ADD COLUMN username TEXT;
+"""
+
+MIGRATIONS = {1: _V1, 2: _V2}
 SCHEMA_VERSION = max(MIGRATIONS)
 QUERY_HISTORY_KEEP = 500
 
@@ -103,6 +119,7 @@ _RUN_FIELDS = ("job_id", "params", "status", "trigger", "queued_at", "started_at
                "finished_at", "exit_code", "message", "log_path", "parent_run_id", "step_index",
                "output_path", "spec")
 _SCHEDULE_FIELDS = ("name", "job_id", "cron", "params", "enabled")
+_USER_FIELDS = ("role", "password_hash", "disabled", "session_epoch", "updated_at", "last_login_at")
 _COLUMNS = {"params": "params_json", "trigger": '"trigger"', "spec": "spec_json"}
 
 
@@ -154,6 +171,19 @@ class QueryRow:
     duration_ms: int
     row_count: Optional[int]
     error: Optional[str]
+    username: Optional[str] = None  # who ran it; rows from before v2 have none
+
+
+@dataclass
+class UserRecord:
+    username: str
+    role: str  # reader, writer or contributor; the admin is the .env user and has no row
+    password_hash: str
+    disabled: bool
+    session_epoch: int  # changing it ends every session of this user
+    created_at: str
+    updated_at: str
+    last_login_at: Optional[str] = None
 
 
 @dataclass
@@ -169,7 +199,7 @@ class ScheduleRow:
 def _value(field: str, value):
     if field == "params":
         return json.dumps(dict(value or {}), sort_keys=True)
-    if field == "enabled":
+    if field in ("enabled", "disabled"):
         return int(bool(value))
     if field == "spec":
         return None if value is None else json.dumps(value, sort_keys=True)
@@ -199,6 +229,14 @@ def _schedule_from(row: sqlite3.Row) -> ScheduleRow:
     return ScheduleRow(
         id=row["id"], name=row["name"], job_id=row["job_id"], cron=row["cron"],
         params=json.loads(row["params_json"] or "{}"), enabled=bool(row["enabled"]),
+    )
+
+
+def _user_from(row: sqlite3.Row) -> UserRecord:
+    return UserRecord(
+        username=row["username"], role=row["role"], password_hash=row["password_hash"],
+        disabled=bool(row["disabled"]), session_epoch=row["session_epoch"], created_at=row["created_at"],
+        updated_at=row["updated_at"], last_login_at=row["last_login_at"],
     )
 
 
@@ -394,3 +432,35 @@ class Db:
         with self._conn() as conn:
             rows = conn.execute("SELECT * FROM query_history ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [QueryRow(**dict(r)) for r in rows]
+
+    # ---------------------------------------------------------------- users
+    def insert_user(self, rec: UserRecord) -> None:
+        """Raises sqlite3.IntegrityError if the username exists."""
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO users (username, role, password_hash, disabled, session_epoch, created_at, "
+                "updated_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (rec.username, rec.role, rec.password_hash, _value("disabled", rec.disabled), rec.session_epoch,
+                 rec.created_at, rec.updated_at, rec.last_login_at),
+            )
+
+    def get_user(self, username: str) -> Optional[UserRecord]:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+        return _user_from(row) if row else None
+
+    def list_users(self) -> List[UserRecord]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT * FROM users ORDER BY username").fetchall()
+        return [_user_from(r) for r in rows]
+
+    def update_user(self, username: str, **fields) -> None:
+        if not fields:
+            return
+        sql, values = _assignments(fields, _USER_FIELDS)
+        with self._conn() as conn:
+            conn.execute(f"UPDATE users SET {sql} WHERE username = ?", values + [username])
+
+    def delete_user(self, username: str) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM users WHERE username = ?", (username,))
