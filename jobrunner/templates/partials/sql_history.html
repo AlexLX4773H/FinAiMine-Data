@@ -1,7 +1,7 @@
 {% for h in history %}
 <div class="sql-history-row">
   <button type="button" class="sql-load mono" data-load-sql="{{ h.sql }}" title="Put this query in the editor">{{ h.sql|truncate(200) }}</button>
-  <span class="muted small nowrap">{{ h.started_at|when }} IST · {{ h.duration_ms|ms }}</span>
+  <span class="muted small nowrap">{{ h.started_at|when }} IST · {{ h.duration_ms|ms }}{% if h.username %} · {{ h.username }}{% endif %}</span>
   {% if h.error %}<span class="st-fail small sql-history-error">{{ h.error|truncate(200) }}</span>
   {% elif h.row_count is not none %}<span class="muted small">{{ '{:,}'.format(h.row_count) }} row{{ '' if h.row_count == 1 else 's' }}</span>{% endif %}
 </div>

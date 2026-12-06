@@ -32,7 +32,7 @@
       <tr>
         <td><a href="/runs/{{ r.id }}" class="mono">{{ r.id }}</a></td>
         <td>{{ titles[r.job_id] }}</td>
-        <td class="muted">{{ r.trigger }}</td>
+        <td class="muted">{{ r.trigger }}{% if r.started_by %} · by {{ r.started_by }}{% endif %}</td>
         <td class="nowrap">{{ r.queued_at|when }}</td>
         <td class="nowrap">{{ r|duration }}</td>
         <td class="nowrap">{{ status_label(r.status) }}</td>

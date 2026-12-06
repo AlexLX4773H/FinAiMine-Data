@@ -172,3 +172,10 @@ async def test_graceful_stop_mid_pipeline_marks_it_interrupted(queue, db):
     parent, step = db.get_run(run_id), db.list_steps(run_id)[0]
     assert (parent.status, parent.message) == ("FAILED", "interrupted by restart")
     assert (step.status, step.message) == ("FAILED", "interrupted by restart")
+
+
+async def test_pipeline_steps_inherit_started_by(queue, db):
+    run_id = queue.enqueue(f"pipeline:{pipeline(db, 'hello', 'fail3', 'hello')}", {}, "manual", started_by="alice")
+    await wait_for(lambda: done(db, run_id))
+    assert db.get_run(run_id).started_by == "alice"
+    assert [s.started_by for s in db.list_steps(run_id)] == ["alice", "alice", "alice"]  # the skipped step too

@@ -117,11 +117,11 @@ class JobScheduler:
             return None
         return next_fire_time(schedule.cron, datetime.now(_IST), self.settings.tz)
 
-    def run_now(self, schedule_id: int) -> str:
+    def run_now(self, schedule_id: int, started_by: Optional[str] = None) -> str:
         schedule = self.db.get_schedule(schedule_id)
         if schedule is None:
             raise ValueError("unknown schedule")
-        return self.queue.enqueue(schedule.job_id, schedule.params, "schedule")
+        return self.queue.enqueue(schedule.job_id, schedule.params, "schedule", started_by=started_by)
 
     # ---------------------------------------------------------------- internals
     def _register(self, schedule: ScheduleRow) -> None:

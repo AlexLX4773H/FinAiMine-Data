@@ -348,7 +348,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             clean = validate_params(job_id, params)
         except ValueError as e:
             return PlainTextResponse(str(e), status_code=400)
-        run_id = queue.enqueue(job_id, clean, "manual")
+        run_id = queue.enqueue(job_id, clean, "manual", started_by=request.state.user.name)
         if request.headers.get("HX-Request"):
             return job_table(request, view, toast=f"Queued: {JOBS[job_id].title}")
         return RedirectResponse(f"/runs/{run_id}", status_code=303)
@@ -445,10 +445,11 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return await save_schedule(request, schedule_id)
 
     @app.post("/schedules/{schedule_id}/run-now", dependencies=need("writer", csrf=True))
-    def run_schedule_now(schedule_id: int):
+    def run_schedule_now(request: Request, schedule_id: int):
         if db.get_schedule(schedule_id) is None:
             raise HTTPException(status_code=404, detail="No such schedule")
-        return RedirectResponse(f"/runs/{scheduler.run_now(schedule_id)}", status_code=303)
+        run_id = scheduler.run_now(schedule_id, started_by=request.state.user.name)
+        return RedirectResponse(f"/runs/{run_id}", status_code=303)
 
     # ------------------------------------------------------------ settings (tables: pages/catalog.py)
     @app.get("/settings", dependencies=need("reader"))

@@ -108,7 +108,7 @@ def register(app: FastAPI, web: Web) -> None:
     def run_pipeline(request: Request, pipeline_id: int):
         pipeline = pipeline_or_404(pipeline_id)
         try:
-            run_id = web.queue.enqueue(f"pipeline:{pipeline.id}", {}, "manual")
+            run_id = web.queue.enqueue(f"pipeline:{pipeline.id}", {}, "manual", started_by=request.state.user.name)
         except ValueError as e:
             return PlainTextResponse(str(e), status_code=400)
         if request.headers.get("HX-Request"):

@@ -117,7 +117,7 @@ QUERY_HISTORY_KEEP = 500
 
 _RUN_FIELDS = ("job_id", "params", "status", "trigger", "queued_at", "started_at",
                "finished_at", "exit_code", "message", "log_path", "parent_run_id", "step_index",
-               "output_path", "spec")
+               "output_path", "spec", "started_by")
 _SCHEDULE_FIELDS = ("name", "job_id", "cron", "params", "enabled")
 _USER_FIELDS = ("role", "password_hash", "disabled", "session_epoch", "updated_at", "last_login_at")
 _COLUMNS = {"params": "params_json", "trigger": '"trigger"', "spec": "spec_json"}
@@ -144,6 +144,7 @@ class RunRow:
     step_index: Optional[int] = None  # 0-based position in the parent pipeline
     output_path: Optional[str] = None  # a notebook run's executed notebook
     spec: Optional[Dict[str, Any]] = None  # a pipeline run's steps, as they were when it was queued
+    started_by: Optional[str] = None  # the user who started it; None for a scheduled (cron) run
 
 
 @dataclass
@@ -221,7 +222,7 @@ def _run_from(row: sqlite3.Row) -> RunRow:
         log_path=row["log_path"], started_at=row["started_at"], finished_at=row["finished_at"],
         exit_code=row["exit_code"], message=row["message"], parent_run_id=row["parent_run_id"],
         step_index=row["step_index"], output_path=row["output_path"],
-        spec=json.loads(row["spec_json"]) if row["spec_json"] else None,
+        spec=json.loads(row["spec_json"]) if row["spec_json"] else None, started_by=row["started_by"],
     )
 
 
@@ -419,11 +420,12 @@ class Db:
 
     # ---------------------------------------------------------------- SQL editor history
     def add_query(self, sql: str, started_at: str, duration_ms: int, row_count: Optional[int],
-                  error: Optional[str]) -> int:
+                  error: Optional[str], username: Optional[str] = None) -> int:
         """Record a query; only the newest QUERY_HISTORY_KEEP are kept."""
         with self._conn() as conn:
-            cur = conn.execute("INSERT INTO query_history (sql, started_at, duration_ms, row_count, error) "
-                               "VALUES (?, ?, ?, ?, ?)", (sql, started_at, int(duration_ms), row_count, error))
+            cur = conn.execute("INSERT INTO query_history (sql, started_at, duration_ms, row_count, error, username) "
+                               "VALUES (?, ?, ?, ?, ?, ?)",
+                               (sql, started_at, int(duration_ms), row_count, error, username))
             conn.execute("DELETE FROM query_history WHERE id NOT IN "
                          "(SELECT id FROM query_history ORDER BY id DESC LIMIT ?)", (QUERY_HISTORY_KEEP,))
             return int(cur.lastrowid)

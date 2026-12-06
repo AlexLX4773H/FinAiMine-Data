@@ -51,6 +51,18 @@ async def test_run_now_uses_schedule_trigger(db, fake_queue, settings):
 
 
 @pytest.mark.anyio
+async def test_run_now_passes_the_user(db, fake_queue, settings):
+    s = JobScheduler(db, fake_queue, settings)
+    s.start()
+    try:
+        sid = db.list_schedules()[0].id
+        s.run_now(sid, started_by="bob")
+        assert fake_queue.enqueued[-1] == ("pipeline_daily", {}, "schedule") and fake_queue.started_by == ["bob"]
+    finally:
+        s.shutdown()
+
+
+@pytest.mark.anyio
 async def test_scheduled_fire_enqueues_enabled_schedule_only(db, fake_queue, settings):
     s = JobScheduler(db, fake_queue, settings)
     s.start()

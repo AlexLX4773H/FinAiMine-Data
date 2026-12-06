@@ -82,10 +82,10 @@ class RunQueue:
         """(step number from 1, number of steps, step title) while a pipeline runs a step."""
         return self._step
 
-    def enqueue(self, target: str, params: Mapping[str, str], trigger: str) -> str:
+    def enqueue(self, target: str, params: Mapping[str, str], trigger: str, started_by: Optional[str] = None) -> str:
         """
         Validate, record as QUEUED and wake the worker. Raises ValueError for bad input. `target` is a
-        job id, "pipeline:<id>" or "notebook:<path>" (jobrunner/targets.py).
+        job id, "pipeline:<id>" or "notebook:<path>" (jobrunner/targets.py). `started_by` is the user's name.
         """
         resolved = targets.resolve(target, self.db, self.settings)
         clean = targets.validate_target_params(resolved, params)
@@ -102,7 +102,7 @@ class RunQueue:
         self.db.insert_run(RunRow(
             id=run_id, job_id=target, params=clean, status="QUEUED", trigger=trigger,
             queued_at=utc_now_iso(), log_path=str(self.settings.logs_dir / f"{run_id}.log"),
-            output_path=output_path, spec=spec,
+            output_path=output_path, spec=spec, started_by=started_by,
         ))
         if argv is not None:
             self._argv[run_id] = argv
@@ -286,6 +286,7 @@ class RunQueue:
             id=run_id, job_id=target, params=dict(step["params"]), status=status, trigger=parent.trigger,
             queued_at=now, log_path=str(self.settings.logs_dir / f"{run_id}.log"),
             finished_at=now if finished else None, message=message, parent_run_id=parent.id, step_index=index,
+            started_by=parent.started_by,
             output_path=(str(self.settings.notebook_runs_dir / f"{run_id}.ipynb")
                          if step["kind"] == "notebook" else None),
         )

@@ -69,7 +69,7 @@ def register(app: FastAPI, web: Web) -> None:
         try:
             nbs.resolve_notebook(root, rel)
             params = targets.validate_notebook_params(targets.parse_params_text(str(form.get("params", ""))))
-            run_id = web.queue.enqueue(f"notebook:{rel}", params, "manual")
+            run_id = web.queue.enqueue(f"notebook:{rel}", params, "manual", started_by=request.state.user.name)
         except ValueError as e:
             return PlainTextResponse(str(e), status_code=400)
         if request.headers.get("HX-Request"):

@@ -140,3 +140,10 @@ async def test_graceful_stop_marks_running_job_interrupted(queue, db):
     await wait_status(db, r, "RUNNING")
     await queue.stop()
     assert (db.get_run(r).status, db.get_run(r).message) == ("FAILED", "interrupted by restart")
+
+
+async def test_enqueue_records_who_started_it(queue, db):
+    mine = queue.enqueue("hello", {}, "manual", started_by="alice")
+    other = queue.enqueue("hello", {}, "manual")
+    assert db.get_run(mine).started_by == "alice"
+    assert db.get_run(other).started_by is None

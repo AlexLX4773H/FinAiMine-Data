@@ -161,3 +161,67 @@ def test_an_open_login_form_survives_other_anonymous_requests(client):
     r = client.post("/login", data={"username": "admin", "password": "test-password-123", "csrf_token": token},
                     follow_redirects=False)
     assert r.status_code == 303
+
+
+def test_a_run_shows_who_started_it(client_as, fake_queue, db, settings):
+    w = client_as("writer")
+    assert w.post("/jobs/qa_checks/run", headers={"X-CSRF-Token": w.csrf}, follow_redirects=False).status_code == 303
+    assert fake_queue.started_by == ["writer1"]
+    db.insert_run(RunRow(id="run0000000w1", job_id="qa_checks", params={}, status="SUCCEEDED", trigger="manual",
+                         queued_at="2026-12-02T13:30:00+00:00", log_path=str(settings.logs_dir / "w1.log"),
+                         started_by="writer1"))
+    db.insert_run(RunRow(id="run0000000c1", job_id="qa_checks", params={}, status="SUCCEEDED", trigger="schedule",
+                         queued_at="2026-12-02T13:31:00+00:00", log_path=str(settings.logs_dir / "c1.log")))
+    page = w.get("/runs").text
+    assert "by writer1" in page and page.count("by writer1") == 1
+    assert "by writer1" in w.get("/runs/run0000000w1/partials/header").text
+    assert " · by " not in w.get("/runs/run0000000c1/partials/header").text
+
+
+def test_run_now_and_pipeline_runs_record_the_user(client_as, fake_queue, fake_scheduler, db):
+    sid = db.insert_schedule("Nightly", "qa_checks", "0 19 * * mon-fri", {})
+    pid = db.save_pipeline(None, "Mine", "", [StepRow("job", "qa_checks", {}, 30.0)])
+    w = client_as("writer")
+    headers = {"X-CSRF-Token": w.csrf}
+    assert w.post(f"/schedules/{sid}/run-now", headers=headers, follow_redirects=False).status_code == 303
+    assert fake_scheduler.run_now_users == ["writer1"]
+    assert w.post(f"/pipelines/{pid}/run", headers=headers, follow_redirects=False).status_code == 303
+    assert fake_queue.started_by == ["writer1"]
+
+
+def test_a_notebook_run_records_the_user(client_as, fake_queue, settings):
+    (settings.notebooks_dir / "a.ipynb").write_text(json.dumps(nbs.new_notebook_json("x")), encoding="utf-8")
+    w = client_as("writer")
+    r = w.post("/notebooks/run", data={"path": "a.ipynb"}, headers={"X-CSRF-Token": w.csrf}, follow_redirects=False)
+    assert r.status_code == 303 and fake_queue.started_by == ["writer1"]
+
+
+def test_only_the_owner_or_the_admin_cancels_a_query(client_as, app, fake_sql, login):
+    from fastapi.testclient import TestClient
+
+    owner = client_as("reader")
+    r = owner.post("/sql/run", data={"sql": "SELECT 1", "limit": "10"}, headers={"X-CSRF-Token": owner.csrf})
+    assert r.status_code == 200 and fake_sql.results["q1"].username == "reader1"
+
+    app.state.users.create("reader2", "reader", "reader2-password-1")
+    other = TestClient(app)
+    assert login(other, password="reader2-password-1", username="reader2").status_code == 303
+    other.csrf = re.search(r'name="csrf-token" content="([^"]+)"', other.get("/").text).group(1)
+    r = other.post("/sql/cancel/q1", headers={"X-CSRF-Token": other.csrf})
+    assert r.status_code == 403 and "only cancel your own" in r.text and fake_sql.cancelled == []
+    r = other.post("/sql/cancel/q1", headers={"X-CSRF-Token": other.csrf, "HX-Request": "true"})
+    assert r.status_code == 403 and "only cancel your own" in json.loads(r.headers["HX-Trigger"])["showToast"]
+    assert fake_sql.cancelled == []
+
+    assert owner.post("/sql/cancel/q1", headers={"X-CSRF-Token": owner.csrf}).status_code == 200
+    admin = client_as("admin")
+    assert admin.post("/sql/cancel/q1", headers={"X-CSRF-Token": admin.csrf}).status_code == 200
+    assert fake_sql.cancelled == ["q1", "q1"]
+    assert other.post("/sql/cancel/nope", headers={"X-CSRF-Token": other.csrf}).status_code == 404
+
+
+def test_sql_history_shows_the_user(client_as, db):
+    db.add_query("SELECT 1", "2026-12-06T10:00:00+00:00", 5, 1, None, username="reader1<b>")
+    db.add_query("SELECT 2", "2026-12-06T10:01:00+00:00", 5, 1, None)
+    page = client_as("reader").get("/sql/history").text
+    assert "reader1&lt;b&gt;" in page and "reader1<b>" not in page

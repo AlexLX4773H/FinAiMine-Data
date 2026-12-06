@@ -102,6 +102,15 @@ async def test_query_returns_rows_and_records_history(make_engine, db):
     assert kernel.calls[2][0].endswith(f"_fm_run('SELECT 2;\\nSELECT 3', 1, {second!r})")
 
 
+async def test_query_history_records_the_user(make_engine, db):
+    engine, _ = make_engine([dict(ROWS), dict(ROWS)])
+    qid = await engine.submit("SELECT 1", 10, username="alice")
+    assert engine.get(qid).username == "alice"
+    await settle(engine, qid)
+    await settle(engine, await engine.submit("SELECT 2", 10))
+    assert [q.username for q in db.list_queries()] == [None, "alice"]
+
+
 async def test_bad_query_never_starts_the_kernel(make_engine, db):
     engine, kernels = make_engine([])
     with pytest.raises(ReadOnlyError):

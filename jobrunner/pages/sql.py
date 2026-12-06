@@ -5,6 +5,7 @@ kernel (jobrunner/sql_engine.py). A query runs in the background; its result par
 
 import csv
 import io
+import json
 import re
 from pathlib import Path
 from typing import Optional
@@ -19,6 +20,7 @@ from workspace import catalog
 
 HISTORY_SHOWN = 50
 GONE = "This result is no longer kept. Run the query again."
+NOT_YOURS = "You can only cancel your own queries."
 _PLAIN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
@@ -92,7 +94,7 @@ def register(app: FastAPI, web: Web) -> None:
         except ValueError:
             return PlainTextResponse("Limit must be a whole number.", status_code=400)
         try:
-            qid = await engine.submit(str(form.get("sql", "")), limit)
+            qid = await engine.submit(str(form.get("sql", "")), limit, request.state.user.name)
         except EngineBusy as e:
             return PlainTextResponse(str(e), status_code=409)
         except ValueError as e:  # the read-only guard, "Nothing to run.", too many statements
@@ -122,8 +124,13 @@ def register(app: FastAPI, web: Web) -> None:
 
     @app.post("/sql/cancel/{qid}", dependencies=web.need("reader", csrf=True))
     async def sql_cancel(request: Request, qid: str):
-        if engine.get(qid) is None:
+        result = engine.get(qid)
+        if result is None:
             return PlainTextResponse(GONE, status_code=404)
+        user = request.state.user
+        if result.username != user.name and not user.can("admin"):
+            headers = {"HX-Trigger": json.dumps({"showToast": NOT_YOURS})} if request.headers.get("HX-Request") else {}
+            return PlainTextResponse(NOT_YOURS, status_code=403, headers=headers)
         await engine.cancel(qid)
         return result_response(request, engine.get(qid))
 

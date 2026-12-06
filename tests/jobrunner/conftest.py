@@ -43,13 +43,15 @@ class FakeQueue:
 
     def __init__(self):
         self.enqueued = []
+        self.started_by = []
         self.cancelled = []
         self.lines = []
         self.current_run_id = None
         self.queue_length = 0
 
-    def enqueue(self, job_id, params, trigger):
+    def enqueue(self, job_id, params, trigger, started_by=None):
         self.enqueued.append((job_id, dict(params), trigger))
+        self.started_by.append(started_by)
         return "run000000001"
 
     async def cancel(self, run_id):
@@ -72,6 +74,7 @@ class FakeScheduler:
     def __init__(self):
         self.upserts = []
         self.run_now_calls = []
+        self.run_now_users = []
 
     def start(self):
         pass
@@ -86,8 +89,9 @@ class FakeScheduler:
         self.upserts.append((schedule_id, name, job_id, cron, dict(params), enabled))
         return schedule_id or 1
 
-    def run_now(self, schedule_id):
+    def run_now(self, schedule_id, started_by=None):
         self.run_now_calls.append(schedule_id)
+        self.run_now_users.append(started_by)
         return "run000000002"
 
 
@@ -106,7 +110,7 @@ class FakeSqlEngine:
         self.cancelled = []
         self.busy = False
 
-    async def submit(self, sql, limit):
+    async def submit(self, sql, limit, username=None):
         from jobrunner.sql_engine import EngineBusy, QueryResult, check_read_only
 
         check_read_only(sql)
@@ -114,7 +118,8 @@ class FakeSqlEngine:
             raise EngineBusy("A query is already running.")
         self.submitted.append((sql, limit))
         qid = f"q{len(self.submitted)}"
-        self.results[qid] = QueryResult(id=qid, sql=sql, status="running", started_at="2026-12-06T10:00:00+00:00")
+        self.results[qid] = QueryResult(id=qid, sql=sql, status="running", started_at="2026-12-06T10:00:00+00:00",
+                                        username=username)
         return qid
 
     def get(self, qid):

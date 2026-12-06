@@ -11,7 +11,7 @@
     {% endif %}
   </div>
   <p class="muted small">
-    run {{ run.id }} · {{ run.trigger }}{% for k, v in run.params.items() %} · {{ k }}={{ v }}{% endfor %}
+    run {{ run.id }} · {{ run.trigger }}{% if run.started_by %} · by {{ run.started_by }}{% endif %}{% for k, v in run.params.items() %} · {{ k }}={{ v }}{% endfor %}
     · queued {{ run.queued_at|time }} IST · started {{ run.started_at|time }} · {{ run|duration }}
     {% if run.exit_code is not none %} · exit {{ run.exit_code }}{% endif %}
     {% if run.message %} · {{ run.message }}{% endif %}

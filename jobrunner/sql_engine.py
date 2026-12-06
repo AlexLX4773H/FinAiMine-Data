@@ -138,6 +138,7 @@ class QueryResult:
     rows: List[List[Optional[str]]] = field(default_factory=list)
     truncated: bool = False
     error: Optional[str] = None
+    username: Optional[str] = None  # who submitted it
 
     @property
     def finished(self) -> bool:
@@ -266,7 +267,7 @@ class SqlEngine:
     def get(self, qid: str) -> Optional[QueryResult]:
         return self._results.get(qid)
 
-    async def submit(self, sql: str, limit: int) -> str:
+    async def submit(self, sql: str, limit: int, username: Optional[str] = None) -> str:
         statements = check_read_only(sql)
         if self._current is not None:
             raise EngineBusy("A query is already running.")
@@ -274,7 +275,7 @@ class SqlEngine:
         qid = uuid.uuid4().hex[:12]
         needs_start = self._kernel is None or not self._kernel.is_alive()
         result = QueryResult(id=qid, sql=sql.strip(), status="starting" if needs_start else "running",
-                             started_at=_now_iso())
+                             started_at=_now_iso(), username=username)
         self._results[qid] = result
         while len(self._results) > RESULTS_KEPT:
             self._results.popitem(last=False)
@@ -403,6 +404,6 @@ class SqlEngine:
         error = "Cancelled." if result.status == "cancelled" else result.error
         rows = len(result.rows) if result.status == "done" else None
         try:
-            self.db.add_query(result.sql, result.started_at, result.duration_ms or 0, rows, error)
+            self.db.add_query(result.sql, result.started_at, result.duration_ms or 0, rows, error, result.username)
         except Exception:
             logger.warning("Could not record the query in the history", exc_info=True)
