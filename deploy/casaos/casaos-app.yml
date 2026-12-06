@@ -13,6 +13,8 @@
 #   JOBRUNNER_SECRET_KEY  → 32+ random characters: python3 -c "import secrets; print(secrets.token_urlsafe(48))"
 # The login settings go in finaimine-jobs only; no other service holds them. finaimine-jobs starts as root
 # ("user: 0:0") so its PID 1 is unreadable to app; the entrypoint then drops to app. Keep both lines.
+# Root is only for PID 1: run anything inside it with `docker exec -u app`, or the files it writes under
+# /data are root-owned and the app can't write to them.
 # Sized for a 12 GB / 4-core server (FINAIMINE_PROFILE "server-12g"). A size you set here wins; leave one
 # empty to take it from FINAIMINE_PROFILE ("auto" = measured from the server at start-up). To bake other
 # defaults into the image instead: docker build --build-arg FINAIMINE_PROFILE=auto -f docker/Dockerfile ...

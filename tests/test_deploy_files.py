@@ -246,3 +246,13 @@ def test_image_runs_notebooks_with_the_app_on_the_path():
     assert "/home/app/.ipython/profile_default/startup/00-finaimine.py" in DOCKERFILE
     entrypoint = (ROOT / "docker/entrypoint.sh").read_text(encoding="utf-8")
     assert "/data/state/notebook_runs" in entrypoint
+
+
+def test_readme_runs_commands_in_the_jobs_container_as_app():
+    # finaimine-jobs is configured as root, and `docker exec` uses that user: without -u app, a pipeline
+    # run would leave root-owned files in /data/state and the warehouse that the app can't write to.
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    execs = re.findall(r"docker (?:compose )?exec\b[^`\n]*", readme)
+    assert any("finaimine-jobs" in e for e in execs)
+    for command in execs:
+        assert "-u app" in command, command

@@ -212,7 +212,7 @@ An `.env` or CasaOS app made before the sizing profiles existed keeps working un
 | Task | How |
 |------|-----|
 | Add an API key | Route A: set `NEWSAPI_KEY` / `FMP_KEY` in the app's settings in CasaOS. Route B: edit `.env`, then `docker compose up -d`. Then run **Check data sources** in the job app. |
-| Run a job from the command line | `docker exec $(docker ps -q --filter name=finaimine-jobs) flock --wait 600 /data/state/locks/writer.lock python run_pipeline.py --tickers RELIANCE.NS,TCS.NS,^NSEI` (Route B also has `docker compose run --rm pipeline …`) |
+| Run a job from the command line | `docker exec -u app $(docker ps -q --filter name=finaimine-jobs) flock --wait 600 /data/state/locks/writer.lock python run_pipeline.py --tickers RELIANCE.NS,TCS.NS,^NSEI` (Route B also has `docker compose run --rm pipeline …`) |
 | Back up | Copy `/DATA/FinAiMine/delta_warehouse` and `/DATA/AppData/finaimine` |
 | Reach it away from home | Install **Tailscale** from the CasaOS app store; don't forward ports on your router |
 

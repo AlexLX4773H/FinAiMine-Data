@@ -126,6 +126,8 @@ services:
     hostname: finaimine-jobs
     # Starts as root so PID 1 (tini) keeps its environment, with the login secrets, out of reach of code
     # running as app; docker/entrypoint.sh then re-executes itself as app.
+    # Root is only for PID 1: run anything inside it with `docker exec -u app` / `docker compose exec -u app`,
+    # or the files it writes under /data are root-owned and the app can't write to them.
     user: "0:0"
     depends_on:
       spark-master: { condition: service_healthy }
