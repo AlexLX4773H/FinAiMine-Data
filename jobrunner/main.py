@@ -33,6 +33,7 @@ from jobrunner.auth import (WRONG_LOGIN_MSG, LoginRateLimiter, LoginRequired, Ro
 from jobrunner.config import Settings, load_settings
 from jobrunner import targets
 from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
+from jobrunner.hardening import make_non_dumpable
 from jobrunner.jobs import JOBS, VIEWS, available_jobs, groups_for_view, validate_params
 from jobrunner.labels import STATUS_LABELS
 from jobrunner.notebook_view import inspect_job
@@ -186,6 +187,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         except OSError:
             logger.warning("Could not put the example notebook into %s", settings.notebooks_dir, exc_info=True)
         if start_background:
+            make_non_dumpable()
             await queue.start()
             scheduler.start()
             await sql_engine.start()

@@ -35,6 +35,7 @@ FAKE = {
     "hello": JobSpec("hello", "Test", "Hello", "", ("python", "-c", "print('hi', flush=True); import time; time.sleep(1)"), (), 1),
     "fail3": JobSpec("fail3", "Test", "Fail", "", ("python", "-c", "import sys; sys.exit(3)"), (), 1),
     "sleepy": JobSpec("sleepy", "Test", "Sleepy", "", ("python", "-c", "import time; time.sleep(60)"), (), 1),
+    "showenv": JobSpec("showenv", "Test", "Env", "", ("python", "-c", "import os; print(os.environ.get('JOBRUNNER_SECRET_KEY', 'absent'), flush=True)"), (), 1),
     "slow": JobSpec("slow", "Test", "Slow", "", ("python", "-c", "import time; time.sleep(60)"), (), 0.05),
 }
 
@@ -57,6 +58,15 @@ async def test_runs_execute_one_at_a_time(queue, db):
     await wait_done(db, b)
     assert db.get_run(a).status == db.get_run(b).status == "SUCCEEDED"
     assert db.get_run(b).started_at >= db.get_run(a).finished_at
+
+
+async def test_job_child_cannot_see_the_secret(queue, db, monkeypatch):
+    monkeypatch.setenv("JOBRUNNER_SECRET_KEY", "hunter2-the-secret")
+    r = queue.enqueue("showenv", {}, "manual")
+    await wait_done(db, r)
+    log = open(db.get_run(r).log_path, encoding="utf-8").read()
+    assert db.get_run(r).status == "SUCCEEDED"
+    assert "absent" in log and "hunter2-the-secret" not in log
 
 
 async def test_nonzero_exit_marks_failed(queue, db):

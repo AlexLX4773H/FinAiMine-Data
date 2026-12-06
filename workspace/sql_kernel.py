@@ -9,8 +9,13 @@ import json
 import math
 from typing import Any, List, Optional
 
+from jobrunner.sql_engine import BLOCKED_MESSAGE, split_statements
+
 RESULT_MIME = "application/vnd.finaimine.result+json"
 INTEGER_TYPES = {"tinyint", "smallint", "int", "bigint"}
+# Functions that reach the JVM or the file system; dropped from this session's function registry.
+BLOCKED_FUNCTIONS = ("reflect", "java_method", "try_reflect", "xpath", "xpath_boolean", "xpath_double", "xpath_float",
+                     "xpath_int", "xpath_long", "xpath_number", "xpath_short", "xpath_string", "call_function")
 
 
 def _is_missing(value: Any) -> bool:
@@ -72,16 +77,32 @@ def to_payload(pdf, types: List[str], limit: int) -> dict:
     return {"columns": columns, "types": list(types), "rows": rows, "truncated": len(pdf) > limit}
 
 
+def harden_session(spark) -> None:
+    """No `format.`path`` queries and no reflection in this session; safe to call again."""
+    spark.conf.set("spark.sql.runSQLOnFiles", "false")
+    registry = spark._jsparkSession.sessionState().functionRegistry()
+    identifier = spark._jvm.org.apache.spark.sql.catalyst.FunctionIdentifier
+    for name in BLOCKED_FUNCTIONS:
+        registry.dropFunction(identifier(name))
+
+
+def check_plan(frame) -> None:
+    """Refuse a query whose analysed plan runs a script (TRANSFORM ... USING), however it was spelled."""
+    if "ScriptTransformation" in frame._jdf.queryExecution().analyzed().treeString():
+        raise PermissionError(BLOCKED_MESSAGE)
+
+
 def run_payload(sql: str, limit: int, group: str) -> dict:
     """Run each statement in order; the result is the last one that returns rows."""
-    from jobrunner.sql_engine import split_statements
     from workspace import notebook_helpers
 
     spark = notebook_helpers.session()  # registers any table created since the last query
+    harden_session(spark)
     spark.sparkContext.setJobGroup(group, "FinAiMine SQL", True)
     last = None
     for statement in split_statements(sql):
         frame = spark.sql(statement)
+        check_plan(frame)
         if frame.columns:
             last = frame
     if last is None:

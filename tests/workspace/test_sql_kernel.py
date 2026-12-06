@@ -60,6 +60,7 @@ class FakeSpark:
         self.frames = frames or {}
         self.error = error
         self.statements = []
+        self.calls = []
         self.groups = []
         self.cancelled = []
         self.sparkContext = SimpleNamespace(
@@ -79,6 +80,8 @@ def fake_session(monkeypatch):
         from workspace import notebook_helpers
 
         monkeypatch.setattr(notebook_helpers, "session", lambda: spark)
+        monkeypatch.setattr(sql_kernel, "harden_session", lambda s: spark.calls.append(("harden", s)))
+        monkeypatch.setattr(sql_kernel, "check_plan", lambda f: spark.calls.append(("check", f)))
         return spark
 
     return use
@@ -92,6 +95,24 @@ def test_run_payload_runs_each_statement_and_returns_the_last_with_rows(fake_ses
     assert spark.groups == [("q1", "FinAiMine SQL", True)]
     assert last.limits == [3]
     assert out == {"columns": ["n"], "types": ["bigint"], "rows": [["1"], ["2"]], "truncated": True}
+
+
+def test_run_payload_hardens_the_session_then_checks_each_plan(fake_session):
+    first, last = FakeFrame(["t"]), FakeFrame(["n"], pd.DataFrame({"n": [1]}))
+    spark = fake_session(FakeSpark({"SHOW TABLES": first, "SELECT n FROM t": last}))
+    sql_kernel.run_payload("SHOW TABLES; SELECT n FROM t", 5, "q1")
+    assert spark.calls == [("harden", spark), ("check", first), ("check", last)]
+
+
+def test_a_refused_plan_stops_the_query(fake_session, monkeypatch):
+    spark = fake_session(FakeSpark({"SELECT 1": FakeFrame(["x"], pd.DataFrame({"x": [1]}))}))
+
+    def refuse(frame):
+        raise PermissionError(sql_kernel.BLOCKED_MESSAGE)
+
+    monkeypatch.setattr(sql_kernel, "check_plan", refuse)
+    with pytest.raises(PermissionError, match="isn't allowed in the SQL editor"):
+        sql_kernel.run_payload("SELECT 1", 5, "q1")
 
 
 def test_run_cancels_the_job_group_when_interrupted(fake_session, monkeypatch):

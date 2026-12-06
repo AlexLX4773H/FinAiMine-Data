@@ -26,6 +26,7 @@ from jobrunner import jobs as jobs_module
 from jobrunner import targets
 from jobrunner.config import Settings
 from jobrunner.db import ACTIVE_STATUSES, Db, RunRow, StepRow, utc_now_iso
+from jobrunner.hardening import child_env
 
 logger = logging.getLogger(__name__)
 
@@ -306,7 +307,7 @@ class RunQueue:
                 log.write(f"# run={run.id} job={run.job_id} trigger={run.trigger} params={params} "
                           f"started={utc_now_iso()}\n")
                 log.flush()
-                env = {**os.environ, "PYTHONUNBUFFERED": "1", **self.env}
+                env = {**child_env(), "PYTHONUNBUFFERED": "1", **self.env}
                 try:
                     proc = await asyncio.create_subprocess_exec(
                         *argv, cwd=str(self.settings.repo_dir), stdout=log,

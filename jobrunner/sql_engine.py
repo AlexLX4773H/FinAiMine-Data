@@ -11,7 +11,6 @@ The code that runs inside the kernel is workspace/sql_kernel.py.
 
 import asyncio
 import logging
-import os
 import queue
 import re
 import time
@@ -23,6 +22,7 @@ from typing import Callable, Dict, List, Optional, Protocol, Set
 
 from jobrunner.config import Settings
 from jobrunner.db import Db
+from jobrunner.hardening import child_env
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +189,7 @@ class JupyterKernel:
     async def start(self) -> None:
         from jupyter_client.manager import AsyncKernelManager
 
-        env = dict(os.environ)
+        env = child_env()
         env["FINAIMINE_SPARK_ROLE"] = "interactive"
         self._km = AsyncKernelManager(kernel_name="python3")
         await self._km.start_kernel(env=env, cwd=str(self._settings.repo_dir))
