@@ -1,1 +1,9 @@
+# Commit text with LF line endings, whatever the OS. Files that run or are read inside the
+# Linux containers keep LF on Windows checkouts too.
+* text=auto
 *.sh text eol=lf
+Dockerfile text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.example text eol=lf
+*.ps1 text eol=crlf

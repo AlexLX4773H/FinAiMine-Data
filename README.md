@@ -2,11 +2,12 @@
 
 The data side of **Fin AI Mine**: a Delta Lake warehouse for Indian stocks (the Nifty 50, the Nifty index `^NSEI` and a few mutual funds), built from free data sources, with a next-day return model and a black/gold/silver web app to run and schedule the jobs.
 
-It has two homes:
+It runs in three places:
 
 | Where | What runs | Delta engine |
 |-------|-----------|--------------|
 | **CasaOS server** (Ubuntu 24.04, always on) | Spark cluster + job app in Docker, scheduled runs, the shared warehouse | Spark (`DELTA_ENGINE=spark`) |
+| **Windows laptop or any Linux PC** (Docker) | The same Docker stack, sized for that machine | Spark (`DELTA_ENGINE=spark`) |
 | **Windows PC** (development) | The same Python code in a `.venv`, notebooks, tests | Rust `deltalake` (no Java needed) |
 
 The other two repos read this warehouse: **FinAiMine-AI** (FastAPI + LangChain) and **FinAiMine-UI** (React) read the Gold tables with `deltalake` → pandas from a shared `DELTA_WAREHOUSE_PATH`. They never start Spark.
@@ -49,7 +50,7 @@ Every source the pipeline uses is **free and needs no key**: yfinance, nselib (N
 
 ### What gets installed
 
-**One image** (`finaimine-data:spark-3.5.3`, built from [`docker/Dockerfile`](docker/Dockerfile)) runs **four containers** that stay up:
+**One image** (`finaimine-data`, built from [`docker/Dockerfile`](docker/Dockerfile)) runs **four containers** that stay up:
 
 | Container | Port(s) | What it is |
 |-----------|---------|------------|
@@ -74,7 +75,7 @@ Data lives outside the containers, so it survives restarts, rebuilds and reinsta
 | `/DATA/FinAiMine/delta_warehouse` | `/data/delta_warehouse` | The Delta tables |
 | `/DATA/AppData/finaimine` | `/data/state` | Job history (`jobrunner.db`), run logs, Spark event logs, trained models, the writer lock |
 
-Sized for the current server (Intel i5-4590T, 4 cores, 12 GB RAM, ~3 GB already used by other apps): Spark gets 3 cores and peaks around 7 GB while a job runs, and about 1 GB when idle.
+Sized for the current server (Intel i5-4590T, 4 cores, 12 GB RAM, ~3 GB already used by other apps) by the `server-12g` profile: Spark gets 3 cores and peaks around 7 GB while a job runs, and about 1 GB when idle. Another machine uses another profile or `auto`; see [Resources and sizing](#resources-and-sizing).
 
 ### 1. Prepare the server over SSH (both routes, once)
 
@@ -110,8 +111,8 @@ If the repo is private, use a GitHub personal access token as the password. If `
 
 ```bash
 cd /DATA/AppData/finaimine-src
-docker build -f docker/Dockerfile -t finaimine-data:spark-3.5.3 .   # the first build can take 10–20 minutes
-docker images finaimine-data                                          # must list the spark-3.5.3 tag
+docker build -f docker/Dockerfile -t finaimine-data .   # the first build can take 10–20 minutes
+docker images finaimine-data                                          # must list the image
 ```
 
 **Note two values** you'll need in either route: the server's LAN IP (`hostname -I`, first address) and a random secret for the job app (`python3 -c "import secrets; print(secrets.token_urlsafe(48))"`).
@@ -134,7 +135,7 @@ Then follow **Route A** or **Route B**.
    The job app refuses to start while the password or secret is empty, so a forgotten value can't leave it open.
 4. Click **Install**. A **FinAiMine** tile appears on the dashboard; click it to open the job app on port 8090.
 
-**If the install stops with "pull access denied" or "image not found":** CasaOS couldn't find the image on the server. Run `docker images finaimine-data`; it must list `spark-3.5.3`, so rebuild if it doesn't. The file sets `pull_policy: never` so CasaOS uses the local image instead of looking for it online. If your CasaOS version still refuses, use Route B; everything else in this README works the same.
+**If the install stops with "pull access denied" or "image not found":** CasaOS couldn't find the image on the server. Run `docker images finaimine-data`; it must list the image, so rebuild if it doesn't. The file sets `pull_policy: never` so CasaOS uses the local image instead of looking for it online. If your CasaOS version still refuses, use Route B; everything else in this README works the same.
 
 **To change a setting later** (an API key, the password, the memory sizes): open the FinAiMine app's settings in CasaOS, edit the value and save. CasaOS re-creates the containers with the new values.
 
@@ -148,7 +149,7 @@ docker compose up -d
 docker compose ps   # after a minute, all four services show "healthy"
 ```
 
-The `SPARK_*` values in `.env` are already sized for 12 GB / 4 cores. `.env` is git-ignored, so it never goes to GitHub. Containers started this way may show in the CasaOS dashboard with fewer controls; manage them with the commands in this README.
+`FINAIMINE_PROFILE=server-12g` in `.env` already sizes Spark for 12 GB / 4 cores. `.env` is git-ignored, so it never goes to GitHub. Containers started this way may show in the CasaOS dashboard with fewer controls; manage them with the commands in this README.
 
 ### 3. First run (both routes)
 
@@ -196,11 +197,13 @@ Rebuild the image over SSH, then re-create the containers so they use it:
 
 ```bash
 cd /DATA/AppData/finaimine-src && git pull
-docker build -f docker/Dockerfile -t finaimine-data:spark-3.5.3 .
+docker build -f docker/Dockerfile -t finaimine-data .
 ```
 
 - **Route A:** open the FinAiMine app's settings in CasaOS and save. CasaOS re-creates the containers from the new image. If your CasaOS version doesn't, re-create them from the folder where CasaOS keeps each app's compose file: `sudo ls /var/lib/casaos/apps` shows the folder, then run `sudo docker compose up -d --force-recreate` inside it.
 - **Route B:** `cd deploy/casaos && docker compose up -d`.
+
+An `.env` or CasaOS app made before the sizing profiles existed keeps working unchanged: its explicit `SPARK_*` values (and the old worker command's `--cores 3 --memory 4g`) still win. Re-importing `casaos-app.yml` is optional; it makes the worker's cores and memory editable in the CasaOS form.
 
 ### Other everyday tasks
 
@@ -223,15 +226,114 @@ The server is the only writer. To read the tables from your PC (notebooks, FinAi
 
 | Symptom | Fix |
 |---------|-----|
-| CasaOS install fails with "pull access denied" / "image not found" | The image isn't on the server: `docker images finaimine-data` must list `spark-3.5.3`. Rebuild (step 1), then install again. |
+| CasaOS install fails with "pull access denied" / "image not found" | The image isn't on the server: `docker images finaimine-data` must list it. Rebuild (step 1), then install again. |
 | `finaimine-jobs` keeps restarting | Check its logs (see **Monitor it**). Usually `JOBRUNNER_PASSWORD` (12+ characters) or `JOBRUNNER_SECRET_KEY` (32+) is empty: Route A in the app's settings, Route B in `.env`. |
 | Top bar shows **Spark ○ offline** | `docker ps --filter name=finaimine`: start the stopped Spark containers (CasaOS, or `docker start`). |
 | `Permission denied` under `/data` | `sudo chown -R 1000:1000 /DATA/FinAiMine /DATA/AppData/finaimine` |
 | `port is already allocated` | Another app uses that port; change both numbers of the port in the compose file you use. |
 | A job fails with **writer lock busy** | Another write job (or a command-line run) is still running; wait for it to finish. |
-| The server starts swapping during runs | Lower the memory: `SPARK_EXECUTOR_MEMORY` to `2g` and the worker's `--memory` to `3g`. Route A: in the app's settings. Route B: `SPARK_EXECUTOR_MEMORY=2g` and `SPARK_WORKER_MEMORY=3g` in `.env`, then `docker compose up -d`. |
+| The server starts swapping during runs | Lower the memory: `SPARK_EXECUTOR_MEMORY` to `2g` and `SPARK_WORKER_MEMORY` to `3g`. Route A: in the app's settings (`SPARK_WORKER_MEMORY` is on the `spark-worker` container). Route B: set both in `.env`, then `docker compose up -d`. Or use `FINAIMINE_PROFILE=auto`, which leaves 40% of the server's memory to everything else. |
+| A container log starts with `finaimine: WARNING: FinAiMine may need about …` | The sizes don't fit the memory Docker has. See [Resources and sizing](#resources-and-sizing). |
+| A container stops at once with `finaimine: SPARK_… must be …` | A sizing value is mistyped (sizes look like `4g` or `1536m`; cores are whole numbers). Fix it in `.env` or the CasaOS settings. |
 
 The full server plan, with sizing and design notes: [`docs/NEW_PLAN_01_SPARK_ON_CASAOS.md`](docs/NEW_PLAN_01_SPARK_ON_CASAOS.md). The job app's design: [`docs/NEW_PLAN_03_JOB_RUNNER_UI.md`](docs/NEW_PLAN_03_JOB_RUNNER_UI.md).
+
+---
+
+## Run the Docker stack on Windows or a Linux PC
+
+The same [`deploy/casaos/docker-compose.yml`](deploy/casaos/docker-compose.yml) runs anywhere Docker does. Only the `.env` differs.
+
+### Windows (Docker Desktop): the i9-9980HK / 32 GB laptop
+
+1. **Give Docker Desktop enough of the laptop.** Its default of about 2 GB is too little for Spark. Go to Docker Desktop → **Settings** → **Resources** → **Advanced** and set **Memory 20 GB**, **CPUs 12**, **Swap 4 GB**, then click **Apply & restart**. That leaves about 12 GB and 4 threads for Windows, your editor and a browser. Check it with `docker info --format "{{.NCPU}} CPUs, {{.MemTotal}} bytes"`.
+2. **Create the warehouse folder and the settings file:**
+
+   ```powershell
+   mkdir C:\FinAiMine\delta_warehouse
+   cd deploy\casaos
+   copy .env.windows.example .env
+   notepad .env      # JOBRUNNER_PASSWORD (12+ characters) and JOBRUNNER_SECRET_KEY (32+)
+   ```
+3. **Build and start:**
+
+   ```powershell
+   docker compose build
+   docker compose up -d
+   docker compose ps    # after a minute, all four services show "healthy"
+   ```
+4. Open **http://localhost:8090**, then follow [First run](#3-first-run-both-routes).
+
+Where the data goes:
+- **The Delta tables** go in `C:\FinAiMine\delta_warehouse`, so Windows tools can read them. To read them from notebooks, point this repo's own `.env` at that folder: `DELTA_WAREHOUSE_PATH=C:/FinAiMine/delta_warehouse`. Don't run the `.venv` pipeline against that folder while Docker is writing to it.
+- **Job history, logs and the writer lock** stay in the `finaimine_finaimine-state` Docker volume. SQLite and file locks are unreliable on Windows-folder mounts.
+- **If Docker can't mount `C:\FinAiMine`**, add it under **Settings** → **Resources** → **File sharing**.
+
+Stop the stack with `docker compose stop`; your data stays.
+
+### A Linux PC
+
+```bash
+cd deploy/casaos
+cp .env.example .env
+nano .env
+docker compose build && docker compose up -d
+```
+
+In `.env`, set:
+- `FINAIMINE_WAREHOUSE_DIR` and `FINAIMINE_STATE_DIR`: folders you own, or leave both empty to use Docker volumes.
+- `SERVER_HOST=localhost`.
+- `APP_UID` and `APP_GID`: the output of `id -u` and `id -g`, so the containers can write to your folders.
+- `FINAIMINE_PROFILE`: `auto`, or `laptop-32g` on a 32 GB / 16-thread machine.
+- The two `JOBRUNNER_*` values.
+
+---
+
+## Resources and sizing
+
+Every container works out the Spark sizes when it starts, with the same rules, so the master, worker and job app always agree. The first line of each container's log shows the result:
+
+```
+finaimine: docker-desktop, 12 CPUs, 19.5 GB seen -> profile laptop-32g: worker 12 cores / 9g, executor 7g, driver 3g, daemons 1g, 24 shuffle partitions
+```
+
+**For each size, the first of these that is set wins.** Empty counts as not set.
+
+1. **At deploy time**: the size in `.env` (Route B, Windows, Linux PC) or the CasaOS settings form (Route A).
+2. **At build time**: a `--build-arg` baked into the image (see below).
+3. **The profile**: `FINAIMINE_PROFILE`, from deploy time, else build time, else `auto`.
+
+| Profile | For | Worker cores | Worker / executor memory | Driver | Daemons | Shuffle partitions |
+|---------|-----|--------------|--------------------------|--------|---------|--------------------|
+| `server-12g` | The CasaOS server (4 cores, 12 GB) | 3 | 4g / 3g | 1536m | 512m | 6 |
+| `laptop-32g` | The i9-9980HK laptop (16 threads, 32 GB; Docker Desktop at 20 GB) | 12 | 9g / 7g | 3g | 1g | 24 |
+| `auto` | Any machine: measured when the container starts | ¾ of the CPUs (at least one left free) | the rest of the memory budget | 15% of it | 512m or 1g | 2 × cores |
+
+How `auto` measures the machine:
+- **Memory budget.** On Docker Desktop (Windows or macOS) the VM is already FinAiMine's share of the PC, so `auto` uses 85% of the memory Docker has. On a Linux host it uses 60%, leaving the rest to the OS and other apps.
+- **Limits.** Container memory and CPU limits are respected.
+- **Your own totals.** Set `FINAIMINE_CPUS` (for example `8`) and `FINAIMINE_MEMORY` (for example `16g`) to choose the totals instead of measuring. These two only apply to `auto`.
+
+The sizes you can set one by one: `SPARK_WORKER_CORES`, `SPARK_WORKER_MEMORY`, `SPARK_EXECUTOR_MEMORY`, `SPARK_DRIVER_MEMORY`, `SPARK_DAEMON_MEMORY`, `SPARK_SHUFFLE_PARTITIONS`. Memory looks like `4g` or `1536m`. Keep the executor at or below the worker's memory.
+
+**At build time.** This is useful for Route A, where the image is built once over SSH:
+
+```bash
+docker build -f docker/Dockerfile -t finaimine-data \
+  --build-arg FINAIMINE_PROFILE=laptop-32g \
+  --build-arg APP_UID=$(id -u) --build-arg APP_GID=$(id -g) .
+# Fixed sizes work too, for example: --build-arg SPARK_WORKER_MEMORY=6g
+```
+
+A mistyped build argument stops the build. A mistyped deploy-time value stops the container, with a message naming the setting.
+
+**See what a machine gets, and where each value came from** (env, image, profile or auto):
+
+```bash
+docker compose run --rm --no-deps finaimine-jobs python -m config.resources
+```
+
+If the sizes won't fit the memory Docker has, every container log says so. Starting continues either way. On Windows, raise Docker Desktop's memory; anywhere, you can switch to `FINAIMINE_PROFILE=auto`.
 
 ---
 
@@ -261,12 +363,10 @@ Each step also runs on its own: `python -m etl.ingest_prices`, `etl.ingest_bhavc
 python -m pytest -q                       # unit tests (Spark and Linux-only tests are skipped on Windows)
 ```
 
-The Spark integration tests and the job runner's process tests run in the Docker image against the local stack. With Docker Desktop, use a local copy of the server's `.env` (sizes and folders shrunk for a PC, `SERVER_HOST=localhost`, folders under `deploy/casaos/_local/`, which is git-ignored):
+The Spark integration tests and the job runner's process tests run in the Docker image against the local stack. Start the stack as in [Run the Docker stack on Windows or a Linux PC](#run-the-docker-stack-on-windows-or-a-linux-pc), then run:
 
 ```powershell
 cd deploy/casaos
-docker compose build
-docker compose up -d
 docker compose run --rm pipeline python -m pytest -q -m "spark or not spark"
 ```
 
@@ -295,19 +395,19 @@ Start them with `jupyter lab`.
 | Path | What's in it |
 |------|--------------|
 | `run_pipeline.py` | The single entry point: Bronze → Silver → Gold → (train) → QA |
-| `config/` | `settings.py` (all settings come from `.env`), `spark_config.py` (Delta read/write/merge for both engines) |
+| `config/` | `settings.py` (all settings come from `.env`), `spark_config.py` (Delta read/write/merge for both engines), `resources.py` (Spark sizing per machine) |
 | `etl/` | One module per ingest source, the Silver and Gold transforms, QA checks |
 | `models/` | The return model and training |
 | `scripts/` | `check_sources`, `spark_smoke_test`, `delta_maintenance` |
 | `jobrunner/` | The job app: FastAPI, HTMX templates, black/gold/silver theme, queue, scheduler |
-| `docker/`, `deploy/casaos/` | The image and the compose stack for the server |
+| `docker/`, `deploy/casaos/` | The image and the compose stack (server, Windows laptop, Linux PC), with an `.env` template for each |
 | `tests/` | pytest suite (`tests/jobrunner/` for the job app) |
 | `notebooks/` | Exploration only; ETL code stays in `etl/` |
 | `docs/` | Plans (see below) |
 
 ## Settings
 
-The main ones; the full lists are in [`.env.example`](.env.example) (PC) and [`deploy/casaos/.env.example`](deploy/casaos/.env.example) (server).
+The main ones. The full lists are in [`.env.example`](.env.example) (the `.venv` on your PC), [`deploy/casaos/.env.example`](deploy/casaos/.env.example) (Docker on Linux) and [`deploy/casaos/.env.windows.example`](deploy/casaos/.env.windows.example) (Docker on Windows).
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
@@ -317,7 +417,11 @@ The main ones; the full lists are in [`.env.example`](.env.example) (PC) and [`d
 | `TRACKED_MF_SCHEMES` | 8 AMFI schemes | Comma-separated scheme codes |
 | `NEWSAPI_KEY`, `FMP_KEY` | empty | Optional API keys |
 | `GOOGLE_NEWS_RSS_ENABLED` | `true` | Per-ticker Google News |
-| `JOBRUNNER_PASSWORD`, `JOBRUNNER_SECRET_KEY` | — | Job app login (server only; required there) |
+| `JOBRUNNER_PASSWORD`, `JOBRUNNER_SECRET_KEY` | — | Job app login (Docker only; required there) |
+| `FINAIMINE_PROFILE` | `auto` | Docker: Spark sizes for this machine: `server-12g`, `laptop-32g` or `auto` ([Resources and sizing](#resources-and-sizing)) |
+| `FINAIMINE_CPUS`, `FINAIMINE_MEMORY` | measured | Docker, `auto` only: how much FinAiMine may use in total |
+| `FINAIMINE_WAREHOUSE_DIR`, `FINAIMINE_STATE_DIR` | Docker volumes | Docker: host folders for the tables and the job state |
+| `APP_UID`, `APP_GID` | `1000` | Docker build: the user the containers run as (match your Linux user) |
 
 ## Docs
 

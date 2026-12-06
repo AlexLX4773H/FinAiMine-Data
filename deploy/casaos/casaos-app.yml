@@ -1,19 +1,22 @@
 # FinAiMine for the CasaOS web UI.
 #
 # CasaOS can't build images, so build it once over SSH first (README: "Install from the CasaOS web UI"):
-#   docker build -f docker/Dockerfile -t finaimine-data:spark-3.5.3 .
+#   docker build -f docker/Dockerfile -t finaimine-data .
 # Then in CasaOS: "+" → Install a customized app → Import → paste this whole file → Install.
 #
 # Before importing, change:
 #   192.168.1.50          → your server's LAN IP (3 places: SPARK_PUBLIC_DNS, SERVER_HOST, icon)
 #   JOBRUNNER_PASSWORD    → 12+ characters (the job app refuses to start while it's empty)
 #   JOBRUNNER_SECRET_KEY  → 32+ random characters: python3 -c "import secrets; print(secrets.token_urlsafe(48))"
-# Sized for a 12 GB / 4-core server. Keep in step with docker-compose.yml (tests/test_deploy_files.py checks it).
+# Sized for a 12 GB / 4-core server (FINAIMINE_PROFILE "server-12g"). A size you set here wins; leave one
+# empty to take it from FINAIMINE_PROFILE ("auto" = measured from the server at start-up). To bake other
+# defaults into the image instead: docker build --build-arg FINAIMINE_PROFILE=auto -f docker/Dockerfile ...
+# Keep in step with docker-compose.yml (tests/test_deploy_files.py checks it).
 name: finaimine
 
 services:
   spark-master:
-    image: finaimine-data:spark-3.5.3
+    image: finaimine-data
     pull_policy: never
     hostname: spark-master
     command: ["spark-class", "org.apache.spark.deploy.master.Master",
@@ -21,6 +24,9 @@ services:
     environment:
       TZ: "Asia/Kolkata"
       SPARK_PUBLIC_DNS: "192.168.1.50"
+      FINAIMINE_PROFILE: "server-12g"
+      FINAIMINE_CPUS: ""
+      FINAIMINE_MEMORY: ""
       SPARK_DAEMON_MEMORY: "512m"
     volumes:
       - /DATA/FinAiMine/delta_warehouse:/data/delta_warehouse
@@ -35,19 +41,23 @@ services:
       retries: 5
 
   spark-worker:
-    image: finaimine-data:spark-3.5.3
+    image: finaimine-data
     pull_policy: never
     hostname: spark-worker
     depends_on:
       spark-master: { condition: service_healthy }
     command: ["spark-class", "org.apache.spark.deploy.worker.Worker",
-              "--cores", "3", "--memory", "4g",
               "--webui-port", "9081", "--work-dir", "/data/state/spark-work",
               "spark://spark-master:7077"]
     environment:
       TZ: "Asia/Kolkata"
       SPARK_PUBLIC_DNS: "192.168.1.50"
+      FINAIMINE_PROFILE: "server-12g"
+      FINAIMINE_CPUS: ""
+      FINAIMINE_MEMORY: ""
       SPARK_DAEMON_MEMORY: "512m"
+      SPARK_WORKER_CORES: "3"
+      SPARK_WORKER_MEMORY: "4g"
       SPARK_WORKER_OPTS: "-Dspark.worker.cleanup.enabled=true -Dspark.worker.cleanup.appDataTtl=86400"
     volumes:
       - /DATA/FinAiMine/delta_warehouse:/data/delta_warehouse
@@ -62,13 +72,16 @@ services:
       retries: 5
 
   spark-history:
-    image: finaimine-data:spark-3.5.3
+    image: finaimine-data
     pull_policy: never
     hostname: spark-history
     command: ["spark-class", "org.apache.spark.deploy.history.HistoryServer"]
     environment:
       TZ: "Asia/Kolkata"
       SPARK_PUBLIC_DNS: "192.168.1.50"
+      FINAIMINE_PROFILE: "server-12g"
+      FINAIMINE_CPUS: ""
+      FINAIMINE_MEMORY: ""
       SPARK_DAEMON_MEMORY: "512m"
       SPARK_HISTORY_OPTS: "-Dspark.history.fs.logDirectory=file:///data/state/spark-events -Dspark.history.ui.port=9180 -Dspark.history.fs.cleaner.enabled=true -Dspark.history.fs.cleaner.maxAge=30d"
     volumes:
@@ -84,7 +97,7 @@ services:
       retries: 5
 
   finaimine-jobs:
-    image: finaimine-data:spark-3.5.3
+    image: finaimine-data
     pull_policy: never
     hostname: finaimine-jobs
     depends_on:
@@ -95,6 +108,9 @@ services:
     environment:
       TZ: "Asia/Kolkata"
       SPARK_PUBLIC_DNS: "192.168.1.50"
+      FINAIMINE_PROFILE: "server-12g"
+      FINAIMINE_CPUS: ""
+      FINAIMINE_MEMORY: ""
       SERVER_HOST: "192.168.1.50"
       JOBRUNNER_PASSWORD: ""
       JOBRUNNER_SECRET_KEY: ""
