@@ -7,12 +7,11 @@ import json
 from typing import Optional
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 
 from jobrunner import notebooks as nbs
 from jobrunner import targets
-from jobrunner.auth import require_csrf, require_login
 from jobrunner.db import ACTIVE_STATUSES
 from jobrunner.nbrender import render_notebook
 from jobrunner.pages import Web
@@ -23,8 +22,6 @@ def _open_url(rel: str) -> str:
 
 
 def register(app: FastAPI, web: Web) -> None:
-    logged_in = [Depends(require_login)]
-    protected = [Depends(require_login), Depends(require_csrf)]
     root = web.settings.notebooks_dir
 
     def page(request: Request, status_code: int = 200, error: Optional[str] = None):
@@ -34,11 +31,11 @@ def register(app: FastAPI, web: Web) -> None:
                           folders=nbs.all_folders(root), last=last, error=error, jupyter_url=web.settings.jupyter_url,
                           pipelines=web.db.list_pipelines())
 
-    @app.get("/notebooks", dependencies=logged_in)
+    @app.get("/notebooks", dependencies=web.need("reader"))
     def notebooks_page(request: Request):
         return page(request)
 
-    @app.post("/notebooks/new", dependencies=protected)
+    @app.post("/notebooks/new", dependencies=web.need("reader", csrf=True))
     async def new_notebook(request: Request):
         form = await request.form()
         try:
@@ -47,7 +44,7 @@ def register(app: FastAPI, web: Web) -> None:
             return page(request, 400, error=str(e))
         return RedirectResponse(_open_url(rel), status_code=303)
 
-    @app.post("/notebooks/folders", dependencies=protected)
+    @app.post("/notebooks/folders", dependencies=web.need("reader", csrf=True))
     async def new_folder(request: Request):
         form = await request.form()
         try:
@@ -56,7 +53,7 @@ def register(app: FastAPI, web: Web) -> None:
             return page(request, 400, error=str(e))
         return RedirectResponse("/notebooks", status_code=303)
 
-    @app.get("/notebooks/open", dependencies=logged_in)
+    @app.get("/notebooks/open", dependencies=web.need("reader"))
     def open_notebook(request: Request, path: str = ""):
         try:
             nbs.resolve_notebook(root, path)
@@ -65,7 +62,7 @@ def register(app: FastAPI, web: Web) -> None:
         return web.render(request, "notebook_open.html", active="/notebooks", rel=path,
                           jupyter_url=web.settings.jupyter_url)
 
-    @app.post("/notebooks/run", dependencies=protected)
+    @app.post("/notebooks/run", dependencies=web.need("reader", csrf=True))
     async def run_notebook(request: Request):
         form = await request.form()
         rel = str(form.get("path", ""))
@@ -80,7 +77,7 @@ def register(app: FastAPI, web: Web) -> None:
             return Response(status_code=204, headers={"HX-Trigger": json.dumps({"showToast": f"Queued: {title}"})})
         return RedirectResponse(f"/runs/{run_id}", status_code=303)
 
-    @app.get("/runs/{run_id}/output", dependencies=logged_in)
+    @app.get("/runs/{run_id}/output", dependencies=web.need("reader"))
     def run_output(request: Request, run_id: str):
         run = web.db.get_run(run_id)
         if run is None or not run.output_path:

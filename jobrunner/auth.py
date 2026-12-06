@@ -1,16 +1,36 @@
-"""One-password login, signed session, CSRF tokens and a login rate limiter."""
+"""Who may use a route (need()), CSRF tokens and a login rate limiter. Users and sessions: jobrunner/users.py."""
 
 import hmac
 import secrets
 import time
 from collections import defaultdict, deque
-from typing import Deque, Dict, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional
 
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
+
+from jobrunner.users import ROLE_LABELS, ROLES, CurrentUser, Users
+
+WRONG_LOGIN_MSG = "Wrong username or password."
+ROLE_TOO_LOW_MSG = "Your role ({role}) can't do this. Ask the admin for {needed} access."
+ADMIN_ONLY_MSG = "Only the admin can do this."
 
 
 class LoginRequired(Exception):
-    """Raised by require_login; main.py turns it into a redirect (pages) or 401 (/api)."""
+    """Raised by need(); main.py turns it into a redirect (pages), HX-Redirect (HTMX) or 401 (/api)."""
+
+
+class RoleRequired(Exception):
+    """Raised by need() when the user's role is below the route's; main.py answers 403 with forbidden_message()."""
+
+    def __init__(self, role: str) -> None:
+        super().__init__(role)
+        self.role = role
+
+
+def forbidden_message(user: CurrentUser, needed: str) -> str:
+    if needed == "admin":
+        return ADMIN_ONLY_MSG
+    return ROLE_TOO_LOW_MSG.format(role=ROLE_LABELS[user.role], needed=ROLE_LABELS[needed])
 
 
 class LoginRateLimiter:
@@ -36,10 +56,6 @@ class LoginRateLimiter:
         self._failures.pop(ip, None)
 
 
-def check_password(given: str, expected: str) -> bool:
-    return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
-
-
 def csrf_token(request: Request) -> str:
     token = request.session.get("csrf")
     if not token:
@@ -59,6 +75,23 @@ async def require_csrf(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Missing or wrong CSRF token")
 
 
-def require_login(request: Request) -> None:
-    if request.session.get("user") != "admin":
-        raise LoginRequired()
+def make_need(users: Users) -> Callable[..., List[Any]]:
+    """need(role, csrf=False): a route's dependencies, letting in `role` and the roles above it."""
+
+    def need(role: str, csrf: bool = False) -> List[Any]:
+        if role not in ROLES:
+            raise ValueError(f"Unknown role: {role}")
+
+        def require_role(request: Request) -> None:
+            user = users.resolve(request.session)  # afresh on every request: a role change applies at once
+            if user is None:
+                raise LoginRequired()
+            request.state.user = user
+            if not user.can(role):
+                raise RoleRequired(role)
+
+        require_role.required_role = role  # type: ignore[attr-defined]  # read by the route-matrix test
+        # FastAPI runs a route's dependencies in order, so the CSRF check comes after the login and role checks.
+        return [Depends(require_role)] + ([Depends(require_csrf)] if csrf else [])
+
+    return need

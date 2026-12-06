@@ -1,6 +1,16 @@
+import base64
+import json
+import re
+
+import pytest
+from fastapi.responses import PlainTextResponse
+from fastapi.routing import APIRoute
+from itsdangerous import TimestampSigner
+
 from jobrunner.db import RunRow
 
 TEST_PASSWORD = "test-password-123"
+_CSRF_RE = re.compile(r'name="csrf-token" content="([^"]+)"')  # as in conftest
 
 
 def _finished_run(db, settings, run_id, log_text, status="SUCCEEDED"):
@@ -128,3 +138,110 @@ def test_status_bar_shows_the_pipeline_step(logged_in, db, settings, fake_queue)
     fake_queue.current_run_id = "run0000000p1"
     fake_queue.current_step = (2, 4, "Gold")
     assert "My mine · step 2/4" in logged_in.get("/partials/status").text
+
+
+# --------------------------------------------------------------------------- usernames and need() (NEW_PLAN_05)
+
+def test_login_needs_the_username(client):
+    page = client.get("/login"); token = _CSRF_RE.search(page.text).group(1)
+    r = client.post("/login", data={"password": TEST_PASSWORD, "csrf_token": token}, follow_redirects=False)
+    assert r.status_code == 401 and "Wrong username or password." in r.text
+
+
+def test_login_username_ignores_case_and_spaces(client, login):
+    assert login(client, username=" Admin ").status_code == 303
+
+
+def test_wrong_username_gets_the_same_message(client, login):
+    assert "Wrong username or password." in login(client, username="nobody").text
+
+
+def test_login_replaces_the_session(client, login):
+    before = _CSRF_RE.search(client.get("/login").text).group(1)
+    login(client)
+    assert _CSRF_RE.search(client.get("/").text).group(1) != before
+
+
+def test_old_one_password_cookie_is_logged_out(client, settings):
+    data = base64.b64encode(json.dumps({"user": "admin"}).encode())
+    client.cookies.set("finaimine_session", TimestampSigner(settings.secret_key).sign(data).decode())
+    assert client.get("/", follow_redirects=False).headers["location"] == "/login"
+
+
+def test_whoami(client, client_as):
+    assert client.get("/api/whoami").status_code == 401
+    assert client_as("admin").get("/api/whoami").json() == {"user": "admin", "role": "admin"}
+    assert client_as("writer").get("/api/whoami").json() == {"user": "writer1", "role": "writer"}
+
+
+def test_revoked_session_htmx_poll_redirects_to_login(app, client_as):
+    c = client_as("writer")
+    app.state.users.set_password("writer1", "a-new-password-1")
+    r = c.get("/partials/status", headers={"HX-Request": "true"})
+    assert (r.status_code, r.headers["HX-Redirect"]) == (204, "/login")
+
+
+def test_top_bar_shows_user_and_role(logged_in):
+    assert "admin · Admin" in logged_in.get("/").text
+
+
+def test_login_page_sends_a_logged_in_user_home(logged_in):
+    assert logged_in.get("/login", follow_redirects=False).headers["location"] == "/"
+
+
+def test_every_route_goes_through_need(app):
+    from jobrunner.auth import require_csrf
+    from jobrunner.users import ROLES
+
+    public = {"/api/health", "/login", "/api/whoami"}
+    for route in (r for r in app.routes if isinstance(r, APIRoute)):
+        deps = [d.dependency for d in route.dependencies]
+        roles = [getattr(d, "required_role", None) for d in deps]
+        if route.path in public:
+            assert not any(roles), route.path
+        else:
+            assert roles[0] in ROLES, route.path
+        if "POST" in route.methods:
+            assert require_csrf in deps, route.path
+
+
+READER_NEEDS_WRITER = "Your role (Reader) can't do this. Ask the admin for Writer access."
+
+
+@pytest.fixture
+def guarded(app):
+    """Routes above reader, so the 403 answers are tested before Task 4 gives the real routes their roles."""
+    from jobrunner.auth import make_need
+
+    need = make_need(app.state.users)
+    ok = lambda: PlainTextResponse("ok")  # noqa: E731
+    app.add_api_route("/x/writer", ok, dependencies=need("writer"))
+    app.add_api_route("/api/x/writer", ok, dependencies=need("writer"))
+    app.add_api_route("/x/admin", ok, dependencies=need("admin"))
+    app.add_api_route("/x/writer", ok, methods=["POST"], dependencies=need("writer", csrf=True))
+    return app
+
+
+def test_role_too_low_gets_a_page_a_toast_or_json(guarded, client_as):
+    c = client_as("reader")
+    page = c.get("/x/writer")
+    assert page.status_code == 403 and READER_NEEDS_WRITER in page.text and "reader1 · Reader" in page.text
+    htmx = c.get("/x/writer", headers={"HX-Request": "true"})
+    assert htmx.status_code == 403 and json.loads(htmx.headers["HX-Trigger"]) == {"showToast": READER_NEEDS_WRITER}
+    api = c.get("/api/x/writer")
+    assert (api.status_code, api.json()) == (403, {"detail": READER_NEEDS_WRITER})
+    assert client_as("writer").get("/x/writer").text == "ok"
+
+
+def test_admin_only_routes_say_so(guarded, client_as):
+    r = client_as("contributor").get("/x/admin")
+    assert r.status_code == 403 and "Only the admin can do this." in r.text
+    assert client_as("admin").get("/x/admin").text == "ok"
+
+
+def test_need_checks_login_and_role_before_csrf(guarded, client, client_as):
+    assert client.post("/x/writer", follow_redirects=False).headers["location"] == "/login"
+    assert READER_NEEDS_WRITER in client_as("reader").post("/x/writer").text
+    w = client_as("writer")
+    assert "CSRF" in w.post("/x/writer").text
+    assert w.post("/x/writer", headers={"X-CSRF-Token": w.csrf}).text == "ok"

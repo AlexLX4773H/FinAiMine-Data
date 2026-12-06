@@ -1,10 +1,9 @@
 """Jobs as read-only notebooks: view, download as .ipynb, copy into the shared notebook folder (NEW_PLAN_04 W1)."""
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 
 from jobrunner import notebooks as nbs
-from jobrunner.auth import require_csrf, require_login
 from jobrunner.jobs import PIPELINE_GROUP, JobSpec, available_jobs
 from jobrunner.nbrender import render_notebook
 from jobrunner.notebook_view import inspect_job, job_to_notebook
@@ -15,8 +14,6 @@ COPIES_FOLDER = "Jobs (copies)"
 
 
 def register(app: FastAPI, web: Web) -> None:
-    logged_in = [Depends(require_login)]
-    protected = [Depends(require_login), Depends(require_csrf)]
     repo = web.settings.repo_dir
 
     def spec_or_404(job_id: str) -> JobSpec:
@@ -25,7 +22,7 @@ def register(app: FastAPI, web: Web) -> None:
                 return spec
         raise HTTPException(status_code=404, detail="No such job")
 
-    @app.get("/jobs/{job_id}/notebook", dependencies=logged_in)
+    @app.get("/jobs/{job_id}/notebook", dependencies=web.need("reader"))
     def job_notebook_page(request: Request, job_id: str):
         spec = spec_or_404(job_id)
         info = inspect_job(spec, repo)
@@ -40,7 +37,7 @@ def register(app: FastAPI, web: Web) -> None:
                           source_text=source_text, rel=rel, back=back,
                           back_label="Pipelines" if back == "/pipelines" else "Jobs")
 
-    @app.get("/jobs/{job_id}/notebook.ipynb", dependencies=logged_in)
+    @app.get("/jobs/{job_id}/notebook.ipynb", dependencies=web.need("reader"))
     def job_notebook_download(job_id: str):
         import nbformat
 
@@ -52,7 +49,7 @@ def register(app: FastAPI, web: Web) -> None:
         return Response(nbformat.writes(nb), media_type="application/x-ipynb+json",
                         headers={"Content-Disposition": f'attachment; filename="{spec.id}.ipynb"'})
 
-    @app.post("/jobs/{job_id}/notebook/copy", dependencies=protected)
+    @app.post("/jobs/{job_id}/notebook/copy", dependencies=web.need("reader", csrf=True))
     def job_notebook_copy(job_id: str):
         spec = spec_or_404(job_id)
         try:

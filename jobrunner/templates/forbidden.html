@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Not allowed{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Not allowed</h1>
+</div>
+<section class="card pad">
+  <p role="alert">{{ message }}</p>
+  <p><a href="/">Back to Jobs</a></p>
+</section>
+{% endblock %}

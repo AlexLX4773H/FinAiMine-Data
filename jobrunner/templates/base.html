@@ -16,6 +16,7 @@
   <header class="topbar">
     <a class="brand" href="/"><span class="brand-mark">◆ FINAIMINE</span><span class="brand-sub">· WORKSPACE</span></a>
     <div class="topbar-status" hx-get="/partials/status" hx-trigger="load, every 10s" hx-swap="innerHTML"></div>
+    <span class="topbar-user muted">{{ user.name }} · {{ role_label(user.role) }}</span>
     <form method="post" action="/logout" class="logout">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
       <button class="btn btn-ghost btn-sm" title="Log out">⏻ Log out</button>

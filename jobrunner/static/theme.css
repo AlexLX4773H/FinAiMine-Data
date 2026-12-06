@@ -55,6 +55,7 @@ h2 { font-size: 13px; font-weight: 600; margin: 0 0 12px; color: var(--silver); 
 .brand-sub { color: var(--silver); font-weight: 500; }
 .brand-lg { font-size: 20px; justify-content: center; }
 .topbar-status { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.topbar-user { font-size: 13px; white-space: nowrap; }
 .logout { margin: 0; }
 
 .pill {

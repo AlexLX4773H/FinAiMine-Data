@@ -6,8 +6,11 @@
   <div class="rule"></div>
   <form method="post" action="/login" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label for="username">Username</label>
+    <input id="username" name="username" value="{{ username or '' }}" autocomplete="username" autocapitalize="none"
+           spellcheck="false" required autofocus>
     <label for="password">Password</label>
-    <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
     {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
     <button class="btn btn-primary">Log in</button>
   </form>

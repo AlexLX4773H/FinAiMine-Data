@@ -7,6 +7,7 @@ Never imports pyspark: jobs run as child processes (jobrunner.runner), and the T
 reads Delta through deltalake only.
 """
 
+import html
 import importlib.metadata
 import json
 import logging
@@ -24,9 +25,11 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse,
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from jobrunner.auth import LoginRateLimiter, LoginRequired, check_password, csrf_token, require_csrf, require_login
+from jobrunner.auth import (WRONG_LOGIN_MSG, LoginRateLimiter, LoginRequired, RoleRequired, csrf_token,
+                            forbidden_message, make_need, require_csrf)
 from jobrunner.config import Settings, load_settings
 from jobrunner import targets
 from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
@@ -37,6 +40,7 @@ from jobrunner.pipelines import run_steps as pipeline_steps
 from jobrunner.pages import Web
 from jobrunner.scheduler import format_ist
 from jobrunner.spark_status import fetch_cluster_status
+from jobrunner.users import ROLE_LABELS, Users
 
 logger = logging.getLogger(__name__)
 
@@ -201,10 +205,11 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     templates.env.globals.update(status_label=status_label, nav=nav_sections(settings),
                                  job_notebook=lambda spec: inspect_job(spec, settings.repo_dir),
                                  links={"master": settings.link_master, "history": settings.link_history,
-                                        "live": settings.link_live})
+                                        "live": settings.link_live},
+                                 role_label=lambda role: ROLE_LABELS[role])
     limiter = LoginRateLimiter()
-    logged_in = [Depends(require_login)]
-    protected = [Depends(require_login), Depends(require_csrf)]
+    users = app.state.users = Users(db, settings)
+    need = make_need(users)
 
     csp = csp_header(settings.jupyter_url)
 
@@ -225,10 +230,22 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return RedirectResponse("/login", status_code=303)
 
     def render(request: Request, name: str, status_code: int = 200, **context):
-        context.setdefault("logged_in", request.session.get("user") == "admin")
+        user = getattr(request.state, "user", None)  # set by need(); None on the public routes
+        context.update(user=user, logged_in=user is not None, can=lambda role: user is not None and user.can(role),
+                       csrf=csrf_token(request))
         context.setdefault("active", "")
-        context["csrf"] = csrf_token(request)
         return templates.TemplateResponse(request, name, context, status_code=status_code)
+
+    @app.exception_handler(RoleRequired)
+    async def _role_required(request: Request, exc: RoleRequired):
+        message = forbidden_message(request.state.user, exc.role)
+        if request.url.path.startswith("/api/"):
+            return JSONResponse({"detail": message}, status_code=403)
+        if request.headers.get("HX-Request"):  # a toast, not a swap: htmx leaves the page as it is on a 403
+            return PlainTextResponse(message, status_code=403,
+                                     headers={"HX-Trigger": json.dumps({"showToast": message})})
+        # Shown as element text, so quotes needn't be escaped: the copy keeps its "can't" as written.
+        return render(request, "forbidden.html", 403, message=Markup(html.escape(message, quote=False)))
 
     def job_view(view: str) -> dict:
         view = view if view in VIEWS else "jobs"
@@ -263,41 +280,53 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     def health():
         return {"ok": True}
 
+    @app.get("/api/whoami")
+    def whoami(request: Request):
+        """For JupyterLab (NEW_PLAN_05 Task 10): who the session cookie belongs to."""
+        user = users.resolve(request.session)
+        if user is None:
+            return JSONResponse({"detail": "login required"}, status_code=401)
+        return {"user": user.name, "role": user.role}
+
     @app.get("/login")
     def login_page(request: Request):
-        if request.session.get("user") == "admin":
+        # Only a session that names a user is checked (resolve() clears a bad one); a visitor keeps their CSRF token.
+        if "user" in request.session and users.resolve(request.session):
             return RedirectResponse("/", status_code=303)
-        return render(request, "login.html", logged_in=False)
+        return render(request, "login.html")
 
     @app.post("/login", dependencies=[Depends(require_csrf)])
     async def login_submit(request: Request):
         ip = request.client.host if request.client else "unknown"
         if limiter.blocked(ip):
-            return render(request, "login.html", 429, logged_in=False,
-                          error="Too many attempts. Try again in a few minutes.")
+            return render(request, "login.html", 429, error="Too many attempts. Try again in a few minutes.")
         form = await request.form()
-        if not check_password(str(form.get("password", "")), settings.password):
+        username = str(form.get("username", ""))
+        # scrypt takes a moment: off the event loop, so live logs and polls keep flowing.
+        user = await run_in_threadpool(users.authenticate, username, str(form.get("password", "")))
+        if user is None:
             limiter.record_failure(ip)
-            return render(request, "login.html", 401, logged_in=False, error="Wrong password.")
+            return render(request, "login.html", 401, username=username, error=WRONG_LOGIN_MSG)
         limiter.reset(ip)
-        request.session["user"] = "admin"
+        request.session.clear()  # a new session: no CSRF token or other value from before the login
+        request.session.update(users.session_for(user))
         return RedirectResponse("/", status_code=303)
 
-    @app.post("/logout", dependencies=protected)
+    @app.post("/logout", dependencies=need("reader", csrf=True))
     def logout(request: Request):
         request.session.clear()
         return RedirectResponse("/login", status_code=303)
 
     # ------------------------------------------------------------ jobs
-    @app.get("/", dependencies=logged_in)
+    @app.get("/", dependencies=need("reader"))
     def jobs_page(request: Request):
         return render(request, "jobs.html", active="/", **job_view("jobs"))
 
-    @app.get("/partials/jobs", dependencies=logged_in)
+    @app.get("/partials/jobs", dependencies=need("reader"))
     def jobs_partial(request: Request, view: str = "jobs"):
         return job_table(request, view)
 
-    @app.get("/partials/status", dependencies=logged_in)
+    @app.get("/partials/status", dependencies=need("reader"))
     def status_partial(request: Request):
         current = db.get_run(queue.current_run_id) if queue.current_run_id else None
         running = targets.title_of(current.job_id, db, settings) if current else None
@@ -308,7 +337,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                       queue_length=queue.queue_length, running=running, running_id=current.id if current else None,
                       sql_state=sql_engine.state)
 
-    @app.post("/jobs/{job_id}/run", dependencies=protected)
+    @app.post("/jobs/{job_id}/run", dependencies=need("reader", csrf=True))
     async def run_job(request: Request, job_id: str, view: str = "jobs"):
         if job_id not in {j.id for j in available_jobs(settings.repo_dir)}:
             raise HTTPException(status_code=404, detail="No such job")
@@ -324,7 +353,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return RedirectResponse(f"/runs/{run_id}", status_code=303)
 
     # ------------------------------------------------------------ runs
-    @app.get("/runs", dependencies=logged_in)
+    @app.get("/runs", dependencies=need("reader"))
     def runs_page(request: Request, job: str = "", status: str = "", page: int = 1):
         page = max(1, page)
         try:
@@ -342,7 +371,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                       job_listed=job in known, target_groups=groups, titles=titles, status=status,
                       statuses=RUN_STATUSES)
 
-    @app.get("/runs/{run_id}", dependencies=logged_in)
+    @app.get("/runs/{run_id}", dependencies=need("reader"))
     def run_page(request: Request, run_id: str, tab: str = "log"):
         run = get_run_or_404(run_id)
         ctx = run_context(run)
@@ -351,11 +380,11 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         steps = pipeline_steps(run, db.list_steps(run.id)) if run.spec is not None else None
         return render(request, "run_detail.html", active="/runs", lines=lines, tab=tab, steps=steps, **ctx)
 
-    @app.get("/runs/{run_id}/partials/header", dependencies=logged_in)
+    @app.get("/runs/{run_id}/partials/header", dependencies=need("reader"))
     def run_header(request: Request, run_id: str):
         return render(request, "partials/run_header.html", **run_context(get_run_or_404(run_id)))
 
-    @app.get("/runs/{run_id}/stream", dependencies=logged_in)
+    @app.get("/runs/{run_id}/stream", dependencies=need("reader"))
     async def run_stream(run_id: str):
         get_run_or_404(run_id)
 
@@ -368,7 +397,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return StreamingResponse(events(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
-    @app.post("/runs/{run_id}/cancel", dependencies=protected)
+    @app.post("/runs/{run_id}/cancel", dependencies=need("reader", csrf=True))
     async def cancel_run(request: Request, run_id: str, view: str = "jobs"):
         get_run_or_404(run_id)
         await queue.cancel(run_id)
@@ -400,28 +429,28 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             return schedules_view(request, 400, error=str(e))
         return RedirectResponse("/schedules", status_code=303)
 
-    @app.get("/schedules", dependencies=logged_in)
+    @app.get("/schedules", dependencies=need("reader"))
     def schedules_page(request: Request):
         return schedules_view(request)
 
-    @app.post("/schedules", dependencies=protected)
+    @app.post("/schedules", dependencies=need("reader", csrf=True))
     async def create_schedule(request: Request):
         return await save_schedule(request, None)
 
-    @app.post("/schedules/{schedule_id}", dependencies=protected)
+    @app.post("/schedules/{schedule_id}", dependencies=need("reader", csrf=True))
     async def update_schedule(request: Request, schedule_id: int):
         if db.get_schedule(schedule_id) is None:
             raise HTTPException(status_code=404, detail="No such schedule")
         return await save_schedule(request, schedule_id)
 
-    @app.post("/schedules/{schedule_id}/run-now", dependencies=protected)
+    @app.post("/schedules/{schedule_id}/run-now", dependencies=need("reader", csrf=True))
     def run_schedule_now(schedule_id: int):
         if db.get_schedule(schedule_id) is None:
             raise HTTPException(status_code=404, detail="No such schedule")
         return RedirectResponse(f"/runs/{scheduler.run_now(schedule_id)}", status_code=303)
 
     # ------------------------------------------------------------ settings (tables: pages/catalog.py)
-    @app.get("/settings", dependencies=logged_in)
+    @app.get("/settings", dependencies=need("reader"))
     def settings_page(request: Request):
         from config import settings as cfg
 
@@ -438,7 +467,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         keys = [(name, _key_state(name)) for name in ("NEWSAPI_KEY", "FMP_KEY")]
         return render(request, "settings.html", active="/settings", summary=summary, versions=versions, keys=keys)
 
-    @app.get("/api/status", dependencies=logged_in)
+    @app.get("/api/status", dependencies=need("reader"))
     def api_status():
         return {"running": queue.current_run_id, "queue": queue.queue_length,
                 "spark": asdict(fetch_cluster_status(settings.spark_master_ui_url))}
@@ -450,7 +479,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     from jobrunner.pages import sql as sql_pages
 
     web = Web(settings=settings, db=db, queue=queue, scheduler=scheduler, render=render, templates=templates,
-              sql_engine=sql_engine)
+              users=users, need=need, sql_engine=sql_engine)
     catalog_pages.register(app, web)
     notebook_pages.register(app, web)
     pipelines_pages.register(app, web)

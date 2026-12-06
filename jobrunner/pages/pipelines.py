@@ -6,12 +6,11 @@ The Pipelines tab: the built-in run_pipeline.py pipelines, and your own pipeline
 import json
 from typing import Dict, List, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 
 from jobrunner import pipelines as pl
 from jobrunner import targets
-from jobrunner.auth import require_csrf, require_login
 from jobrunner.db import ACTIVE_STATUSES, PipelineRow, StepRow
 from jobrunner.jobs import groups_for_view
 from jobrunner.notebooks import list_notebooks, resolve_notebook
@@ -19,8 +18,6 @@ from jobrunner.pages import Web
 
 
 def register(app: FastAPI, web: Web) -> None:
-    logged_in = [Depends(require_login)]
-    protected = [Depends(require_login), Depends(require_csrf)]
     db, settings = web.db, web.settings
 
     def pipeline_or_404(pipeline_id: int) -> PipelineRow:
@@ -48,11 +45,11 @@ def register(app: FastAPI, web: Web) -> None:
                           known_jobs=known_jobs, notebooks=notebooks,
                           titles={r["target"]: targets.title_of(r["target"], db, settings) for r in rows})
 
-    @app.get("/pipelines", dependencies=logged_in)
+    @app.get("/pipelines", dependencies=web.need("reader"))
     def pipelines_page(request: Request):
         return list_page(request)
 
-    @app.get("/pipelines/new", dependencies=logged_in)
+    @app.get("/pipelines/new", dependencies=web.need("reader"))
     def new_pipeline(request: Request, notebook: str = ""):
         first = pl.DEFAULT_STEP
         if notebook:
@@ -63,7 +60,7 @@ def register(app: FastAPI, web: Web) -> None:
                 pass
         return editor(request, None, "", "", [pl.row_of(first)])
 
-    @app.get("/pipelines/{pipeline_id}", dependencies=logged_in)
+    @app.get("/pipelines/{pipeline_id}", dependencies=web.need("reader"))
     def edit_pipeline(request: Request, pipeline_id: int):
         pipeline = pipeline_or_404(pipeline_id)
         return editor(request, pipeline.id, pipeline.name, pipeline.description,
@@ -84,16 +81,16 @@ def register(app: FastAPI, web: Web) -> None:
             return editor(request, pipeline_id, name, description, pl.form_rows(fields), 400, error=str(e))
         return RedirectResponse("/pipelines", status_code=303)
 
-    @app.post("/pipelines", dependencies=protected)
+    @app.post("/pipelines", dependencies=web.need("reader", csrf=True))
     async def create_pipeline(request: Request):
         return await save(request, None)
 
-    @app.post("/pipelines/{pipeline_id}", dependencies=protected)
+    @app.post("/pipelines/{pipeline_id}", dependencies=web.need("reader", csrf=True))
     async def update_pipeline(request: Request, pipeline_id: int):
         pipeline_or_404(pipeline_id)
         return await save(request, pipeline_id)
 
-    @app.post("/pipelines/{pipeline_id}/delete", dependencies=protected)
+    @app.post("/pipelines/{pipeline_id}/delete", dependencies=web.need("reader", csrf=True))
     def delete_pipeline(request: Request, pipeline_id: int):
         pipeline = pipeline_or_404(pipeline_id)
         used = db.schedules_for(f"pipeline:{pipeline.id}")
@@ -107,7 +104,7 @@ def register(app: FastAPI, web: Web) -> None:
             return Response(status_code=204, headers={"HX-Redirect": "/pipelines"})
         return RedirectResponse("/pipelines", status_code=303)
 
-    @app.post("/pipelines/{pipeline_id}/run", dependencies=protected)
+    @app.post("/pipelines/{pipeline_id}/run", dependencies=web.need("reader", csrf=True))
     def run_pipeline(request: Request, pipeline_id: int):
         pipeline = pipeline_or_404(pipeline_id)
         try:
@@ -118,7 +115,7 @@ def register(app: FastAPI, web: Web) -> None:
             return Response(status_code=204, headers={"HX-Trigger": json.dumps({"showToast": f"Queued: {pipeline.name}"})})
         return RedirectResponse(f"/runs/{run_id}", status_code=303)
 
-    @app.post("/pipelines/{pipeline_id}/steps", dependencies=protected)
+    @app.post("/pipelines/{pipeline_id}/steps", dependencies=web.need("reader", csrf=True))
     async def add_notebook_step(request: Request, pipeline_id: int):
         pipeline = pipeline_or_404(pipeline_id)
         rel = str((await request.form()).get("path", ""))
@@ -130,7 +127,7 @@ def register(app: FastAPI, web: Web) -> None:
             return PlainTextResponse(str(e), status_code=400)
         return RedirectResponse(f"/pipelines/{pipeline.id}", status_code=303)
 
-    @app.get("/runs/{run_id}/partials/steps", dependencies=logged_in)
+    @app.get("/runs/{run_id}/partials/steps", dependencies=web.need("reader"))
     def run_steps_partial(request: Request, run_id: str):
         run = db.get_run(run_id)
         if run is None or run.spec is None:

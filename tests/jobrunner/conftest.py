@@ -139,10 +139,11 @@ def fake_sql():
 _CSRF_RE = __import__("re").compile(r'name="csrf-token" content="([^"]+)"')
 
 
-def _login(client, password=TEST_PASSWORD):
+def _login(client, password=TEST_PASSWORD, username="admin"):
     page = client.get("/login")
     token = _CSRF_RE.search(page.text).group(1)
-    return client.post("/login", data={"password": password, "csrf_token": token}, follow_redirects=False)
+    return client.post("/login", data={"username": username, "password": password, "csrf_token": token},
+                       follow_redirects=False)
 
 
 def _post_with_csrf(client, url, data=None):
@@ -160,13 +161,17 @@ def post_with_csrf():
 
 
 @pytest.fixture
-def client(settings, fake_queue, fake_scheduler, db, fake_sql):
-    from fastapi.testclient import TestClient
-
+def app(settings, fake_queue, fake_scheduler, db, fake_sql):
     from jobrunner.main import create_app
 
-    app = create_app(settings, queue=fake_queue, scheduler=fake_scheduler, db=db, sql_engine=fake_sql,
-                     start_background=False)
+    return create_app(settings, queue=fake_queue, scheduler=fake_scheduler, db=db, sql_engine=fake_sql,
+                      start_background=False)
+
+
+@pytest.fixture
+def client(app):
+    from fastapi.testclient import TestClient
+
     return TestClient(app)
 
 
@@ -176,3 +181,22 @@ def logged_in(client):
     assert response.status_code == 303
     client.csrf = _CSRF_RE.search(client.get("/").text).group(1)
     return client
+
+
+@pytest.fixture
+def client_as(app, settings):
+    """client_as(role): a new client logged in as the admin, or as "<role>1" (created here), with .csrf set."""
+    from fastapi.testclient import TestClient
+
+    def make(role):
+        if role == "admin":
+            username, password = settings.username, settings.password
+        else:
+            username, password = f"{role}1", f"{role}-password-1"
+            app.state.users.create(username, role, password)
+        c = TestClient(app)
+        assert _login(c, password=password, username=username).status_code == 303
+        c.csrf = _CSRF_RE.search(c.get("/").text).group(1)
+        return c
+
+    return make
