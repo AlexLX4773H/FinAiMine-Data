@@ -28,6 +28,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from jobrunner.auth import LoginRateLimiter, LoginRequired, check_password, csrf_token, require_csrf, require_login
 from jobrunner.config import Settings, load_settings
 from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
+from jobrunner import targets
 from jobrunner.jobs import JOBS, VIEWS, available_jobs, groups_for_view, validate_params
 from jobrunner.pages import Web
 from jobrunner.scheduler import format_ist
@@ -56,6 +57,7 @@ STATUS_LABELS = {
     "FAILED": ("✗", "Failed", "st-fail"),
     "TIMED_OUT": ("⏱", "Timed out", "st-fail"),
     "CANCELLED": ("■", "Cancelled", "st-cancelled"),
+    "SKIPPED": ("↷", "Skipped", "st-cancelled"),
 }
 
 CRON_PRESETS = [
@@ -234,8 +236,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return run
 
     def run_context(run: RunRow) -> dict:
-        spec = JOBS.get(run.job_id)
-        return {"run": run, "title": spec.title if spec else run.job_id,
+        return {"run": run, "title": targets.title_of(run.job_id, db, settings),
                 "run_active": run.status in ACTIVE_STATUSES}
 
     # ------------------------------------------------------------ public
@@ -280,7 +281,10 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     @app.get("/partials/status", dependencies=logged_in)
     def status_partial(request: Request):
         current = db.get_run(queue.current_run_id) if queue.current_run_id else None
-        running = JOBS[current.job_id].title if current and current.job_id in JOBS else None
+        running = targets.title_of(current.job_id, db, settings) if current else None
+        step = getattr(queue, "current_step", None)
+        if running and step:
+            running = f"{running} · step {step[0]}/{step[1]}"
         return render(request, "partials/status_bar.html", spark=fetch_cluster_status(settings.spark_master_ui_url),
                       queue_length=queue.queue_length, running=running, running_id=current.id if current else None)
 
@@ -303,12 +307,20 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     @app.get("/runs", dependencies=logged_in)
     def runs_page(request: Request, job: str = "", status: str = "", page: int = 1):
         page = max(1, page)
-        job = job if job in JOBS else ""
+        try:
+            targets.parse(job)
+        except ValueError:
+            job = ""
         status = status if status in RUN_STATUSES else ""
         rows = db.list_runs(job_id=job or None, status=status or None, limit=PAGE_SIZE + 1,
                             offset=(page - 1) * PAGE_SIZE)
+        groups = targets.all_targets(db, settings)
+        known = {value for _, items in groups for value, _ in items}
+        titles = {r.job_id: targets.title_of(r.job_id, db, settings) for r in rows}
         return render(request, "runs.html", active="/runs", runs=rows[:PAGE_SIZE], has_next=len(rows) > PAGE_SIZE,
-                      page=page, job=job, status=status, jobs=list(JOBS.values()), statuses=RUN_STATUSES)
+                      page=page, job=job, job_title=targets.title_of(job, db, settings) if job else "",
+                      job_listed=job in known, target_groups=groups, titles=titles, status=status,
+                      statuses=RUN_STATUSES)
 
     @app.get("/runs/{run_id}", dependencies=logged_in)
     def run_page(request: Request, run_id: str):
@@ -349,7 +361,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         rows = []
         for s in db.list_schedules():
             nxt = scheduler.next_run(s.id)
-            rows.append({"s": s, "title": JOBS[s.job_id].title if s.job_id in JOBS else s.job_id,
+            rows.append({"s": s, "title": targets.title_of(s.job_id, db, settings),
                          "next": format_ist(nxt) if nxt else "—"})
         return render(request, "schedules.html", status_code, active="/schedules", rows=rows, error=error,
                       jobs=available_jobs(settings.repo_dir), presets=CRON_PRESETS)

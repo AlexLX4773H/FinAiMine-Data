@@ -1,8 +1,13 @@
 """
-The run queue: one job at a time, each as a child process in its own process group.
+The run queue: one run at a time, each as a child process in its own process group.
 
-The web process never imports pyspark: every job is `flock ... python -m ...`, and the child
-becomes the Spark driver. Logs go to <state>/logs/<run_id>.log.
+The web process never imports pyspark: every job is `flock ... python -m ...` (a notebook is
+`flock ... python -m papermill ...`), and the child becomes the Spark driver. Logs go to
+<state>/logs/<run_id>.log.
+
+A pipeline run takes one queue slot for all its steps: each step is a child run of its own (own log,
+own row with parent_run_id), started one after another; the first step that doesn't succeed ends the
+pipeline and the remaining steps are recorded as SKIPPED.
 """
 
 import asyncio
@@ -15,11 +20,12 @@ import uuid
 from collections import deque
 from contextlib import suppress
 from pathlib import Path
-from typing import AsyncIterator, Deque, Dict, List, Mapping, Optional, Set
+from typing import Any, AsyncIterator, Deque, Dict, List, Mapping, Optional, Set, Tuple
 
 from jobrunner import jobs as jobs_module
+from jobrunner import targets
 from jobrunner.config import Settings
-from jobrunner.db import ACTIVE_STATUSES, Db, RunRow, utc_now_iso
+from jobrunner.db import ACTIVE_STATUSES, Db, RunRow, StepRow, utc_now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +39,11 @@ class RunQueue:
         self.grace_s = grace_s
         self._pending: Deque[str] = deque()
         self._argv: Dict[str, List[str]] = {}
+        self._timeouts: Dict[str, float] = {}
         self._cancel_requested: Set[str] = set()
-        self._current: Optional[str] = None
+        self._current: Optional[str] = None  # the run in the slot: a job, a notebook or a pipeline
+        self._current_child: Optional[str] = None  # the running step of a pipeline
+        self._step: Optional[Tuple[int, int, str]] = None
         self._proc: Optional[asyncio.subprocess.Process] = None
         self._wake: Optional[asyncio.Event] = None
         self._worker: Optional[asyncio.Task] = None
@@ -44,6 +53,7 @@ class RunQueue:
     async def start(self) -> None:
         self.settings.logs_dir.mkdir(parents=True, exist_ok=True)
         self.settings.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        self.settings.notebook_runs_dir.mkdir(parents=True, exist_ok=True)
         self.db.mark_interrupted()
         self._wake = asyncio.Event()
         self._worker = asyncio.create_task(self._work())
@@ -67,30 +77,70 @@ class RunQueue:
     def queue_length(self) -> int:
         return len(self._pending)
 
-    def enqueue(self, job_id: str, params: Mapping[str, str], trigger: str) -> str:
-        """Validate, record as QUEUED and wake the worker. Raises ValueError for bad input."""
-        argv = jobs_module.build_argv(job_id, params, self.settings.lock_path, self.settings.lock_wait_s)
-        clean = jobs_module.validate_params(job_id, params)
+    @property
+    def current_step(self) -> Optional[Tuple[int, int, str]]:
+        """(step number from 1, number of steps, step title) while a pipeline runs a step."""
+        return self._step
+
+    def enqueue(self, target: str, params: Mapping[str, str], trigger: str) -> str:
+        """
+        Validate, record as QUEUED and wake the worker. Raises ValueError for bad input. `target` is a
+        job id, "pipeline:<id>" or "notebook:<path>" (jobrunner/targets.py).
+        """
+        resolved = targets.resolve(target, self.db, self.settings)
+        clean = targets.validate_target_params(resolved, params)
         run_id = uuid.uuid4().hex[:12]
+        argv: Optional[List[str]] = None
+        spec: Optional[Dict[str, Any]] = None
+        output_path: Optional[str] = None
+        if resolved.kind == "pipeline":
+            spec = self._pipeline_spec(int(resolved.ref), resolved.title)
+        else:
+            argv = targets.child_argv(resolved, clean, run_id, self.settings)
+            if resolved.kind == "notebook":
+                output_path = str(self.settings.notebook_runs_dir / f"{run_id}.ipynb")
         self.db.insert_run(RunRow(
-            id=run_id, job_id=job_id, params=clean, status="QUEUED", trigger=trigger,
+            id=run_id, job_id=target, params=clean, status="QUEUED", trigger=trigger,
             queued_at=utc_now_iso(), log_path=str(self.settings.logs_dir / f"{run_id}.log"),
+            output_path=output_path, spec=spec,
         ))
-        self._argv[run_id] = argv
+        if argv is not None:
+            self._argv[run_id] = argv
+            self._timeouts[run_id] = resolved.timeout_min
         self._pending.append(run_id)
         if self._wake is not None:
             self._wake.set()
         return run_id
 
+    def _pipeline_spec(self, pipeline_id: int, name: str) -> Dict[str, Any]:
+        """The steps as they are now, with their parameters checked: a queued run won't see later edits."""
+        steps = self.db.get_steps(pipeline_id)
+        if not steps:
+            raise ValueError("pipeline has no steps")
+        out = []
+        for step in steps:
+            if step.kind == "job":
+                params = jobs_module.validate_params(step.target, step.params)
+                title = targets.title_of(step.target, self.db, self.settings)
+            else:
+                params = targets.validate_notebook_params(step.params)
+                title = targets.title_of(f"notebook:{step.target}", self.db, self.settings)
+            out.append({"kind": step.kind, "target": step.target, "params": params,
+                        "timeout_min": float(step.timeout_min), "title": title})
+        return {"pipeline_id": pipeline_id, "name": name, "steps": out}
+
     async def cancel(self, run_id: str) -> bool:
+        """Cancel a queued run, the running run, or a pipeline (by its own id or its running step's id)."""
         if run_id in self._pending:
             self._pending.remove(run_id)
             self._argv.pop(run_id, None)
+            self._timeouts.pop(run_id, None)
             self.db.update_run(run_id, status="CANCELLED", message="cancelled by user", finished_at=utc_now_iso())
             return True
-        if run_id == self._current and self._proc is not None:
-            self._cancel_requested.add(run_id)
-            asyncio.create_task(self._terminate(self._proc))
+        if self._current is not None and run_id in (self._current, self._current_child):
+            self._cancel_requested.update(r for r in (self._current, self._current_child) if r)
+            if self._proc is not None:
+                asyncio.create_task(self._terminate(self._proc))
             return True
         return False
 
@@ -132,14 +182,19 @@ class RunQueue:
             run_id = self._pending.popleft()
             argv = self._argv.pop(run_id, None)
             run = self.db.get_run(run_id)
-            if run is None or run.status != "QUEUED" or argv is None:
+            if run is None or run.status != "QUEUED":
                 continue
             try:
-                await self._execute(run, argv)
+                if run.spec is not None:
+                    await self._execute_pipeline(run)
+                elif argv is not None:
+                    await self._execute(run, argv)
             except Exception as e:  # one broken run (e.g. its log can't be opened) must not stop the queue
                 logger.exception("Run %s failed inside the job runner", run_id)
                 self._record_internal_error(run_id, e)
-                self._current = None
+                if self._current_child:
+                    self._record_internal_error(self._current_child, e)
+                self._current = self._current_child = self._step = None
                 self._proc = None
 
     def _record_internal_error(self, run_id: str, error: Exception) -> None:
@@ -153,9 +208,93 @@ class RunQueue:
             logger.exception("Could not record the failure of run %s", run_id)
 
     async def _execute(self, run: RunRow, argv: List[str]) -> None:
-        spec = jobs_module.JOBS[run.job_id]
-        started = time.monotonic()
+        """A job or notebook run on its own."""
+        timeout_min = self._timeouts.pop(run.id, None)
+        if timeout_min is None:
+            spec = jobs_module.JOBS.get(run.job_id)
+            timeout_min = spec.timeout_min if spec else targets.NOTEBOOK_TIMEOUT_MIN
         self._current = run.id
+        try:
+            await self._run_child(run, argv, timeout_min)
+        finally:
+            self._current = None
+
+    async def _execute_pipeline(self, parent: RunRow) -> None:
+        """Run the snapshotted steps in order; stop at the first one that doesn't succeed."""
+        steps = parent.spec["steps"]
+        total = len(steps)
+        started = time.monotonic()
+        self._current = parent.id
+        self.db.update_run(parent.id, status="RUNNING", started_at=utc_now_iso())
+        status: Optional[str] = None
+        message: Optional[str] = None
+        try:
+            with open(parent.log_path, "a", encoding="utf-8") as log:
+                log.write(f"# run={parent.id} pipeline={parent.spec.get('name', '')!r} trigger={parent.trigger} "
+                          f"steps={total} started={utc_now_iso()}\n")
+                log.flush()
+                for index, step in enumerate(steps):
+                    if status is None and parent.id in self._cancel_requested:
+                        status, message = "CANCELLED", "cancelled by user"
+                    elif status is None and self._stopping:
+                        status, message = "FAILED", "interrupted by restart"
+                    if status is not None:
+                        self._insert_step(parent, index, step, "SKIPPED", finished=True,
+                                          message="skipped: an earlier step didn't succeed")
+                        continue
+                    child = self._insert_step(parent, index, step, "QUEUED")
+                    self._current_child = child.id
+                    self._step = (index + 1, total, step["title"])
+                    log.write(f"# step {index + 1}/{total} {step['title']} → run {child.id}\n")
+                    log.flush()
+                    try:
+                        resolved = targets.resolve(child.job_id, self.db, self.settings)
+                        argv = targets.child_argv(resolved, step["params"], child.id, self.settings)
+                    except ValueError as e:  # the job or notebook is gone: record why, start nothing
+                        self.db.update_run(child.id, status="FAILED", finished_at=utc_now_iso(), message=str(e))
+                        child_status = "FAILED"
+                    else:
+                        child_status = await self._run_child(child, argv, float(step["timeout_min"]))
+                    finally:
+                        self._current_child = None
+                        self._step = None
+                    if child_status == "SUCCEEDED":
+                        continue
+                    if child_status == "CANCELLED" or parent.id in self._cancel_requested:
+                        status, message = "CANCELLED", "cancelled by user"
+                    elif self._stopping:
+                        status, message = "FAILED", "interrupted by restart"
+                    else:
+                        word = "timed out" if child_status == "TIMED_OUT" else "failed"
+                        status, message = "FAILED", f"step {index + 1} ({step['title']}) {word}"
+                if status is None:
+                    status = "SUCCEEDED"
+                log.write(f"# finished status={status} duration={round(time.monotonic() - started)}s\n")
+        finally:
+            if status is None:
+                status, message = "FAILED", "interrupted by restart" if self._stopping else message
+            self.db.update_run(parent.id, status=status, finished_at=utc_now_iso(), message=message)
+            self._cancel_requested.discard(parent.id)
+            self._current = self._current_child = self._step = None
+
+    def _insert_step(self, parent: RunRow, index: int, step: Mapping[str, Any], status: str,
+                     finished: bool = False, message: Optional[str] = None) -> RunRow:
+        target = targets.step_target(StepRow(step["kind"], step["target"], step["params"], step["timeout_min"]))
+        run_id = uuid.uuid4().hex[:12]
+        now = utc_now_iso()
+        row = RunRow(
+            id=run_id, job_id=target, params=dict(step["params"]), status=status, trigger=parent.trigger,
+            queued_at=now, log_path=str(self.settings.logs_dir / f"{run_id}.log"),
+            finished_at=now if finished else None, message=message, parent_run_id=parent.id, step_index=index,
+            output_path=(str(self.settings.notebook_runs_dir / f"{run_id}.ipynb")
+                         if step["kind"] == "notebook" else None),
+        )
+        self.db.insert_run(row)
+        return row
+
+    async def _run_child(self, run: RunRow, argv: List[str], timeout_min: float) -> str:
+        """Start one child process, wait for it (timeout, cancel), record and return its final status."""
+        started = time.monotonic()
         self.db.update_run(run.id, status="RUNNING", started_at=utc_now_iso())
         status: Optional[str] = None
         message: Optional[str] = None
@@ -176,11 +315,13 @@ class RunQueue:
                     status, message = "FAILED", f"could not start: {type(e).__name__}"
                 else:
                     self._proc = proc
+                    if run.id in self._cancel_requested:  # cancelled while it was starting
+                        asyncio.create_task(self._terminate(proc))
                     try:
-                        await asyncio.wait_for(proc.wait(), timeout=spec.timeout_min * 60)
+                        await asyncio.wait_for(proc.wait(), timeout=timeout_min * 60)
                     except asyncio.TimeoutError:
                         await self._terminate(proc)
-                        status, message = "TIMED_OUT", f"timed out after {spec.timeout_min:g} min"
+                        status, message = "TIMED_OUT", f"timed out after {timeout_min:g} min"
                     finally:
                         self._proc = None
                     exit_code = proc.returncode
@@ -199,10 +340,12 @@ class RunQueue:
                 shown_exit = exit_code if exit_code is not None else "-"
                 log.write(f"# finished status={status} exit={shown_exit} duration={duration}s\n")
         finally:
+            if status is None and self._stopping:
+                status, message = "FAILED", "interrupted by restart"
             self.db.update_run(run.id, status=status or "FAILED", finished_at=utc_now_iso(),
                                exit_code=exit_code, message=message)
             self._cancel_requested.discard(run.id)
-            self._current = None
+        return status or "FAILED"
 
     async def _terminate(self, proc: asyncio.subprocess.Process) -> None:
         """SIGTERM the whole process group (flock, python, the Spark JVM), then SIGKILL after the grace."""

@@ -160,6 +160,11 @@ def validate_params(job_id: str, params: Mapping[str, str]) -> Dict[str, str]:
     return clean
 
 
+def flock_prefix(lock_path: Path, wait_s: int) -> List[str]:
+    """Run the rest of the command while holding the writer lock (wait up to wait_s, then exit 75)."""
+    return ["flock", "--wait", str(wait_s), "--conflict-exit-code", str(LOCK_BUSY_EXIT_CODE), str(lock_path)]
+
+
 def build_argv(job_id: str, params: Mapping[str, str], lock_path: Path, lock_wait_s: int) -> List[str]:
     """The exact argument list for a run (no shell)."""
     clean = validate_params(job_id, params)
@@ -171,5 +176,4 @@ def build_argv(job_id: str, params: Mapping[str, str], lock_path: Path, lock_wai
         flags.append("--skip-news")
     if "period" in clean:
         flags += ["--period", clean["period"]]
-    return ["flock", "--wait", str(lock_wait_s), "--conflict-exit-code", str(LOCK_BUSY_EXIT_CODE),
-            str(lock_path), *spec.argv, *flags]
+    return [*flock_prefix(lock_path, lock_wait_s), *spec.argv, *flags]
