@@ -92,6 +92,23 @@ def test_open_page_frames_jupyter(logged_in, settings):
     assert logged_in.get("/notebooks/open?path=missing.ipynb").status_code == 404
 
 
+JUPYTER_FORBIDDEN = "JupyterLab is for contributors. Ask the admin for Contributor access."
+
+
+@pytest.mark.parametrize("role", ["reader", "writer"])
+def test_jupyterlab_sends_readers_and_writers_here_with_a_notice(client_as, role):
+    client = client_as(role)
+    assert JUPYTER_FORBIDDEN in client.get("/notebooks?jupyter=forbidden").text
+    assert "JupyterLab is for contributors" not in client.get("/notebooks").text
+
+
+def test_only_the_forbidden_value_shows_the_notice_and_the_value_is_never_shown(client_as):
+    client = client_as("reader")
+    page = client.get("/notebooks", params={"jupyter": "<b>forbidden</b>"}).text
+    assert "JupyterLab is for contributors" not in page and "<b>forbidden</b>" not in page
+    assert "&lt;b&gt;" not in page
+
+
 def test_unicode_notebook_path_round_trips(logged_in, post_with_csrf, fake_queue, settings):
     rel = "My work/Ölpreis analyse.ipynb"
     write_nb(settings, rel)

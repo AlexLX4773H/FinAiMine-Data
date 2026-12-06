@@ -8,6 +8,7 @@
     on the cluster like the other jobs, and the executed notebook is kept with the run.</p>
 </div>
 {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
+{% if jupyter_forbidden %}<div class="notice" role="status">JupyterLab is for contributors. Ask the admin for Contributor access.</div>{% endif %}
 <div class="card pad nb-toolbar">
   {% if can('contributor') %}
   <form method="post" action="/notebooks/new" class="inline-form">
