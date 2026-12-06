@@ -128,6 +128,12 @@ def inspect_job(spec: JobSpec, repo_dir: Path) -> JobNotebook:
     return JobNotebook(convertible, path, reason)
 
 
+def _job_argv(spec: JobSpec, rel: str) -> List[str]:
+    """sys.argv as the job sees it: `python -m a.b x` → ['a/b.py', 'x']; `python s.py x` → ['s.py', 'x']."""
+    argv = list(spec.argv)
+    return [rel] + (argv[3:] if argv[1] == "-m" else argv[2:])
+
+
 def job_to_notebook(spec: JobSpec, repo_dir: Path) -> dict:
     """The job as an nbformat v4 notebook. ValueError when the job is script only."""
     import nbformat
@@ -141,7 +147,12 @@ def job_to_notebook(spec: JobSpec, repo_dir: Path) -> dict:
     nb = nbformat.v4.new_notebook()
     nb.metadata["kernelspec"] = {"name": "python3", "display_name": "Python 3", "language": "python"}
     nb.metadata["language_info"] = {"name": "python"}
-    cells = [("markdown", header)] + split_cells(info.source.read_text(encoding="utf-8"))
+    source = info.source.read_text(encoding="utf-8")
+    cells = [("markdown", header)] + split_cells(source)
+    if "argv" in source or "argparse" in source:
+        # In a kernel, sys.argv is the kernel's own ("-f kernel.json"): give the Run cell the job's arguments.
+        kind, run_code = cells[-1]
+        cells[-1] = (kind, f"import sys\nsys.argv = {_job_argv(spec, rel)!r}  # as when the job runs\n{run_code}")
     for i, (kind, text) in enumerate(cells):
         make = nbformat.v4.new_markdown_cell if kind == "markdown" else nbformat.v4.new_code_cell
         nb.cells.append(make(text, id=f"{spec.id[:50]}-{i}"))

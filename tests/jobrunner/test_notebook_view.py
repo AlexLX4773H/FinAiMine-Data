@@ -1,6 +1,7 @@
 """Every job readable as a notebook (NEW_PLAN_04 W1): generated from its .py file, view-only, copy to the workspace."""
 
 import dataclasses
+import sys
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -98,6 +99,22 @@ def test_header_cell_names_file_and_command(settings):
     assert nb["cells"][0]["source"] == ("# Full pipeline + train models\n\n"
                                         "_Read-only view of `run_pipeline.py` — the code this job runs._\n\n"
                                         "Command: `python run_pipeline.py --train`")
+
+
+def test_copied_run_cell_sees_the_jobs_arguments(tmp_path, monkeypatch, capsys):
+    """In a kernel, sys.argv is the kernel's ('-f kernel.json'); the Run cell must see the job's own arguments."""
+    (tmp_path / "tool.py").write_text('import sys\n\nif __name__ == "__main__":\n    print("args", sys.argv[1:])\n',
+                                      encoding="utf-8")
+    spec = JobSpec("t", "Checks", "T", "", ("python", "tool.py", "--train", "--period", "5y"), (), 1)
+    nb = job_to_notebook(spec, tmp_path)
+    monkeypatch.setattr(sys, "argv", ["ipykernel_launcher.py", "-f", "kernel.json"])
+    namespace = {"__name__": "__main__"}
+    for cell in nb["cells"]:
+        if cell["cell_type"] == "code":
+            exec(cell["source"], namespace)
+    assert capsys.readouterr().out.strip() == "args ['--train', '--period', '5y']"
+    assert "sys.argv =" in job_to_notebook(JOBS["pipeline_train"], Path(__file__).resolve().parents[2])["cells"][-1]["source"]
+    assert "sys.argv =" not in job_to_notebook(JOBS["ingest_prices"], Path(__file__).resolve().parents[2])["cells"][-1]["source"]
 
 
 def _repo_with(tmp_path, text):
