@@ -200,6 +200,8 @@ details.options > summary::-webkit-details-marker { display: none; }
 .add-schedule > summary { list-style: none; display: inline-flex; }
 .filters { display: flex; align-items: flex-end; gap: 10px; margin-left: auto; }
 form.inline { display: inline; margin: 0; }
+.notice { border: 1px solid var(--gold); color: var(--gold); background: rgba(212, 175, 55, 0.08); padding: 10px 14px; border-radius: 8px; margin: 0 0 16px; }
+.user-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; }
 .alert { border: 1px solid var(--fail); color: var(--fail); background: rgba(224, 96, 94, 0.08); padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; }
 .error { color: var(--fail); margin: 0; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; margin: 0; }

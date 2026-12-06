@@ -17,6 +17,7 @@
     <a class="brand" href="/"><span class="brand-mark">◆ FINAIMINE</span><span class="brand-sub">· WORKSPACE</span></a>
     <div class="topbar-status" hx-get="/partials/status" hx-trigger="load, every 10s" hx-swap="innerHTML"></div>
     <span class="topbar-user muted">{{ user.name }} · {{ role_label(user.role) }}</span>
+    <a class="btn btn-ghost btn-sm" href="/account">Account</a>
     <form method="post" action="/logout" class="logout">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
       <button class="btn btn-ghost btn-sm" title="Log out">⏻ Log out</button>
@@ -26,7 +27,7 @@
     <nav class="sidebar" aria-label="Main">
       {% for section, items in nav %}
         <div class="nav-label">{{ section }}</div>
-        {% for href, label, external in items %}
+        {% for href, label, external, min_role in items if can(min_role) %}
           {% if external %}
         <a class="nav-link" href="{{ href }}" target="_blank" rel="noopener">{{ label }}</a>
           {% else %}

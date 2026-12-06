@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Account{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Account</h1>
+  <p class="muted">{{ user.name }} · {{ role_label(user.role) }}</p>
+</div>
+{% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
+{% if changed %}<div class="notice" role="status">Password changed.</div>{% endif %}
+<section class="card pad">
+  <h2>Password</h2>
+  {% if user.from_env %}
+  <p class="muted">Your password is set in deploy/casaos/.env.</p>
+  {% else %}
+  <form method="post" action="/account/password" class="options-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label>Current password <input name="current" type="password" autocomplete="current-password" required></label>
+    <label>New password <input name="new" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+    <label>Confirm new password <input name="confirm" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+    <button class="btn btn-primary btn-sm">Change password</button>
+  </form>
+  <p class="muted small">Passwords are 12 to 256 characters. Changing it logs you out everywhere else.</p>
+  {% endif %}
+</section>
+{% endblock %}

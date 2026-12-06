@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Users{% endblock %}
+{% macro role_select(selected="") %}
+<select name="role" aria-label="Role">
+  {% for value, label in role_options %}<option value="{{ value }}"{{ ' selected' if value == selected }}>{{ label }}</option>{% endfor %}
+</select>
+{% endmacro %}
+{% block content %}
+<div class="page-head">
+  <h1>Users</h1>
+  <p class="muted">Role changes apply on the person's next click. Times are India time (IST).</p>
+</div>
+{% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
+{% if jupyter %}
+<div class="notice" role="status">{{ jupyter }} may still have JupyterLab open. To cut them off now, restart JupyterLab: docker compose restart finaimine-workspace (CasaOS: stop and start the app).</div>
+{% endif %}
+<div class="card">
+  <table class="table">
+    <thead><tr><th>Username</th><th>Role</th><th>Status</th><th>Created</th><th>Last login</th><th class="actions-col">Actions</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>{{ admin_name }} <span class="muted small">from .env</span></td>
+        <td>{{ role_label("admin") }}</td>
+        <td><span class="status st-ok">● Active</span></td>
+        <td class="muted">—</td>
+        <td class="muted">—</td>
+        <td class="actions-col muted small">Set in <span class="mono">deploy/casaos/.env</span></td>
+      </tr>
+    {% for u in rows %}
+      <tr>
+        <td>{{ u.username }}</td>
+        <td>{{ role_label(u.role) }}</td>
+        <td>{% if u.disabled %}<span class="status st-cancelled">○ Disabled</span>{% else %}<span class="status st-ok">● Active</span>{% endif %}</td>
+        <td class="nowrap">{{ u.created_at|time }}</td>
+        <td class="nowrap">{{ u.last_login_at|when }}</td>
+        <td class="actions-col">
+          <div class="user-actions">
+            <form method="post" action="/users/{{ u.username }}/role" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf }}">
+              {{ role_select(u.role) }}
+              <button class="btn btn-ghost btn-sm" aria-label="Change role of {{ u.username }}">Change role</button>
+            </form>
+            <form method="post" action="/users/{{ u.username }}/disable" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf }}">
+              <input type="hidden" name="disabled" value="{{ '0' if u.disabled else '1' }}">
+              <button class="btn btn-ghost btn-sm" aria-label="{{ 'Enable' if u.disabled else 'Disable' }} {{ u.username }}">{{ 'Enable' if u.disabled else 'Disable' }}</button>
+            </form>
+            <button class="btn btn-danger btn-sm" hx-post="/users/{{ u.username }}/delete" hx-swap="none"
+                    hx-confirm="Delete the user {{ u.username }}? They are logged out at once." aria-label="Delete {{ u.username }}">✕</button>
+          </div>
+          <details class="options">
+            <summary class="btn btn-ghost btn-sm">Reset password</summary>
+            <form method="post" action="/users/{{ u.username }}/password" class="options-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf }}">
+              <label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+              <label>Confirm <input name="confirm" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+              <button class="btn btn-primary btn-sm">Reset</button>
+            </form>
+          </details>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<details class="card add-schedule"{{ ' open' if form }}>
+  <summary class="btn btn-ghost">+ Add user</summary>
+  <form method="post" action="/users" class="options-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label>Username <input name="username" value="{{ form.username or '' }}" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+    <label>Role {{ role_select(form.role or "reader") }}</label>
+    <label>Password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+    <label>Confirm password <input name="confirm" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+    <button class="btn btn-primary btn-sm">Add user</button>
+  </form>
+  <p class="muted small">Usernames are 3–32 characters: a–z, 0–9, dot, underscore, hyphen. Passwords are 12 to 256 characters.</p>
+</details>
+{% endblock %}

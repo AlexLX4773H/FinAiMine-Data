@@ -38,6 +38,7 @@ from jobrunner.labels import STATUS_LABELS
 from jobrunner.notebook_view import inspect_job
 from jobrunner.pipelines import run_steps as pipeline_steps
 from jobrunner.pages import Web
+from jobrunner.pages import users as users_pages
 from jobrunner.scheduler import format_ist
 from jobrunner.spark_status import fetch_cluster_status
 from jobrunner.users import ROLE_LABELS, Users
@@ -51,14 +52,15 @@ LOG_TAIL_LINES = 500
 
 
 def nav_sections(settings: Settings) -> list:
-    """Sidebar: (section label, [(href, label, opens in a new tab)])."""
+    """Sidebar: (section label, [(href, label, opens in a new tab, lowest role that sees it)])."""
     return [
-        ("Workspace", [("/notebooks", "Notebooks", False)]),
-        ("Data", [("/tables", "Tables", False), ("/sql", "SQL editor", False)]),
-        ("Workflows", [("/pipelines", "Pipelines", False), ("/", "Jobs", False), ("/runs", "Runs", False),
-                       ("/schedules", "Schedules", False)]),
-        ("Compute", [(settings.link_master, "Cluster ↗", True), (settings.link_history, "History ↗", True),
-                     ("/settings", "Settings", False)]),
+        ("Workspace", [("/notebooks", "Notebooks", False, "reader")]),
+        ("Data", [("/tables", "Tables", False, "reader"), ("/sql", "SQL editor", False, "reader")]),
+        ("Workflows", [("/pipelines", "Pipelines", False, "reader"), ("/", "Jobs", False, "reader"),
+                       ("/runs", "Runs", False, "reader"), ("/schedules", "Schedules", False, "reader")]),
+        ("Compute", [(settings.link_master, "Cluster ↗", True, "reader"),
+                     (settings.link_history, "History ↗", True, "reader"),
+                     ("/settings", "Settings", False, "reader"), ("/users", "Users", False, "admin")]),
     ]
 
 
@@ -484,4 +486,5 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     pipelines_pages.register(app, web)
     sql_pages.register(app, web)
     job_notebook_pages.register(app, web)
+    users_pages.register(app, web)
     return app

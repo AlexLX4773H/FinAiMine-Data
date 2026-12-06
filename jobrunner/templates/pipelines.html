@@ -25,7 +25,7 @@
           <button class="btn btn-primary btn-sm" hx-post="/pipelines/{{ p.row.id }}/run" hx-swap="none"
                   aria-label="Run {{ p.row.name }}">▶ Run</button>
           {% endif %}
-          {% if can('contributor') %}<a class="btn btn-ghost btn-sm" href="/pipelines/{{ p.row.id }}">Edit</a>{% endif %}
+          <a class="btn btn-ghost btn-sm" href="/pipelines/{{ p.row.id }}">{{ 'Edit' if can('contributor') else 'View' }}</a>
           <a class="btn btn-ghost btn-sm" href="/runs?job=pipeline%3A{{ p.row.id }}" aria-label="Runs of {{ p.row.name }}">≡ Runs</a>
           {% if can('contributor') %}
           <button class="btn btn-danger btn-sm" hx-post="/pipelines/{{ p.row.id }}/delete" hx-swap="none"

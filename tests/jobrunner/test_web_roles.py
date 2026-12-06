@@ -23,14 +23,18 @@ EXPECTED_ROLES = {
         "/tables", "/tables/{name}/preview", "/tables/{name}/schema", "/tables/{name}/history",
         "/tables/{name}/ddl", "/jobs/{job_id}/notebook", "/jobs/{job_id}/notebook.ipynb", "/notebooks",
         "/runs/{run_id}/output", "/pipelines", "/pipelines/{pipeline_id}", "/runs/{run_id}/partials/steps",
-        "/sql", "/sql/results/{qid}.csv", "/sql/results/{qid}", "/sql/history", "/partials/sql-status"]},
-    **{("POST", p): R for p in ["/logout", "/sql/run", "/sql/cancel/{qid}"]},
+        "/sql", "/sql/results/{qid}.csv", "/sql/results/{qid}", "/sql/history", "/partials/sql-status",
+        "/account"]},
+    **{("POST", p): R for p in ["/logout", "/sql/run", "/sql/cancel/{qid}", "/account/password"]},
     **{("POST", p): W for p in ["/jobs/{job_id}/run", "/runs/{run_id}/cancel", "/notebooks/run",
         "/pipelines/{pipeline_id}/run", "/schedules/{schedule_id}/run-now"]},
     **{("POST", p): C for p in ["/schedules", "/schedules/{schedule_id}", "/pipelines", "/pipelines/{pipeline_id}",
         "/pipelines/{pipeline_id}/delete", "/pipelines/{pipeline_id}/steps", "/notebooks/new",
         "/notebooks/folders", "/jobs/{job_id}/notebook/copy"]},
     ("GET", "/pipelines/new"): C, ("GET", "/notebooks/open"): C,
+    ("GET", "/users"): A,
+    **{("POST", p): A for p in ["/users", "/users/{username}/role", "/users/{username}/password",
+        "/users/{username}/disable", "/users/{username}/delete"]},
 }
 
 
@@ -120,10 +124,19 @@ def test_pipeline_page_is_read_only_below_contributor(client_as, db):
 def test_pipelines_list_hides_edit_controls(client_as, db):
     pid = db.save_pipeline(None, "Mine", "", [StepRow("job", "qa_checks", {}, 30.0)])
     page = {role: client_as(role).get("/pipelines").text for role in ("reader", "writer", "contributor")}
-    run, edit, delete = f'hx-post="/pipelines/{pid}/run"', f'href="/pipelines/{pid}"', f"/pipelines/{pid}/delete"
+    run, edit, delete = f'hx-post="/pipelines/{pid}/run"', f'href="/pipelines/{pid}">Edit<', f"/pipelines/{pid}/delete"
     assert run not in page["reader"] and run in page["writer"]
     assert edit not in page["writer"] and edit in page["contributor"]
     assert delete not in page["writer"] and delete in page["contributor"]
+
+
+def test_pipelines_list_offers_view_below_contributor(client_as, db):
+    pid = db.save_pipeline(None, "Mine", "", [StepRow("job", "qa_checks", {}, 30.0)])
+    link = f'href="/pipelines/{pid}">'
+    page = {role: client_as(role).get("/pipelines").text for role in ("reader", "writer", "contributor")}
+    for role in ("reader", "writer"):
+        assert f"{link}View<" in page[role] and f"{link}Edit<" not in page[role]
+    assert f"{link}Edit<" in page["contributor"] and f"{link}View<" not in page["contributor"]
 
 
 def test_run_cancel_button_needs_writer(client_as, db, settings):
