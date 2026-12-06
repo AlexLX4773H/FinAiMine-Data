@@ -8,9 +8,11 @@
 #
 # Before importing, change:
 #   192.168.1.50          → your server's LAN IP (every SPARK_PUBLIC_DNS and SERVER_HOST, and the icon)
-#   JOBRUNNER_PASSWORD    → 12+ characters, the same in finaimine-jobs and finaimine-workspace (the job app
-#                           and JupyterLab refuse to start while it's empty)
+#   JOBRUNNER_USERNAME    → the first admin's user name (finaimine-jobs only; default "admin")
+#   JOBRUNNER_PASSWORD    → 12+ characters (finaimine-jobs only; the job app refuses to start while it's empty)
 #   JOBRUNNER_SECRET_KEY  → 32+ random characters: python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+# The login settings go in finaimine-jobs only; no other service holds them. finaimine-jobs starts as root
+# ("user: 0:0") so its PID 1 is unreadable to app; the entrypoint then drops to app. Keep both lines.
 # Sized for a 12 GB / 4-core server (FINAIMINE_PROFILE "server-12g"). A size you set here wins; leave one
 # empty to take it from FINAIMINE_PROFILE ("auto" = measured from the server at start-up). To bake other
 # defaults into the image instead: docker build --build-arg FINAIMINE_PROFILE=auto -f docker/Dockerfile ...
@@ -106,6 +108,7 @@ services:
     image: finaimine-data
     pull_policy: never
     hostname: finaimine-jobs
+    user: "0:0"
     depends_on:
       spark-master: { condition: service_healthy }
       spark-worker: { condition: service_started }
@@ -118,6 +121,7 @@ services:
       FINAIMINE_CPUS: ""
       FINAIMINE_MEMORY: ""
       SERVER_HOST: "192.168.1.50"
+      JOBRUNNER_USERNAME: "admin"
       JOBRUNNER_PASSWORD: ""
       JOBRUNNER_SECRET_KEY: ""
       JOBRUNNER_STATE_DIR: "/data/state"
@@ -165,7 +169,6 @@ services:
       FINAIMINE_CPUS: ""
       FINAIMINE_MEMORY: ""
       SERVER_HOST: "192.168.1.50"
-      JOBRUNNER_PASSWORD: ""
       FINAIMINE_SPARK_ROLE: "interactive"
       DELTA_ENGINE: "spark"
       DELTA_WAREHOUSE_PATH: "/data/delta_warehouse"

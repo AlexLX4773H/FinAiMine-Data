@@ -13,6 +13,7 @@ CASA = yaml.safe_load((ROOT / "deploy/casaos/casaos-app.yml").read_text(encoding
 ALWAYS_ON = ["spark-master", "spark-worker", "spark-history", "finaimine-jobs", "finaimine-workspace"]
 VOLUMES = ["/DATA/FinAiMine/delta_warehouse:/data/delta_warehouse", "/DATA/AppData/finaimine:/data/state",
            "/DATA/FinAiMine/notebooks:/data/notebooks"]
+SECRETS = ("JOBRUNNER_USERNAME", "JOBRUNNER_PASSWORD", "JOBRUNNER_SECRET_KEY")
 
 
 def _same_command(main_cmd, casa_cmd):
@@ -45,7 +46,10 @@ def test_casaos_app_matches_the_main_compose_file():
         for key in ("hostname", "ports", "healthcheck", "restart", "stop_grace_period"):
             assert casa.get(key) == main.get(key), f"{name}.{key}"
         assert _same_command(main["command"], casa["command"]), f"{name}.command"
-        assert set(main["environment"]) <= set(casa["environment"]), f"{name}.environment"
+        # The main file blanks the login secrets on every service (to override env_file); the CasaOS file
+        # has no env_file, so it simply leaves them out of every service but finaimine-jobs.
+        main_env = set(main["environment"]) - (set() if name == "finaimine-jobs" else set(SECRETS))
+        assert main_env <= set(casa["environment"]), f"{name}.environment"
         assert casa["volumes"] == VOLUMES, f"{name}.volumes"
 
 
@@ -57,7 +61,59 @@ def test_casaos_app_opens_the_job_app():
 def test_casaos_template_ships_no_password():
     env = CASA["services"]["finaimine-jobs"]["environment"]
     assert env["JOBRUNNER_PASSWORD"] == "" and env["JOBRUNNER_SECRET_KEY"] == ""
-    assert CASA["services"]["finaimine-workspace"]["environment"]["JOBRUNNER_PASSWORD"] == ""
+    # Only finaimine-jobs holds the login secrets; the workspace no longer has the password.
+    assert "JOBRUNNER_PASSWORD" not in CASA["services"]["finaimine-workspace"]["environment"]
+
+
+def test_compose_gives_the_login_secrets_to_finaimine_jobs_only():
+    for name, svc in MAIN["services"].items():
+        env = svc.get("environment", {})
+        if name == "finaimine-jobs":
+            assert env["JOBRUNNER_USERNAME"] == "${JOBRUNNER_USERNAME:-admin}"
+            assert env["JOBRUNNER_PASSWORD"] == "${JOBRUNNER_PASSWORD:-}"
+            assert env["JOBRUNNER_SECRET_KEY"] == "${JOBRUNNER_SECRET_KEY:-}"
+        else:
+            # env_file: .env hands every service the secrets; a blank here overrides them.
+            assert all(env.get(k) == "" for k in SECRETS), name
+
+
+def test_casaos_lists_login_settings_on_finaimine_jobs_only():
+    for name, svc in CASA["services"].items():
+        env = svc["environment"]
+        if name == "finaimine-jobs":
+            assert env["JOBRUNNER_USERNAME"] == "admin"
+            assert env["JOBRUNNER_PASSWORD"] == "" and env["JOBRUNNER_SECRET_KEY"] == ""
+        else:
+            assert not set(SECRETS) & set(env), name
+
+
+def test_jobs_container_starts_as_root_in_both_files():
+    # PID 1 (tini) runs as root so the app user can't read its environment; the entrypoint drops to app.
+    for compose in (MAIN, CASA):
+        for name, svc in compose["services"].items():
+            if name == "finaimine-jobs":
+                assert svc["user"] == "0:0", name
+            else:
+                assert "user" not in svc, name
+
+
+def test_env_templates_have_the_admin_username():
+    for template in (".env.example", ".env.windows.example"):
+        env = _dotenv(ROOT / "deploy/casaos" / template)
+        assert env["JOBRUNNER_USERNAME"] == "admin", template
+        assert env["JOBRUNNER_PASSWORD"] == "", template
+
+
+def test_entrypoint_drops_root_with_app_home():
+    text = (ROOT / "docker/entrypoint.sh").read_text(encoding="utf-8")
+    assert "setpriv --reuid=app --regid=app --init-groups" in text and "HOME=/home/app" in text
+    # The drop comes before anything is created, so no state folder is root-owned.
+    assert text.index("setpriv") < text.index("mkdir")
+
+
+def test_spark_kill_links_are_off():
+    assert "spark.ui.killEnabled false" in (ROOT / "docker/spark-defaults.conf").read_text(encoding="utf-8")
+    assert "$SPARK_HOME/conf/spark-defaults.conf" in DOCKERFILE
 
 
 def test_workspace_runs_jupyter_with_interactive_spark():
@@ -181,7 +237,7 @@ def test_windows_env_template_is_the_laptop():
     assert env["FINAIMINE_NOTEBOOKS_DIR"] == "C:/FinAiMine/notebooks"
     assert {"INTERACTIVE_SPARK_CORES", "INTERACTIVE_SPARK_MEMORY"} <= set(env)
     assert env["SERVER_HOST"] == "localhost"
-    assert env["JOBRUNNER_PASSWORD"] == "" and env["JOBRUNNER_SECRET_KEY"] == ""
+    assert env["JOBRUNNER_SECRET_KEY"] == ""
     r.validate(env, {})
 
 

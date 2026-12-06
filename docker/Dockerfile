@@ -84,6 +84,10 @@ RUN mkdir -p /etc/finaimine \
       "INTERACTIVE_SPARK_MEMORY=${INTERACTIVE_SPARK_MEMORY}" \
       > /etc/finaimine/build.env \
  && env -i PATH="$PATH" python -m config.resources --check
+# Spark UIs: no kill links (the defaults file is read by every Spark process in the image).
+RUN install -d "$SPARK_HOME/conf" \
+ && install -m 644 /app/docker/spark-defaults.conf "$SPARK_HOME/conf/spark-defaults.conf"
+# The image runs as app. Only finaimine-jobs overrides this (compose "user: 0:0") and its entrypoint drops back to app.
 USER app
 
 ENTRYPOINT ["/usr/bin/tini", "--", "sh", "/app/docker/entrypoint.sh"]

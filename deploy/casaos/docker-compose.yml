@@ -16,6 +16,11 @@ x-finaimine: &finaimine
     FINAIMINE_PROFILE: ${FINAIMINE_PROFILE:-}
     FINAIMINE_CPUS: ${FINAIMINE_CPUS:-}
     FINAIMINE_MEMORY: ${FINAIMINE_MEMORY:-}
+    # env_file hands .env to every service; a blank here overrides it, so only finaimine-jobs (below)
+    # holds the login secrets.
+    JOBRUNNER_USERNAME: ""
+    JOBRUNNER_PASSWORD: ""
+    JOBRUNNER_SECRET_KEY: ""
   volumes:
     # A folder path binds that folder; left empty, the data goes in a Docker volume.
     - ${FINAIMINE_WAREHOUSE_DIR:-finaimine-warehouse}:/data/delta_warehouse
@@ -119,6 +124,9 @@ services:
   finaimine-jobs:
     <<: *finaimine
     hostname: finaimine-jobs
+    # Starts as root so PID 1 (tini) keeps its environment, with the login secrets, out of reach of code
+    # running as app; docker/entrypoint.sh then re-executes itself as app.
+    user: "0:0"
     depends_on:
       spark-master: { condition: service_healthy }
       spark-worker: { condition: service_started }
@@ -140,6 +148,9 @@ services:
       SPARK_EVENT_LOG_DIR: file:///data/state/spark-events
       INTERACTIVE_SPARK_CORES: ${INTERACTIVE_SPARK_CORES:-}
       INTERACTIVE_SPARK_MEMORY: ${INTERACTIVE_SPARK_MEMORY:-}
+      JOBRUNNER_USERNAME: ${JOBRUNNER_USERNAME:-admin}
+      JOBRUNNER_PASSWORD: ${JOBRUNNER_PASSWORD:-}
+      JOBRUNNER_SECRET_KEY: ${JOBRUNNER_SECRET_KEY:-}
       JOBRUNNER_STATE_DIR: /data/state
       JOBRUNNER_REPO_DIR: /app
     ports: ["8090:8090", "9040:9040"]
@@ -151,7 +162,7 @@ services:
       timeout: 5s
       retries: 5
 
-  # JupyterLab on the shared notebook folder (same password as the job app). Its notebooks run Spark
+  # JupyterLab on the shared notebook folder. Its notebooks run Spark
   # locally with their own small budget (INTERACTIVE_SPARK_*), never on the cluster.
   finaimine-workspace:
     <<: *finaimine
