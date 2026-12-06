@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}{{ rel }}{% endblock %}
+{% block content %}
+{% set lab = jupyter_url ~ "/lab/tree/" ~ (rel|urlencode) %}
+<div class="nb-open-head">
+  <a class="muted small" href="/notebooks">← Notebooks</a>
+  <h1 class="mono">{{ rel }}</h1>
+  <div class="nb-open-actions">
+    <form hx-post="/notebooks/run" hx-swap="none" class="inline-form">
+      <input type="hidden" name="path" value="{{ rel }}">
+      <details class="options">
+        <summary class="btn btn-ghost btn-sm">Parameters</summary>
+        <div class="options-form">
+          <label>One <span class="mono">key=value</span> per line (for the notebook's <span class="mono">parameters</span> cell)
+            <textarea name="params" rows="3" class="mono" placeholder="ticker=TCS.NS"></textarea>
+          </label>
+        </div>
+      </details>
+      <button class="btn btn-primary btn-sm" title="Runs the notebook as saved">▶ Run as job</button>
+    </form>
+    <a class="btn btn-ghost btn-sm" href="/runs?job={{ ('notebook:' ~ rel)|urlencode }}">≡ Runs</a>
+    <a class="btn btn-ghost btn-sm" href="{{ lab }}" target="_blank" rel="noopener">Open in new tab ↗</a>
+  </div>
+</div>
+<iframe class="nb-frame" src="{{ lab }}" title="JupyterLab"></iframe>
+<p class="muted small">JupyterLab asks for the job app's password the first time. Save (Ctrl+S) before you run:
+  a run uses the notebook as saved.</p>
+{% endblock %}

@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "partials/notebook_tree.html" import folder_tree with context %}
+{% block title %}Notebooks{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Notebooks</h1>
+  <p class="muted">Your shared notebook folder. Open a notebook to edit it in JupyterLab, or run it as a job: it runs
+    on the cluster like the other jobs, and the executed notebook is kept with the run.</p>
+</div>
+{% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
+<div class="card pad nb-toolbar">
+  <form method="post" action="/notebooks/new" class="inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label>Folder
+      <select name="folder">{% for f in folders %}<option value="{{ f }}">{{ f or '/ (top)' }}</option>{% endfor %}</select>
+    </label>
+    <label>Name <input name="name" required maxlength="87" placeholder="My analysis"></label>
+    <button class="btn btn-primary btn-sm">+ New notebook</button>
+  </form>
+  <form method="post" action="/notebooks/folders" class="inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label>In
+      <select name="parent">{% for f in folders %}<option value="{{ f }}">{{ f or '/ (top)' }}</option>{% endfor %}</select>
+    </label>
+    <label>Folder name <input name="name" required maxlength="81" placeholder="Research"></label>
+    <button class="btn btn-ghost btn-sm">+ New folder</button>
+  </form>
+  <a class="btn btn-ghost btn-sm nb-lab-link" href="{{ jupyter_url }}/lab" target="_blank" rel="noopener">JupyterLab ↗</a>
+</div>
+<div class="card nb-tree">
+  {% if tree.folders or tree.notebooks %}
+    {{ folder_tree(tree) }}
+  {% else %}
+    <p class="muted pad">No notebooks yet. Create one above, or save one into the shared folder from JupyterLab.</p>
+  {% endif %}
+</div>
+{% endblock %}

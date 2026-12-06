@@ -1,0 +1,5 @@
+{# The executed notebook of a run. While the run is active it reloads itself every 3 s (papermill saves after each cell). #}
+<div class="nb-output-wrap"{% if run_active %} hx-get="/runs/{{ run.id }}/output" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+  {% if note %}<p class="muted pad">{{ note }}</p>{% endif %}
+  {% if cells %}{% include "partials/notebook_cells.html" %}{% endif %}
+</div>

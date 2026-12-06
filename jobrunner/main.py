@@ -9,6 +9,7 @@ reads Delta through deltalake only.
 
 import importlib.metadata
 import json
+import logging
 import os
 import platform
 from contextlib import asynccontextmanager
@@ -27,12 +28,14 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from jobrunner.auth import LoginRateLimiter, LoginRequired, check_password, csrf_token, require_csrf, require_login
 from jobrunner.config import Settings, load_settings
-from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
 from jobrunner import targets
+from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
 from jobrunner.jobs import JOBS, VIEWS, available_jobs, groups_for_view, validate_params
 from jobrunner.pages import Web
 from jobrunner.scheduler import format_ist
 from jobrunner.spark_status import fetch_cluster_status
+
+logger = logging.getLogger(__name__)
 
 HERE = Path(__file__).resolve().parent
 IST = ZoneInfo("Asia/Kolkata")
@@ -43,6 +46,7 @@ LOG_TAIL_LINES = 500
 def nav_sections(settings: Settings) -> list:
     """Sidebar: (section label, [(href, label, opens in a new tab)])."""
     return [
+        ("Workspace", [("/notebooks", "Notebooks", False)]),
         ("Data", [("/tables", "Tables", False)]),
         ("Workflows", [("/pipelines", "Pipelines", False), ("/", "Jobs", False), ("/runs", "Runs", False),
                        ("/schedules", "Schedules", False)]),
@@ -170,6 +174,13 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        try:
+            from jobrunner.notebooks import EXAMPLE_NOTEBOOK, seed
+
+            if seed(settings.notebooks_dir, EXAMPLE_NOTEBOOK):
+                logger.info("Put %s into the empty notebook folder.", EXAMPLE_NOTEBOOK.name)
+        except OSError:
+            logger.warning("Could not put the example notebook into %s", settings.notebooks_dir, exc_info=True)
         if start_background:
             await queue.start()
             scheduler.start()
@@ -323,11 +334,12 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                       statuses=RUN_STATUSES)
 
     @app.get("/runs/{run_id}", dependencies=logged_in)
-    def run_page(request: Request, run_id: str):
+    def run_page(request: Request, run_id: str, tab: str = "log"):
         run = get_run_or_404(run_id)
         ctx = run_context(run)
-        lines = [] if ctx["run_active"] else _tail(run.log_path)
-        return render(request, "run_detail.html", active="/runs", lines=lines, **ctx)
+        tab = "output" if tab == "output" and run.output_path else "log"
+        lines = [] if ctx["run_active"] or tab == "output" else _tail(run.log_path)
+        return render(request, "run_detail.html", active="/runs", lines=lines, tab=tab, **ctx)
 
     @app.get("/runs/{run_id}/partials/header", dependencies=logged_in)
     def run_header(request: Request, run_id: str):
@@ -420,9 +432,11 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                 "spark": asdict(fetch_cluster_status(settings.spark_master_ui_url))}
 
     from jobrunner.pages import catalog as catalog_pages
+    from jobrunner.pages import notebooks as notebook_pages
     from jobrunner.pages import pipelines as pipelines_pages
 
     web = Web(settings=settings, db=db, queue=queue, scheduler=scheduler, render=render, templates=templates)
     catalog_pages.register(app, web)
+    notebook_pages.register(app, web)
     pipelines_pages.register(app, web)
     return app
