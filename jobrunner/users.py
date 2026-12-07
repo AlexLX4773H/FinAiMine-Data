@@ -49,8 +49,8 @@ def hash_password(password: str) -> str:
     """scrypt$n$r$p$salt$hash, with a fresh 16-byte salt and base64 for salt and hash."""
     salt = secrets.token_bytes(16)
     digest = hashlib.scrypt(password.encode(), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P)
-    b64 = lambda raw: base64.b64encode(raw).decode()  # noqa: E731
-    return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${b64(salt)}${b64(digest)}"
+    salt_b64, digest_b64 = base64.b64encode(salt).decode(), base64.b64encode(digest).decode()
+    return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${salt_b64}${digest_b64}"
 
 
 def verify_password(password: str, stored: str) -> bool:
@@ -109,7 +109,7 @@ class Users:
 
     def session_for(self, user: CurrentUser) -> Dict[str, Any]:
         """What the web layer stores in the cookie; resolve() checks it on every request."""
-        epoch = self._admin_epoch(user.name) if user.from_env else str(self._db_user(user.name).session_epoch)
+        epoch = self._admin_epoch(user.name) if user.from_env else str(self._existing(user.name).session_epoch)
         return {"user": user.name, "epoch": epoch, "iat": int(self._now())}
 
     def resolve(self, session: MutableMapping) -> Optional[CurrentUser]:
@@ -201,12 +201,6 @@ class Users:
             rec = self._db.get_user(normalize_username(username))
         except ValueError:
             rec = None
-        if rec is None:
-            raise ValueError(NO_SUCH_USER_MSG)
-        return rec
-
-    def _db_user(self, name: str) -> UserRecord:
-        rec = self._db.get_user(name)
         if rec is None:
             raise ValueError(NO_SUCH_USER_MSG)
         return rec

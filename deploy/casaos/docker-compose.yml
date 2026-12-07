@@ -164,8 +164,8 @@ services:
       timeout: 5s
       retries: 5
 
-  # JupyterLab on the shared notebook folder. Its notebooks run Spark
-  # locally with their own small budget (INTERACTIVE_SPARK_*), never on the cluster.
+  # JupyterLab on the shared notebook folder. Its notebooks run Spark locally with their own small budget
+  # (INTERACTIVE_SPARK_*), never on the cluster.
   finaimine-workspace:
     <<: *finaimine
     hostname: finaimine-workspace

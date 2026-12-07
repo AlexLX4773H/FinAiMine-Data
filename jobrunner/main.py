@@ -297,7 +297,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     @app.get("/api/whoami")
     def whoami(request: Request):
-        """For JupyterLab (NEW_PLAN_05 Task 10): who the session cookie belongs to."""
+        """For JupyterLab (NEW_PLAN_05): who the session cookie belongs to."""
         user = users.resolve(request.session)
         if user is None:
             return JSONResponse({"detail": "login required"}, status_code=401)

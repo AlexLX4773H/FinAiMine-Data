@@ -9,6 +9,7 @@ from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from markupsafe import Markup
 
 from jobrunner.config import normalize_username
+from jobrunner.db import UserRecord
 from jobrunner.pages import Web
 from jobrunner.users import DB_ROLES, ROLE_LABELS
 
@@ -42,13 +43,16 @@ def register(app: FastAPI, web: Web) -> None:
         except ValueError:
             return False
 
-    def is_shadowed(username: str) -> bool:
-        """True when the .env admin's name is also a DB user's: that row can't log in, so the admin may delete it."""
+    def db_row(username: str) -> Optional[UserRecord]:
         try:
             name = normalize_username(username)
         except ValueError:
-            return False
-        return any(u.username == name for u in users.list())
+            return None
+        return next((u for u in users.list() if u.username == name), None)
+
+    def is_shadowed(username: str) -> bool:
+        """True when the .env admin's name is also a DB user's: that row can't log in, so the admin may delete it."""
+        return db_row(username) is not None
 
     def after(request: Request, failure: Optional[str], name: str = "", cuts_off_jupyter: bool = False):
         """One answer for every action: the page with the error (400), or back to the page (303).
@@ -62,11 +66,8 @@ def register(app: FastAPI, web: Web) -> None:
 
     def was_contributor(username: str) -> bool:
         """JupyterLab trusts a contributor's open tab until it restarts: say so when that role is taken away."""
-        try:
-            name = normalize_username(username)
-        except ValueError:
-            return False
-        return any(u.username == name and u.role == "contributor" for u in users.list())
+        row = db_row(username)
+        return row is not None and row.role == "contributor"
 
     # ------------------------------------------------------------ users (admin)
     @app.get("/users", dependencies=web.need("admin"))

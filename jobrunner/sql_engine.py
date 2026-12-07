@@ -123,7 +123,7 @@ def _scan(sql: str) -> List[tuple]:
 
 def split_statements(sql: str) -> List[str]:
     """The statements in `sql`, without comments, split on ; outside quotes; empty ones dropped."""
-    return [piece[0] for piece in _scan(sql)]
+    return [text for text, _, _ in _scan(sql)]
 
 
 def check_read_only(sql: str) -> List[str]:
@@ -142,7 +142,7 @@ def check_read_only(sql: str) -> List[str]:
             raise ReadOnlyError(READ_ONLY_MESSAGE)
         if keyword in QUERY_KEYWORDS and _WRITE_WORD.search(masked):
             raise ReadOnlyError(READ_ONLY_MESSAGE)
-    return [piece[0] for piece in pieces]
+    return [text for text, _, _ in pieces]
 
 
 # ---------------------------------------------------------------- results

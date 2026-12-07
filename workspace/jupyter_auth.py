@@ -1,5 +1,5 @@
 """
-JupyterLab trusts the job app's login: contributors and the admin only (NEW_PLAN_05 Task 10).
+JupyterLab trusts the job app's login: contributors and the admin only (NEW_PLAN_05).
 
 Browsers send the app's session cookie (finaimine_session) to JupyterLab's port too: cookies are scoped by
 host, not port, and SameSite=Strict counts another port of the same host as the same site.

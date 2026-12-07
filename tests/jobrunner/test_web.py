@@ -205,9 +205,12 @@ READER_NEEDS_WRITER = "Your role (Reader) can't do this. Ask the admin for Write
 
 @pytest.fixture
 def guarded(app):
-    """Routes above reader, so the 403 answers are tested before Task 4 gives the real routes their roles."""
+    """Throwaway routes above reader, so the 403 answers are tested apart from the real routes."""
     need = make_need(app.state.users)
-    ok = lambda: PlainTextResponse("ok")  # noqa: E731
+
+    def ok():
+        return PlainTextResponse("ok")
+
     app.add_api_route("/x/writer", ok, dependencies=need("writer"))
     app.add_api_route("/api/x/writer", ok, dependencies=need("writer"))
     app.add_api_route("/x/admin", ok, dependencies=need("admin"))
