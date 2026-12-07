@@ -42,6 +42,14 @@ def register(app: FastAPI, web: Web) -> None:
         except ValueError:
             return False
 
+    def is_shadowed(username: str) -> bool:
+        """True when the .env admin's name is also a DB user's: that row can't log in, so the admin may delete it."""
+        try:
+            name = normalize_username(username)
+        except ValueError:
+            return False
+        return any(u.username == name for u in users.list())
+
     def after(request: Request, failure: Optional[str], name: str = "", cuts_off_jupyter: bool = False):
         """One answer for every action: the page with the error (400), or back to the page (303).
         Fetches made by htmx (the delete button) get plain text or an HX-Redirect instead."""
@@ -113,7 +121,7 @@ def register(app: FastAPI, web: Web) -> None:
 
     @app.post("/users/{username}/delete", dependencies=web.need("admin", csrf=True))
     def delete_user(request: Request, username: str):
-        if is_admin(username):
+        if is_admin(username) and not is_shadowed(username):  # deleting a shadowed row never touches the .env admin
             return after(request, ENV_ADMIN_MSG)
         cuts_off = was_contributor(username)
         try:

@@ -1,5 +1,13 @@
 """The admin's Users page and everyone's Account page."""
 
+import re
+from dataclasses import replace
+
+from fastapi.testclient import TestClient
+
+from jobrunner.main import create_app
+from jobrunner.users import Users
+
 ENV_ADMIN_MSG = "The admin is set in deploy/casaos/.env."
 MISMATCH_MSG = "The passwords don't match."
 GOOD = "a-good-password-1"
@@ -205,3 +213,42 @@ def test_users_link_only_for_admin(client_as):
 
 def test_users_page_marks_its_nav_entry_active(client_as):
     assert 'href="/users" class="nav-link active" aria-current="page"' in client_as("admin").get("/users").text
+
+
+def shadowed_admin_app(settings, db, fake_queue, fake_scheduler, fake_sql, db_user="bob"):
+    """An app whose .env admin is called `db_user`, which already exists as a DB user (a rename in .env)."""
+    Users(db, settings).create(db_user, "writer", "bob-password-123")
+    env_settings = replace(settings, username=db_user)
+    return env_settings, create_app(env_settings, queue=fake_queue, scheduler=fake_scheduler, db=db,
+                                    sql_engine=fake_sql, start_background=False)
+
+
+def login_as_env_admin(app, settings):
+    client = TestClient(app)
+    token = re.search(r'name="csrf-token" content="([^"]+)"', client.get("/login").text).group(1)
+    r = client.post("/login", data={"username": settings.username, "password": settings.password,
+                                    "csrf_token": token}, follow_redirects=False)
+    assert r.status_code == 303
+    client.csrf = re.search(r'name="csrf-token" content="([^"]+)"', client.get("/").text).group(1)
+    return client
+
+
+def test_a_db_user_shadowed_by_the_env_admin_can_be_deleted(settings, db, fake_queue, fake_scheduler, fake_sql):
+    env_settings, app = shadowed_admin_app(settings, db, fake_queue, fake_scheduler, fake_sql)
+    admin = login_as_env_admin(app, env_settings)
+    assert db.get_user("bob") is not None
+    assert post(admin, "/users/bob/delete").status_code == 303
+    assert db.get_user("bob") is None
+    # nothing is left to shadow, so the admin name is read-only again
+    r = post(admin, "/users/bob/delete")
+    assert r.status_code == 400 and ENV_ADMIN_MSG in r.text
+
+
+def test_a_shadowed_db_user_can_only_be_deleted_not_changed(settings, db, fake_queue, fake_scheduler, fake_sql):
+    env_settings, app = shadowed_admin_app(settings, db, fake_queue, fake_scheduler, fake_sql)
+    admin = login_as_env_admin(app, env_settings)
+    for action, data in (("role", {"role": "reader"}), ("disable", {"disabled": "1"}),
+                         ("password", {"password": GOOD, "confirm": GOOD})):
+        r = post(admin, f"/users/bob/{action}", **data)
+        assert r.status_code == 400 and ENV_ADMIN_MSG in r.text, action
+    assert db.get_user("bob").role == "writer" and not db.get_user("bob").disabled

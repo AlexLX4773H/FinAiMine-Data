@@ -76,6 +76,11 @@ def test_split_strips_comments_and_keeps_strings():
     "SELECT TRANSFORM(a) USING r'cat' FROM t",
     'SELECT TRANSFORM(a) USING R"cat" FROM t',
     "SELECT call_function('java_method', 'a', 'b')",
+    # MAP and the system.builtin namespace, and comments inside the keyword gaps.
+    "FROM t MAP a USING 'cat'",
+    "SELECT system.builtin.java_method('a','b')",
+    "SELECT IDENTIFIER /* c */ ('java_method')('a','b')",
+    "SELECT TRANSFORM(a) USING/**/r'cat' FROM t",
 ])
 def test_blocked_features_are_refused(sql):
     with pytest.raises(BlockedFeatureError, match=re.escape(BLOCKED_MESSAGE)):

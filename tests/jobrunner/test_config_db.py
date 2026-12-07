@@ -75,10 +75,11 @@ def test_password_with_hash_sign_is_kept_whole():
 
 def test_run_roundtrip(db):
     db.insert_run(RunRow(id="r1", job_id="qa_checks", params={"a": "1"}, status="QUEUED",
-                         trigger="manual", queued_at="2026-12-02T13:30:00+00:00", log_path="/x/r1.log"))
+                         trigger="manual", queued_at="2026-12-02T13:30:00+00:00", log_path="/x/r1.log",
+                         started_by="writer1"))
     db.update_run("r1", status="SUCCEEDED", exit_code=0)
     r = db.get_run("r1")
-    assert (r.status, r.exit_code, r.params) == ("SUCCEEDED", 0, {"a": "1"})
+    assert (r.status, r.exit_code, r.params, r.started_by) == ("SUCCEEDED", 0, {"a": "1"}, "writer1")
 
 
 def test_mark_interrupted_fails_active_runs(db):
