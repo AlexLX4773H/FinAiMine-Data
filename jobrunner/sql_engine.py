@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional, Protocol, Set
 
+from jupyter_client.manager import AsyncKernelManager
+
 from jobrunner.config import Settings
 from jobrunner.db import Db
 from jobrunner.hardening import child_env
@@ -187,8 +189,6 @@ class JupyterKernel:
         self._kc = None
 
     async def start(self) -> None:
-        from jupyter_client.manager import AsyncKernelManager
-
         env = child_env()
         env["FINAIMINE_SPARK_ROLE"] = "interactive"
         self._km = AsyncKernelManager(kernel_name="python3")

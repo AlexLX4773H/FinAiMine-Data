@@ -1,11 +1,15 @@
 """Fixtures for the job runner tests."""
 
+import re
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from jobrunner.config import Settings
 from jobrunner.db import Db
+from jobrunner.main import create_app
+from jobrunner.sql_engine import EngineBusy, QueryResult, check_read_only
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEST_PASSWORD = "test-password-123"
@@ -111,8 +115,6 @@ class FakeSqlEngine:
         self.busy = False
 
     async def submit(self, sql, limit, username=None):
-        from jobrunner.sql_engine import EngineBusy, QueryResult, check_read_only
-
         check_read_only(sql)
         if self.busy:
             raise EngineBusy("A query is already running.")
@@ -141,7 +143,7 @@ def fake_sql():
     return FakeSqlEngine()
 
 
-_CSRF_RE = __import__("re").compile(r'name="csrf-token" content="([^"]+)"')
+_CSRF_RE = re.compile(r'name="csrf-token" content="([^"]+)"')
 
 
 def _login(client, password=TEST_PASSWORD, username="admin"):
@@ -167,16 +169,12 @@ def post_with_csrf():
 
 @pytest.fixture
 def app(settings, fake_queue, fake_scheduler, db, fake_sql):
-    from jobrunner.main import create_app
-
     return create_app(settings, queue=fake_queue, scheduler=fake_scheduler, db=db, sql_engine=fake_sql,
                       start_background=False)
 
 
 @pytest.fixture
 def client(app):
-    from fastapi.testclient import TestClient
-
     return TestClient(app)
 
 
@@ -191,7 +189,6 @@ def logged_in(client):
 @pytest.fixture
 def client_as(app, settings):
     """client_as(role): a new client logged in as the admin, or as "<role>1" (created here), with .csrf set."""
-    from fastapi.testclient import TestClient
 
     def make(role):
         if role == "admin":

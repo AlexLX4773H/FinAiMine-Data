@@ -40,6 +40,11 @@ from jobrunner.labels import STATUS_LABELS
 from jobrunner.notebook_view import inspect_job
 from jobrunner.pipelines import run_steps as pipeline_steps
 from jobrunner.pages import Web
+from jobrunner.pages import catalog as catalog_pages
+from jobrunner.pages import job_notebooks as job_notebook_pages
+from jobrunner.pages import notebooks as notebook_pages
+from jobrunner.pages import pipelines as pipelines_pages
+from jobrunner.pages import sql as sql_pages
 from jobrunner.pages import users as users_pages
 from jobrunner.scheduler import format_ist
 from jobrunner.spark_status import fetch_cluster_status
@@ -481,12 +486,6 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     def api_status():
         return {"running": queue.current_run_id, "queue": queue.queue_length,
                 "spark": asdict(fetch_cluster_status(settings.spark_master_ui_url))}
-
-    from jobrunner.pages import catalog as catalog_pages
-    from jobrunner.pages import job_notebooks as job_notebook_pages
-    from jobrunner.pages import notebooks as notebook_pages
-    from jobrunner.pages import pipelines as pipelines_pages
-    from jobrunner.pages import sql as sql_pages
 
     web = Web(settings=settings, db=db, queue=queue, scheduler=scheduler, render=render, templates=templates,
               users=users, need=need, sql_engine=sql_engine)

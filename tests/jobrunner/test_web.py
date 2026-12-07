@@ -7,7 +7,9 @@ from fastapi.responses import PlainTextResponse
 from fastapi.routing import APIRoute
 from itsdangerous import TimestampSigner
 
-from jobrunner.db import RunRow
+from jobrunner.auth import make_need, require_csrf
+from jobrunner.db import RunRow, StepRow
+from jobrunner.users import ROLES
 
 TEST_PASSWORD = "test-password-123"
 _CSRF_RE = re.compile(r'name="csrf-token" content="([^"]+)"')  # as in conftest
@@ -103,8 +105,6 @@ def _target_run(db, settings, run_id, job_id, status="SUCCEEDED", **extra):
 
 
 def test_runs_page_names_pipelines_and_notebooks(logged_in, db, settings):
-    from jobrunner.db import StepRow
-
     pid = db.save_pipeline(None, "My mine", "", [StepRow("job", "qa_checks", {}, 30.0)])
     _target_run(db, settings, "run0000000p1", f"pipeline:{pid}")
     _target_run(db, settings, "run0000000n1", "notebook:My work/a b.ipynb", status="FAILED")
@@ -131,8 +131,6 @@ def test_skipped_status_has_a_label(logged_in, db, settings):
 
 
 def test_status_bar_shows_the_pipeline_step(logged_in, db, settings, fake_queue):
-    from jobrunner.db import StepRow
-
     pid = db.save_pipeline(None, "My mine", "", [StepRow("job", "qa_checks", {}, 30.0)])
     _target_run(db, settings, "run0000000p1", f"pipeline:{pid}", status="RUNNING")
     fake_queue.current_run_id = "run0000000p1"
@@ -190,9 +188,6 @@ def test_login_page_sends_a_logged_in_user_home(logged_in):
 
 
 def test_every_route_goes_through_need(app):
-    from jobrunner.auth import require_csrf
-    from jobrunner.users import ROLES
-
     public = {"/api/health", "/login", "/api/whoami"}
     for route in (r for r in app.routes if isinstance(r, APIRoute)):
         deps = [d.dependency for d in route.dependencies]
@@ -211,8 +206,6 @@ READER_NEEDS_WRITER = "Your role (Reader) can't do this. Ask the admin for Write
 @pytest.fixture
 def guarded(app):
     """Routes above reader, so the 403 answers are tested before Task 4 gives the real routes their roles."""
-    from jobrunner.auth import make_need
-
     need = make_need(app.state.users)
     ok = lambda: PlainTextResponse("ok")  # noqa: E731
     app.add_api_route("/x/writer", ok, dependencies=need("writer"))

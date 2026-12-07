@@ -1,9 +1,11 @@
+import sqlite3
 from pathlib import Path
 
 import pytest
 
+from jobrunner import db as db_module
 from jobrunner.config import load_settings
-from jobrunner.db import RunRow
+from jobrunner.db import MIGRATIONS, SCHEMA, Db, RunRow, StepRow, UserRecord
 
 
 def _run(rid, status="QUEUED", queued_at="2026-12-02T13:30:00+00:00", job_id="qa_checks"):
@@ -144,10 +146,6 @@ INSERT INTO schedules (name, job_id, cron, params_json, enabled) VALUES ('s', 'q
 
 
 def test_migrates_v0_database_without_losing_rows(tmp_path):
-    import sqlite3
-
-    from jobrunner.db import Db
-
     with sqlite3.connect(tmp_path / "old.db") as conn:
         conn.executescript(V0_SCHEMA)
     db = Db(tmp_path / "old.db")
@@ -167,10 +165,6 @@ def test_migrates_v0_database_without_losing_rows(tmp_path):
 
 
 def test_v1_database_migrates_to_v2_and_keeps_runs(tmp_path):
-    import sqlite3
-
-    from jobrunner.db import MIGRATIONS, SCHEMA, Db
-
     path = tmp_path / "v1.db"
     with sqlite3.connect(path) as conn:
         conn.executescript(SCHEMA + MIGRATIONS[1])
@@ -191,8 +185,6 @@ def test_v1_database_migrates_to_v2_and_keeps_runs(tmp_path):
 
 
 def _user(name, **over):
-    from jobrunner.db import UserRecord
-
     fields = dict(username=name, role="reader", password_hash="h", disabled=False, session_epoch=1,
                   created_at="2026-12-07T00:00:00+00:00", updated_at="2026-12-07T00:00:00+00:00")
     return UserRecord(**{**fields, **over})
@@ -214,8 +206,6 @@ def test_user_roundtrip_and_ordering(db):
 
 
 def test_user_table_rules(db):
-    import sqlite3
-
     db.insert_user(_user("amy"))
     with pytest.raises(sqlite3.IntegrityError):
         db.insert_user(_user("amy"))
@@ -276,8 +266,6 @@ def test_mark_interrupted_fails_pipeline_and_step(db):
 
 
 def test_save_pipeline_replaces_steps(db):
-    from jobrunner.db import StepRow
-
     steps = [StepRow("job", "ingest_prices", {"period": "5d"}, 30.0), StepRow("notebook", "a b/c.ipynb", {"x": "1"}, 60.0),
              StepRow("job", "build_silver", {}, 45.0)]
     pid = db.save_pipeline(None, "Daily mine", "My steps", steps)
@@ -290,8 +278,6 @@ def test_save_pipeline_replaces_steps(db):
 
 
 def test_save_pipeline_rejects_a_taken_name_and_keeps_the_old_steps(db):
-    from jobrunner.db import StepRow
-
     first = db.save_pipeline(None, "A", "", [StepRow("job", "qa_checks", {}, 30.0)])
     second = db.save_pipeline(None, "B", "", [StepRow("job", "qa_checks", {}, 30.0)])
     with pytest.raises(ValueError, match="already"):
@@ -303,8 +289,6 @@ def test_save_pipeline_rejects_a_taken_name_and_keeps_the_old_steps(db):
 
 
 def test_delete_pipeline_removes_its_steps(db):
-    from jobrunner.db import StepRow
-
     pid = db.save_pipeline(None, "A", "", [StepRow("job", "qa_checks", {}, 30.0)])
     db.delete_pipeline(pid)
     assert db.get_pipeline(pid) is None and db.get_steps(pid) == [] and db.list_pipelines() == []
@@ -317,8 +301,6 @@ def test_schedules_for_a_target(db):
 
 
 def test_query_history_keeps_the_newest(db, monkeypatch):
-    from jobrunner import db as db_module
-
     monkeypatch.setattr(db_module, "QUERY_HISTORY_KEEP", 3)
     for i in range(5):
         db.add_query(f"SELECT {i}", f"2026-12-02T13:3{i}:00+00:00", 10 * i, i, None)

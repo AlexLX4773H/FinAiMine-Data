@@ -56,7 +56,7 @@ class FakeKernelManager:
 @pytest.mark.anyio
 async def test_sql_kernel_starts_without_secrets(monkeypatch, settings):
     FakeKernelManager.started = []
-    monkeypatch.setattr("jupyter_client.manager.AsyncKernelManager", FakeKernelManager)
+    monkeypatch.setattr("jobrunner.sql_engine.AsyncKernelManager", FakeKernelManager)
     for name in SECRET_ENV:
         monkeypatch.setenv(name, "secret-value")
     await JupyterKernel(settings).start()
