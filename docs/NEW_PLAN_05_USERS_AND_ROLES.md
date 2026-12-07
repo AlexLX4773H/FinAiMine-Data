@@ -48,7 +48,7 @@
 
 ## Review Focus
 
-1. **A password with `#`, `$` or quotes in `.env`** must reach the app unchanged. Templates and README say to wrap it in single quotes. → Task 1 test (`#` kept); Task 11 live check (length 17 in the container, admin login works).
+1. **A password with `#`, `$` or quotes in `.env`** must reach the app unchanged. Templates and README say to wrap it in single quotes. → Task 1 test (`#` kept); Task 11 live check (the password has its full length in the container, admin login works).
 2. **A username typed with capitals or spaces at login** (`" Admin "`) must log in. → Task 3 test.
 3. **An HTMX poll after the session was revoked** (the admin reset the password while the user's tab polls the status bar) must answer `HX-Redirect: /login`, not a broken partial. → Task 3 test.
 4. **An existing v1 database** (runs, schedules, pipelines) must migrate to v2 without losing anything, and old runs show no "by". → Task 2 test.
@@ -86,7 +86,7 @@ The owner wants other people in the app. They are **not fully trusted**, so the 
 |---|---|
 | **Reader** | See every page (jobs, runs + logs, tables, schedules, pipelines, notebook outputs, settings); run read-only SQL; download CSV |
 | **Writer** | Run existing jobs, pipelines and notebooks (with parameters); **Run now** on a schedule; stop runs |
-| **Contributor** | Create, edit and delete pipelines, schedules and notebooks; write code in JupyterLab |
+| **Contributor** | Create, edit and delete pipelines; create and edit schedules (there is no schedule delete route yet); create notebooks and write code in JupyterLab (notebooks are deleted in JupyterLab) |
 | **Admin** (one, from `.env`) | Everything, plus the **Users** page |
 
 Extras the owner approved: every user can change their own password, and runs and SQL queries record who started them.
@@ -146,6 +146,10 @@ Extras the owner approved: every user can change their own password, and runs an
 - The SQL editor blocks every known way to run commands or read files. An unknown Spark trick that runs a command would still run as the app user. A file read alone no longer reveals the admin password or the signing key.
 - There's no email reset, no forced password change at first login, and no audit log beyond "started by".
 
+### Follow-ups
+
+- No schedule delete route yet: a schedule can be created and edited, but not deleted in the UI.
+
 ### Left to the builder
 
 The exact HTML and CSS of the new pages (match `theme.css`), how the Jupyter redirect is wired (`login_handler_class` or similar), and the regexes.
@@ -180,7 +184,7 @@ def test_bad_username_is_refused(bad):
     assert bad not in str(err.value)  # the message names the variable, never the value
 
 def test_password_with_hash_sign_is_kept_whole():
-    assert load_settings({**BASE, "JOBRUNNER_PASSWORD": "finaimineDataLX#1"}).password == "finaimineDataLX#1"
+    assert load_settings({**BASE, "JOBRUNNER_PASSWORD": "<the admin password you chose>"}).password == "<the admin password you chose>"
 ```
 
 - [ ] **Step 2: Run them and check they fail.** Run `python -m pytest tests/jobrunner/test_config_db.py -q`. Expected: the new tests FAIL (`AttributeError: username`).
@@ -737,7 +741,7 @@ Delete `test_short_password_is_refused` from `test_jupyter_config.py`.
   - Troubleshooting: "Locked out: check `JOBRUNNER_USERNAME`/`JOBRUNNER_PASSWORD` in `.env`, then `docker compose up -d`".
   - The Docs table: NEW_PLAN_05.
 - Modify: this file's status line.
-- Local only, never committed: `deploy/casaos/.env` gets `JOBRUNNER_USERNAME=admin` and `JOBRUNNER_PASSWORD='finaimineDataLX#1'`.
+- Local only, never committed: `deploy/casaos/.env` gets `JOBRUNNER_USERNAME=admin` and `JOBRUNNER_PASSWORD='<the admin password you chose>'`.
 
 - [ ] **Step 1: Unit tests on Windows.** Run `python -m pytest -q`. Expected: all PASS.
 - [ ] **Step 2: Set your `.env`** to the two values above. Run `git status --short`; expected: `.env` not listed.
@@ -745,7 +749,7 @@ Delete `test_short_password_is_refused` from `test_jupyter_config.py`.
 - [ ] **Step 4: Tests in the image.** Run `docker compose run --rm pipeline python -m pytest -q -m "spark or not spark"`. Expected: all PASS, including `tests/workspace/test_sql_kernel_hardening.py`.
 - [ ] **Step 5: Live checks** (curl with a cookie jar, plus a look in the browser). Expected results:
   - `docker run --rm finaimine-data ls -a /app/deploy/casaos` lists no `.env*` except the two examples.
-  - `docker compose exec finaimine-jobs python -c "import os;print(len(os.environ['JOBRUNNER_PASSWORD']))"` → `17`. Logging in as `admin` / `finaimineDataLX#1` → 303 to `/`.
+  - `docker compose exec finaimine-jobs python -c "import os;print(len(os.environ['JOBRUNNER_PASSWORD']))"` → the password's length. Logging in as `admin` / `<the admin password you chose>` → 303 to `/`.
   - Create `reader1`, `writer1` and `contributor1` on `/users`. The reader gets 403 on `POST /jobs/spark_smoke_test/run`. The writer runs it, and the run shows "by writer1" and Succeeded. The contributor creates a schedule.
   - In the SQL editor, the reader gets the block message for `SELECT TRANSFORM(1) USING 'cat'`, `SELECT java_method('java.lang.System','getProperty','user.name')`, `SELECT IDENTIFIER('java_'||'method')('a','b')`, ``SELECT * FROM text.`/proc/1/environ` `` and ``SELECT * FROM text.`README.md` ``; for the last two the message comes from Spark. `SELECT 1` works.
   - A notebook run (contributor) of a notebook that prints `os.environ.get('JOBRUNNER_SECRET_KEY','absent')`, tries `open('/proc/1/environ').read()`, and uses `spark.range(1).count()`: prints `absent`, gets PermissionError, and the count is `1`.

@@ -68,7 +68,7 @@ def test_bad_username_is_refused(bad):
 
 
 def test_password_with_hash_sign_is_kept_whole():
-    assert load_settings({**BASE, "JOBRUNNER_PASSWORD": "finaimineDataLX#1"}).password == "finaimineDataLX#1"
+    assert load_settings({**BASE, "JOBRUNNER_PASSWORD": "not-a-real-pw#123"}).password == "not-a-real-pw#123"
 
 
 def test_run_roundtrip(db):
