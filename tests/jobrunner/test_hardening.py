@@ -1,13 +1,16 @@
 """Children of the job app never see the login secrets; the app's own environment stays unreadable."""
 
+import logging
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
-
-from jobrunner.hardening import SECRET_ENV, child_env, make_non_dumpable
+from jobrunner.hardening import SECRET_ENV, child_env, make_non_dumpable, pid1_owned_by_root
+from jobrunner.main import create_app
 from jobrunner.sql_engine import JupyterKernel
 
 
@@ -94,3 +97,67 @@ def test_a_non_dumpable_parent_hides_its_environment_from_its_children_only():
     ])
     out = subprocess.run([sys.executable, "-c", parent], capture_output=True, text=True, check=True).stdout
     assert out.strip() == "denied"
+
+
+def test_pid1_owned_by_root_is_unknown_off_linux(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert pid1_owned_by_root() is None
+
+
+@pytest.mark.parametrize("uid, expected", [(0, True), (1000, False)])
+def test_pid1_owned_by_root_reads_the_owner_of_proc_1(monkeypatch, uid, expected):
+    seen = []
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "stat", lambda path: seen.append(path) or SimpleNamespace(st_uid=uid))
+    assert pid1_owned_by_root() is expected
+    assert seen == ["/proc/1"]
+
+
+def test_pid1_owned_by_root_is_unknown_when_proc_cannot_be_read(monkeypatch):
+    def refuse(path):
+        raise OSError("no /proc")
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "stat", refuse)
+    assert pid1_owned_by_root() is None
+
+
+class IdleBackground:
+    """A queue, scheduler and SQL engine that start and stop without doing anything."""
+
+    async def start(self):
+        pass
+
+    async def stop(self):
+        pass
+
+    def shutdown(self):
+        pass
+
+
+class IdleScheduler(IdleBackground):
+    def start(self):
+        pass
+
+
+def start_app_in_the_background(settings, db):
+    idle = IdleBackground()
+    app = create_app(settings, queue=idle, scheduler=IdleScheduler(), db=db, sql_engine=idle, start_background=True)
+    with TestClient(app):
+        pass
+
+
+def test_startup_warns_when_pid_1_is_not_root(monkeypatch, caplog, settings, db):
+    monkeypatch.setattr("jobrunner.main.pid1_owned_by_root", lambda: False)
+    with caplog.at_level(logging.WARNING, logger="jobrunner.main"):
+        start_app_in_the_background(settings, db)
+    (warning,) = [r.getMessage() for r in caplog.records if "PID 1" in r.getMessage()]
+    assert "/proc/1/environ" in warning and "casaos-app.yml" in warning and 'user: "0:0"' in warning
+
+
+@pytest.mark.parametrize("owned_by_root", [True, None])
+def test_startup_is_quiet_when_pid_1_is_root_or_unknown(monkeypatch, caplog, settings, db, owned_by_root):
+    monkeypatch.setattr("jobrunner.main.pid1_owned_by_root", lambda: owned_by_root)
+    with caplog.at_level(logging.WARNING, logger="jobrunner.main"):
+        start_app_in_the_background(settings, db)
+    assert not [r for r in caplog.records if "PID 1" in r.getMessage()]

@@ -34,7 +34,7 @@ from jobrunner.auth import (WRONG_LOGIN_MSG, LoginRateLimiter, LoginRequired, Ro
 from jobrunner.config import Settings, load_settings
 from jobrunner import targets
 from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
-from jobrunner.hardening import make_non_dumpable
+from jobrunner.hardening import make_non_dumpable, pid1_owned_by_root
 from jobrunner.jobs import JOBS, VIEWS, available_jobs, groups_for_view, validate_params
 from jobrunner.labels import STATUS_LABELS
 from jobrunner.notebook_view import inspect_job
@@ -190,6 +190,10 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         if start_background:
             if sys.platform.startswith("linux") and not make_non_dumpable():
                 logger.warning("Could not mark the app non-dumpable; its environment may be readable by its children.")
+            if pid1_owned_by_root() is False:
+                logger.warning("PID 1 isn't root-owned, so jobs and notebooks can read the login secrets from "
+                               "/proc/1/environ. Fix: on CasaOS, re-import casaos-app.yml (Route A); in compose, "
+                               'set user: "0:0" on finaimine-jobs.')
             await queue.start()
             scheduler.start()
             await sql_engine.start()

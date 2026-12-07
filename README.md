@@ -149,7 +149,7 @@ cd /DATA/AppData/finaimine-src/deploy/casaos
 cp .env.example .env
 nano .env      # SERVER_HOST = the LAN IP; JOBRUNNER_USERNAME; JOBRUNNER_PASSWORD (12+ characters); JOBRUNNER_SECRET_KEY = the secret
 docker compose up -d
-docker compose ps   # after a minute, all four services show "healthy"
+docker compose ps   # after a minute, all five services show "healthy"
 ```
 
 `FINAIMINE_PROFILE=server-12g` in `.env` already sizes Spark for 12 GB / 4 cores. `.env` is git-ignored, so it never goes to GitHub. Containers started this way may show in the CasaOS dashboard with fewer controls; manage them with the commands in this README.
@@ -203,10 +203,12 @@ cd /DATA/AppData/finaimine-src && git pull
 docker build -f docker/Dockerfile -t finaimine-data .
 ```
 
-- **Route A:** open the FinAiMine app's settings in CasaOS and save. CasaOS re-creates the containers from the new image. If your CasaOS version doesn't, re-create them from the folder where CasaOS keeps each app's compose file: `sudo ls /var/lib/casaos/apps` shows the folder, then run `sudo docker compose up -d --force-recreate` inside it.
+- **Route A:** open the FinAiMine app's settings in CasaOS and save. CasaOS re-creates the containers from the new image. **This version also needs a changed app definition (see the next paragraph), so a plain save isn't enough.** If your CasaOS version doesn't, re-create them from the folder where CasaOS keeps each app's compose file: `sudo ls /var/lib/casaos/apps` shows the folder, then run `sudo docker compose up -d --force-recreate` inside it.
 - **Route B:** `cd deploy/casaos && docker compose up -d`.
 
-An `.env` or CasaOS app made before the sizing profiles existed keeps working unchanged: its explicit `SPARK_*` values (and the old worker command's `--cores 3 --memory 4g`) still win. Re-importing `casaos-app.yml` is optional; it makes the worker's cores and memory editable in the CasaOS form.
+An `.env` or CasaOS app made before the sizing profiles existed keeps working unchanged: its explicit `SPARK_*` values (and the old worker command's `--cores 3 --memory 4g`) still win. Re-importing `casaos-app.yml` is only optional for that.
+
+**Upgrading to the users-and-roles version on Route A requires re-importing `casaos-app.yml`, with your values kept** (the user name, password, secret key, server IP and API keys from step 3 of Route A). Saving the old app keeps its old definition, and with it two gaps: `finaimine-jobs` doesn't run PID 1 as root, so every job and notebook can read the login secrets from `/proc/1/environ`, and `finaimine-workspace` still has `JOBRUNNER_PASSWORD` in its environment. If you'd rather edit by hand, add `user: "0:0"` to `finaimine-jobs` and remove `JOBRUNNER_PASSWORD` from `finaimine-workspace`. The job app logs a warning at startup ("PID 1 isn't root-owned") while the gap is open. Route B (compose) picks both changes up on its own with `docker compose up -d`.
 
 ### Other everyday tasks
 
@@ -364,7 +366,9 @@ Each role includes everything the roles above it in this table can do:
 
 **Adding a user.** Log in as the admin, open **Users**, and fill in the user name (3 to 32 characters: a to z, 0 to 9, dot, underscore, hyphen), the role and a password (12 to 256 characters, typed twice). On the same page the admin can change a role, reset a password, disable or delete a user. Every user can change their own password on the **Account** page (top bar). Runs and SQL queries show who started them ("by *name*").
 
-**Give Contributor only to people you'd trust as admin.** A contributor's notebooks, pipelines and JupyterLab code run as the app's own user, so they can get around every other role. Readers and writers can't run code except in the SQL editor, which is locked down for them.
+**A password with special characters.** In `.env`, wrap a `JOBRUNNER_PASSWORD` that contains `#`, `$` or quotes in single quotes (`JOBRUNNER_PASSWORD='your#password'`), and don't use a single quote (`'`) inside it.
+
+**Give Contributor only to people you'd trust as admin.** A contributor's notebooks, pipelines and JupyterLab code run as the app's own user, so they can get around every other role. Readers and writers can't run code of their own (writers run existing jobs and notebooks; the SQL editor is locked down for them).
 
 **Known limits:**
 - A contributor can run any code as the app user, so they could get around the roles.
