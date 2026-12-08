@@ -19,6 +19,7 @@ env/
 # IDE
 .vscode/
 .idea/
+.vs/
 *.swp
 *.swo
 *~
@@ -91,6 +92,12 @@ deploy/casaos/_local/
 credentials.json
 secrets/
 
-# AI assistant / workflow scratch
+# Other tool caches
+.ruff_cache/
+.cache/
+.coverage.*
+*.tmp
+
+# AI assistant / workflow scratch (local settings, locks, plans)
 .superpowers/
-.claude/settings.local.json
+.claude/

@@ -20,4 +20,14 @@ docs
 deploy/casaos/_local
 *.log
 .superpowers
+.claude
 .pytest_cache
+.mypy_cache
+.ruff_cache
+.vscode
+.idea
+.vs
+# Local Spark scratch from running outside Docker
+.ivy2
+spark-warehouse
+metastore_db
