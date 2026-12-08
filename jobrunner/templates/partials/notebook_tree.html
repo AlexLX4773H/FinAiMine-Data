@@ -10,6 +10,7 @@
     <div class="nb-folder-head">
       <button type="button" class="folder-toggle" aria-expanded="false">{{ child.name }}</button>
       <span class="folder-summary">{{ count(child) }}</span>
+      <a class="btn btn-ghost btn-sm nb-folder-zip" href="/notebooks/export.zip?folder={{ child.rel|urlencode }}" download title="Export {{ child.name }} as .zip">⤓ .zip</a>
     </div>
     <div class="folder-body">{{ folder_tree(child) }}</div>
   </div>
@@ -43,6 +44,8 @@
         </div>
       </details>
       {% endif %}
+      <a class="btn btn-ghost btn-sm" href="/notebooks/export?path={{ n.rel|urlencode }}" download title="Export {{ n.name }}"
+         aria-label="Export {{ n.name }}">⤓ Export</a>
       <a class="btn btn-ghost btn-sm" href="/runs?job={{ target|urlencode }}" title="Runs of this notebook"
          aria-label="Runs of {{ n.name }}">≡ Runs</a>
     </span>

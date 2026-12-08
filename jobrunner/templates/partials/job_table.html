@@ -1,5 +1,5 @@
 <thead>
-  <tr><th class="dot-col"><span class="sr-only">State</span></th><th>Job</th><th>Last run</th><th>Duration</th><th>Status</th><th class="actions-col">Actions</th></tr>
+  <tr><th class="dot-col" data-nosort><span class="sr-only">State</span></th><th>Job</th><th>Last run</th><th>Duration</th><th>Status</th><th class="actions-col" data-nosort>Actions</th></tr>
 </thead>
 {% for g in groups %}
 <tbody class="folder{{ '' if collapsible else ' is-open' }}"{% if collapsible %} data-folder="{{ view }}:{{ g.slug }}"{% endif %}>
@@ -38,13 +38,19 @@
         {% if 'skip_news' in spec.params %}
         <label class="check"><input type="checkbox" name="skip_news" value="on"> Skip news</label>
         {% endif %}
+        {% if 'backup_before' in spec.params %}
+        <label class="check"><input type="checkbox" name="backup_before" value="on"> Backup before drop</label>
+        {% endif %}
+        {% if 'restore_after' in spec.params %}
+        <label class="check"><input type="checkbox" name="restore_after" value="on"> Restore after create</label>
+        {% endif %}
         <button class="btn btn-primary btn-sm">▶ Run with options</button>
       </form>
     </details>
     {% endif %}
   </td>
-  <td class="nowrap">{{ run.queued_at|when if run else 'never' }}</td>
-  <td class="nowrap">{{ run|duration if run else '—' }}</td>
+  <td class="nowrap" data-sort="{{ run.queued_at if run else '' }}">{{ run.queued_at|when if run else 'never' }}</td>
+  <td class="nowrap" data-sort="{{ run|duration_s if run else '' }}">{{ run|duration if run else '—' }}</td>
   <td class="nowrap">{% if run %}{{ status_label(run.status) }}{% else %}<span class="muted">—</span>{% endif %}</td>
   <td class="actions-col nowrap">
     {% if can('writer') %}

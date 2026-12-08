@@ -132,6 +132,7 @@ SPARK_SQL_WAREHOUSE_DIR = os.getenv("SPARK_SQL_WAREHOUSE_DIR", "").strip() or _D
 BRONZE_DIR = DELTA_WAREHOUSE_PATH / "bronze"
 SILVER_DIR = DELTA_WAREHOUSE_PATH / "silver"
 GOLD_DIR = DELTA_WAREHOUSE_PATH / "gold"
+BACKUP_WAREHOUSE_PATH = _env_path("BACKUP_WAREHOUSE_PATH", str(DELTA_WAREHOUSE_PATH / "_backup"))
 ARTIFACTS_DIR = _env_path("ARTIFACTS_DIR", str(Path("artifacts") / "models"))
 
 TABLE_PATHS = {
@@ -148,6 +149,11 @@ TABLE_PATHS = {
     "gold_sentiment_agg": str(GOLD_DIR / "sentiment_agg"),
     "gold_predictions": str(GOLD_DIR / "predictions"),
     "gold_portfolio_summary": str(GOLD_DIR / "portfolio_summary"),
+}
+
+BACKUP_TABLE_PATHS = {
+    f"backup_{key}": str(BACKUP_WAREHOUSE_PATH / key.split("_", 1)[0] / key.split("_", 1)[1])
+    for key in TABLE_PATHS
 }
 
 for p in [BRONZE_DIR, SILVER_DIR, GOLD_DIR, ARTIFACTS_DIR]:

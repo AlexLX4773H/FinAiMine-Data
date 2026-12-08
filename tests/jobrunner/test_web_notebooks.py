@@ -171,3 +171,98 @@ def test_app_start_seeds_an_empty_notebook_folder(settings, fake_queue, fake_sch
     with TestClient(app):
         pass
     assert (settings.notebooks_dir / nbs.EXAMPLE_NOTEBOOK.name).is_file()
+
+
+def test_export_single_and_zip_notebooks(logged_in, settings):
+    import io
+    import zipfile
+
+    import nbformat
+
+    write_nb(settings, "My work/Ölpreis analyse.ipynb", "oil")
+    write_nb(settings, "top.ipynb", "top")
+
+    r = logged_in.get("/notebooks/export", params={"path": "My work/Ölpreis analyse.ipynb"})
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("application/x-ipynb+json")
+    assert "UTF-8''" in r.headers["content-disposition"]
+    nbformat.validate(nbformat.reads(r.text, as_version=4))
+
+    z_all = logged_in.get("/notebooks/export.zip")
+    assert z_all.status_code == 200 and z_all.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(z_all.content), "r") as zf:
+        assert sorted(zf.namelist()) == ["My work/Ölpreis analyse.ipynb", "top.ipynb"]
+
+    z_sub = logged_in.get("/notebooks/export.zip", params={"folder": "My work"})
+    assert z_sub.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(z_sub.content), "r") as zf:
+        assert zf.namelist() == ["Ölpreis analyse.ipynb"]
+
+    assert logged_in.get("/notebooks/export", params={"path": "../evil.ipynb"}).status_code == 404
+    assert logged_in.get("/notebooks/export.zip", params={"folder": "../evil"}).status_code == 404
+
+
+def test_import_ipynb_and_zip_notebooks(logged_in, settings):
+    import io
+    import zipfile
+
+    nb_bytes = json.dumps(nbs.new_notebook_json("imported")).encode("utf-8")
+    (settings.notebooks_dir / "Research").mkdir()
+
+    # Auto-rename when overwrite is off
+    r1 = logged_in.post(
+        "/notebooks/import",
+        data={"csrf_token": logged_in.csrf, "folder": "Research"},
+        files=[("files", ("alpha.ipynb", nb_bytes, "application/json"))],
+        follow_redirects=False,
+    )
+    assert r1.status_code == 303 and r1.headers["location"] == "/notebooks?imported=1"
+    r2 = logged_in.post(
+        "/notebooks/import",
+        data={"csrf_token": logged_in.csrf, "folder": "Research"},
+        files=[("files", ("alpha.ipynb", nb_bytes, "application/json"))],
+        follow_redirects=False,
+    )
+    assert r2.status_code == 303
+    assert (settings.notebooks_dir / "Research" / "alpha.ipynb").is_file()
+    assert (settings.notebooks_dir / "Research" / "alpha-2.ipynb").is_file()
+
+    # Overwrite when checked
+    updated = json.dumps(nbs.new_notebook_json("updated-title")).encode("utf-8")
+    r3 = logged_in.post(
+        "/notebooks/import",
+        data={"csrf_token": logged_in.csrf, "folder": "Research", "overwrite": "on"},
+        files=[("files", ("alpha.ipynb", updated, "application/json"))],
+        follow_redirects=False,
+    )
+    assert r3.status_code == 303
+    assert "updated-title" in (settings.notebooks_dir / "Research" / "alpha.ipynb").read_text(encoding="utf-8")
+
+    # Zip import
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w") as zf:
+        zf.writestr("Nested/beta.ipynb", nb_bytes)
+    rz = logged_in.post(
+        "/notebooks/import",
+        data={"csrf_token": logged_in.csrf, "folder": ""},
+        files=[("files", ("bundle.zip", zbuf.getvalue(), "application/zip"))],
+        follow_redirects=False,
+    )
+    assert rz.status_code == 303 and (settings.notebooks_dir / "Nested" / "beta.ipynb").is_file()
+
+    # Bad upload + CSRF + role checks
+    bad = logged_in.post(
+        "/notebooks/import",
+        data={"csrf_token": logged_in.csrf, "folder": ""},
+        files=[("files", ("evil.py", b"print(1)", "text/plain"))],
+        follow_redirects=False,
+    )
+    assert bad.status_code == 400 and "unsupported file type" in bad.text
+    assert logged_in.post(
+        "/notebooks/import",
+        data={"folder": ""},
+        files=[("files", ("x.ipynb", nb_bytes, "application/json"))],
+        follow_redirects=False,
+    ).status_code == 403
+    assert "Imported 2 notebooks." in logged_in.get("/notebooks?imported=2").text
+    assert "Imported" not in logged_in.get("/notebooks?imported=<b>bad</b>").text

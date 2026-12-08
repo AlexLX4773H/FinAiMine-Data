@@ -108,7 +108,171 @@
     saveFolderIds(ids);
   });
   document.body.addEventListener("htmx:afterSwap", function (event) {
-    initFolders(event.detail && event.detail.target ? event.detail.target : document);
+    var target = event.detail && event.detail.target ? event.detail.target : document;
+    initFolders(target);
+    initSortables(target);
+  });
+
+  // Table sorting: any table[data-sortable] or .nb-html table. 1st click ascending, 2nd click descending.
+  var sortStateById = {};
+  var _NUM_RE = /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+  var _NUMERIC_SPARK = /^(?:tinyint|smallint|int|integer|bigint|long|short|byte|float|double|decimal\b)/i;
+
+  function cellSortValue(cell) {
+    if (!cell) return null;
+    if (cell.getAttribute("data-sort-null") === "1") return null;
+    var raw = cell.hasAttribute("data-sort") ? cell.getAttribute("data-sort") : cell.textContent;
+    var text = (raw || "").trim();
+    if (!text || text === "—") return null;
+    return text;
+  }
+
+  function parseNumeric(text) {
+    var cleaned = text.replace(/,/g, "");
+    if (!_NUM_RE.test(text) && !_NUM_RE.test(cleaned)) return NaN;
+    var n = Number(cleaned);
+    return isFinite(n) ? n : NaN;
+  }
+
+  function collectGroups(tbody) {
+    var isFolder = tbody.classList.contains("folder");
+    var rows = Array.prototype.slice.call(tbody.children);
+    var pinned = [];
+    var groups = [];
+    for (var i = 0; i < rows.length; i++) {
+      var tr = rows[i];
+      if (isFolder && tr.classList.contains("folder-head")) {
+        pinned.push(tr);
+        continue;
+      }
+      if (tr.classList.contains("preview-row")) {
+        if (groups.length) groups[groups.length - 1].extra.push(tr);
+        continue;
+      }
+      if (tr.children.length === 1 && (tr.children[0].colSpan || 1) > 1) {
+        pinned.push(tr);
+        continue;
+      }
+      if (!tr.hasAttribute("data-orig-idx")) tr.setAttribute("data-orig-idx", String(i));
+      groups.push({ row: tr, extra: [] });
+    }
+    return { pinned: pinned, groups: groups };
+  }
+
+  function isColumnNumeric(table, th, colIndex) {
+    var colType = (th.getAttribute("data-col-type") || "").trim();
+    if (_NUMERIC_SPARK.test(colType)) return true;
+    var tbodies = table.tBodies;
+    var seen = 0;
+    for (var t = 0; t < tbodies.length; t++) {
+      var groups = collectGroups(tbodies[t]).groups;
+      for (var i = 0; i < groups.length; i++) {
+        var val = cellSortValue(groups[i].row.children[colIndex]);
+        if (val === null) continue;
+        seen++;
+        if (isNaN(parseNumeric(val))) return false;
+      }
+    }
+    return seen > 0;
+  }
+
+  function applySort(table, colIndex, dir) {
+    var headRow = table.tHead && table.tHead.rows[0];
+    if (!headRow) return;
+    var ths = headRow.children;
+    var activeTh = ths[colIndex];
+    if (!activeTh) return;
+    for (var i = 0; i < ths.length; i++) {
+      var ind = ths[i].querySelector(".sort-ind");
+      if (i === colIndex) {
+        ths[i].setAttribute("aria-sort", dir);
+        if (ind) ind.textContent = dir === "ascending" ? "▲" : "▼";
+      } else {
+        ths[i].removeAttribute("aria-sort");
+        if (ind) ind.textContent = "";
+      }
+    }
+    var numeric = isColumnNumeric(table, activeTh, colIndex);
+    var sign = dir === "ascending" ? 1 : -1;
+    var tbodies = table.tBodies;
+    for (var t = 0; t < tbodies.length; t++) {
+      var tbody = tbodies[t];
+      var parsed = collectGroups(tbody);
+      if (parsed.groups.length < 2) continue;
+      parsed.groups.sort(function (a, b) {
+        var va = cellSortValue(a.row.children[colIndex]);
+        var vb = cellSortValue(b.row.children[colIndex]);
+        if (va === null && vb === null) return Number(a.row.getAttribute("data-orig-idx")) - Number(b.row.getAttribute("data-orig-idx"));
+        if (va === null) return 1;
+        if (vb === null) return -1;
+        var cmp = 0;
+        if (numeric) {
+          var na = parseNumeric(va);
+          var nb = parseNumeric(vb);
+          if (!isNaN(na) && !isNaN(nb)) cmp = na - nb;
+          else cmp = va.localeCompare(vb, undefined, { numeric: true, sensitivity: "base" });
+        } else {
+          cmp = va.localeCompare(vb, undefined, { numeric: true, sensitivity: "base" });
+        }
+        if (cmp !== 0) return cmp * sign;
+        return Number(a.row.getAttribute("data-orig-idx")) - Number(b.row.getAttribute("data-orig-idx"));
+      });
+      for (var p = 0; p < parsed.pinned.length; p++) tbody.appendChild(parsed.pinned[p]);
+      for (var g = 0; g < parsed.groups.length; g++) {
+        tbody.appendChild(parsed.groups[g].row);
+        for (var e = 0; e < parsed.groups[g].extra.length; e++) {
+          tbody.appendChild(parsed.groups[g].extra[e]);
+        }
+      }
+    }
+  }
+
+  function enhanceTable(table) {
+    if (!table.tHead || !table.tHead.rows.length) return;
+    var headRow = table.tHead.rows[0];
+    var ths = headRow.children;
+    for (var i = 0; i < ths.length; i++) {
+      var th = ths[i];
+      if (th.hasAttribute("data-nosort") || (th.colSpan || 1) > 1 || (th.rowSpan || 1) > 1) continue;
+      if (th.querySelector(".sort-btn") || !th.textContent.trim()) continue;
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "sort-btn";
+      while (th.firstChild) btn.appendChild(th.firstChild);
+      var ind = document.createElement("span");
+      ind.className = "sort-ind";
+      ind.setAttribute("aria-hidden", "true");
+      btn.appendChild(ind);
+      th.appendChild(btn);
+    }
+    if (table.id && sortStateById[table.id]) {
+      var st = sortStateById[table.id];
+      applySort(table, st.col, st.dir);
+    }
+  }
+
+  function initSortables(root) {
+    var scope = root || document;
+    var tables = [];
+    if (scope.matches && (scope.matches("table[data-sortable]") || scope.matches(".nb-html table"))) {
+      tables.push(scope);
+    }
+    var found = scope.querySelectorAll("table[data-sortable], .nb-html table");
+    for (var i = 0; i < found.length; i++) tables.push(found[i]);
+    for (var j = 0; j < tables.length; j++) enhanceTable(tables[j]);
+  }
+
+  document.body.addEventListener("click", function (event) {
+    var btn = event.target.closest ? event.target.closest(".sort-btn") : null;
+    if (!btn) return;
+    var th = btn.closest("th");
+    var table = btn.closest("table");
+    if (!th || !table || !th.parentElement) return;
+    var colIndex = Array.prototype.indexOf.call(th.parentElement.children, th);
+    if (colIndex < 0) return;
+    var nextDir = th.getAttribute("aria-sort") === "ascending" ? "descending" : "ascending";
+    if (table.id) sortStateById[table.id] = { col: colIndex, dir: nextDir };
+    applySort(table, colIndex, nextDir);
   });
 
   // Copy buttons: data-copy="#id" copies that element's text. Plain-http LAN pages have no
@@ -207,6 +371,7 @@
   });
 
   initFolders(document);
+  initSortables(document);
   var log = document.querySelector("#log[data-stream]");
   if (log) startStream(log);
   var polled = document.querySelectorAll("[data-poll]");

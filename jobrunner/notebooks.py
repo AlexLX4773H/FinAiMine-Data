@@ -4,17 +4,22 @@ resolved here, and only paths that stay inside the folder are accepted. Also the
 notebooks and folders, copies, and seeding the example notebook into an empty folder.
 """
 
+import io
 import re
 import shutil
+import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import nbformat
 
 EXAMPLE_NOTEBOOK = Path(__file__).resolve().parents[1] / "workspace" / "examples" / "Getting started.ipynb"
 _NAME_RE = re.compile(r"^[\w][\w .()\-]{0,80}$")
+MAX_NOTEBOOK_BYTES = 25 * 1024 * 1024
+MAX_ZIP_FILES = 200
+MAX_ZIP_TOTAL_BYTES = 50 * 1024 * 1024
 
 
 @dataclass
@@ -219,3 +224,114 @@ def seed(root: Path, example: Path) -> bool:
         return False
     shutil.copyfile(example, root / Path(example).name)
     return True
+
+
+def _clean_notebook_stem(filename: str) -> str:
+    base = PurePosixPath((filename or "").replace("\\", "/")).name.strip()
+    if not base.lower().endswith(".ipynb"):
+        raise ValueError(f"not a notebook (.ipynb): {filename!r}")
+    return _valid_name(base[: -len(".ipynb")], "notebook")
+
+
+def validate_notebook_bytes(data: bytes, filename: str) -> Dict[str, Any]:
+    """Validate uploaded .ipynb bytes (size limit, UTF-8, nbformat v4 schema) and return notebook dict."""
+    if len(data) > MAX_NOTEBOOK_BYTES:
+        raise ValueError(f"{filename} exceeds the {MAX_NOTEBOOK_BYTES // (1024 * 1024)} MB limit")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(f"{filename} must be UTF-8 encoded") from None
+    try:
+        nb = nbformat.reads(text, as_version=4)
+        nbformat.validate(nb)
+    except Exception as e:
+        raise ValueError(f"{filename} is not a valid Jupyter notebook: {e}") from None
+    return nb
+
+
+def save_imported_notebook(
+    root: Path,
+    folder_rel: str,
+    filename: str,
+    nb: Dict[str, Any],
+    *,
+    overwrite: bool = False,
+) -> str:
+    """Save a validated notebook dict into folder_rel, auto-renaming unless overwrite=True."""
+    stem = _clean_notebook_stem(filename)
+    if not overwrite:
+        return copy_into(root, folder_rel, f"{stem}.ipynb", nb)
+    folder = resolve_folder(root, folder_rel, must_exist=False)
+    folder.mkdir(parents=True, exist_ok=True)
+    clean_folder = "" if folder.resolve() == Path(root).resolve() else _rel(root, folder)
+    rel = f"{clean_folder}/{stem}.ipynb" if clean_folder else f"{stem}.ipynb"
+    path = resolve_notebook(root, rel, must_exist=False)
+    text = nbformat.writes(nbformat.from_dict(nb))
+    path.write_text(text, encoding="utf-8")
+    return rel
+
+
+def export_zip_bytes(root: Path, folder_rel: str = "") -> bytes:
+    """Create an in-memory .zip containing every visible .ipynb under folder_rel."""
+    folder = resolve_folder(root, folder_rel)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for rel in list_notebooks(folder):
+            src = (folder / rel).resolve()
+            if src.is_symlink() or not src.is_relative_to(folder):
+                continue
+            zf.write(src, arcname=rel)
+    return buf.getvalue()
+
+
+def import_zip_bytes(
+    root: Path,
+    folder_rel: str,
+    data: bytes,
+    *,
+    overwrite: bool = False,
+) -> List[str]:
+    """Validate and import .ipynb entries from a .zip archive into folder_rel."""
+    if len(data) > MAX_ZIP_TOTAL_BYTES:
+        raise ValueError(f"zip archive exceeds the {MAX_ZIP_TOTAL_BYTES // (1024 * 1024)} MB limit")
+    base_folder = (folder_rel or "").strip("/")
+    if base_folder:
+        resolve_folder(root, base_folder, must_exist=False)
+
+    staged: List[Tuple[str, str, Dict[str, Any]]] = []
+    total_bytes = 0
+    try:
+        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                member = info.filename.replace("\\", "/")
+                if not member or "\x00" in member or ":" in member or member.startswith("/"):
+                    raise ValueError(f"invalid zip entry path: {info.filename!r}")
+                pure = PurePosixPath(member)
+                if any(part in ("..", ".") for part in pure.parts):
+                    raise ValueError(f"invalid zip entry path: {info.filename!r}")
+                if pure.parts[0] == "__MACOSX" or any(part.startswith(".") for part in pure.parts):
+                    continue
+                if pure.suffix.lower() != ".ipynb":
+                    continue
+                if len(staged) >= MAX_ZIP_FILES:
+                    raise ValueError(f"zip archive has more than {MAX_ZIP_FILES} notebooks")
+                raw = zf.read(info)
+                total_bytes += len(raw)
+                if total_bytes > MAX_ZIP_TOTAL_BYTES:
+                    raise ValueError(f"uncompressed zip contents exceed {MAX_ZIP_TOTAL_BYTES // (1024 * 1024)} MB")
+                sub_parts = [_valid_name(part, "folder") for part in pure.parts[:-1]]
+                target_folder = "/".join(([base_folder] if base_folder else []) + sub_parts)
+                nb = validate_notebook_bytes(raw, pure.name)
+                staged.append((target_folder, pure.name, nb))
+    except zipfile.BadZipFile:
+        raise ValueError("invalid zip archive") from None
+
+    if not staged:
+        raise ValueError("zip archive contains no .ipynb notebooks")
+
+    return [
+        save_imported_notebook(root, target_folder, filename, nb, overwrite=overwrite)
+        for target_folder, filename, nb in staged
+    ]

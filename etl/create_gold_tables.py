@@ -1,0 +1,146 @@
+"""
+Gold medallion Spark SQL table definitions: drops old Gold tables and creates new ones.
+"""
+
+import argparse
+import logging
+import sys
+
+from etl.table_ddl import TableDDL, recreate_medallion_tables
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+
+GOLD_DDLS = (
+    TableDDL(
+        key="gold_stock_features",
+        partition_by=("ticker",),
+        columns=(
+            ("ticker", "STRING"),
+            ("date", "STRING"),
+            ("open", "DOUBLE"),
+            ("high", "DOUBLE"),
+            ("low", "DOUBLE"),
+            ("close", "DOUBLE"),
+            ("adj_close", "DOUBLE"),
+            ("volume", "DOUBLE"),
+            ("dividends", "DOUBLE"),
+            ("stock_splits", "DOUBLE"),
+            ("market", "STRING"),
+            ("currency", "STRING"),
+            ("source", "STRING"),
+            ("_run_id", "STRING"),
+            ("_ingested_at", "STRING"),
+            ("symbol", "STRING"),
+            ("daily_return", "DOUBLE"),
+            ("price_change", "DOUBLE"),
+            ("delivery_qty", "DOUBLE"),
+            ("delivery_pct", "DOUBLE"),
+            ("_transformed_at", "STRING"),
+            ("sma_20", "DOUBLE"),
+            ("sma_50", "DOUBLE"),
+            ("sma_200", "DOUBLE"),
+            ("ema_12", "DOUBLE"),
+            ("ema_26", "DOUBLE"),
+            ("macd", "DOUBLE"),
+            ("macd_signal", "DOUBLE"),
+            ("macd_hist", "DOUBLE"),
+            ("bb_middle", "DOUBLE"),
+            ("bb_upper", "DOUBLE"),
+            ("bb_lower", "DOUBLE"),
+            ("bb_pct_b", "DOUBLE"),
+            ("bb_bandwidth", "DOUBLE"),
+            ("rsi_14", "DOUBLE"),
+            ("atr_14", "DOUBLE"),
+            ("week_52_high", "DOUBLE"),
+            ("week_52_low", "DOUBLE"),
+            ("dist_52w", "DOUBLE"),
+            ("volatility_20d", "DOUBLE"),
+            ("delivery_spike", "DOUBLE"),
+            ("nifty_return", "DOUBLE"),
+            ("excess_return", "DOUBLE"),
+            ("avg_sentiment", "DOUBLE"),
+            ("news_count", "DOUBLE"),
+            ("news_present", "BIGINT"),
+        ),
+    ),
+    TableDDL(
+        key="gold_sentiment_agg",
+        partition_by=("ticker",),
+        columns=(
+            ("ticker", "STRING"),
+            ("date", "STRING"),
+            ("avg_sentiment", "DOUBLE"),
+            ("news_count", "BIGINT"),
+            ("bullish_count", "BIGINT"),
+            ("bearish_count", "BIGINT"),
+            ("neutral_count", "BIGINT"),
+            ("_transformed_at", "STRING"),
+        ),
+    ),
+    TableDDL(
+        key="gold_predictions",
+        columns=(
+            ("ticker", "STRING"),
+            ("as_of_date", "STRING"),
+            ("current_close", "DOUBLE"),
+            ("predicted_return", "DOUBLE"),
+            ("implied_close", "DOUBLE"),
+            ("baseline_return", "DOUBLE"),
+            ("direction", "STRING"),
+            ("model_version", "STRING"),
+            ("horizon", "STRING"),
+            ("test_mae_return", "DOUBLE"),
+            ("test_direction_accuracy", "DOUBLE"),
+            ("baseline_mae_return", "DOUBLE"),
+            ("baseline_direction_accuracy", "DOUBLE"),
+            ("beats_baseline", "BOOLEAN"),
+            ("train_end_date", "STRING"),
+            ("_predicted_at", "STRING"),
+        ),
+    ),
+    TableDDL(
+        key="gold_portfolio_summary",
+        columns=(
+            ("ticker", "STRING"),
+            ("summary_date", "STRING"),
+            ("date", "STRING"),
+            ("close", "DOUBLE"),
+            ("adj_close", "DOUBLE"),
+            ("daily_return", "DOUBLE"),
+            ("excess_return", "DOUBLE"),
+            ("nifty_return", "DOUBLE"),
+            ("rsi_14", "DOUBLE"),
+            ("macd_hist", "DOUBLE"),
+            ("delivery_pct", "DOUBLE"),
+            ("delivery_spike", "DOUBLE"),
+            ("avg_sentiment", "DOUBLE"),
+            ("news_count", "DOUBLE"),
+            ("news_present", "BIGINT"),
+            ("volatility_20d", "DOUBLE"),
+            ("dist_52w", "DOUBLE"),
+            ("return_rank", "DOUBLE"),
+            ("_transformed_at", "STRING"),
+        ),
+    ),
+)
+
+
+def create_gold_tables(backup_before: bool = False, restore_after: bool = False):
+    return recreate_medallion_tables(
+        "gold",
+        GOLD_DDLS,
+        backup_before=backup_before,
+        restore_after=restore_after,
+    )
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Drop and create Gold Delta tables with Spark SQL")
+    parser.add_argument("--backup-before", action="store_true", help="Mirror existing tables to backup.* before dropping")
+    parser.add_argument("--restore-after", action="store_true", help="Restore rows from backup.* after recreating")
+    args = parser.parse_args(argv)
+    create_gold_tables(backup_before=args.backup_before, restore_after=args.restore_after)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -1,5 +1,5 @@
 <div class="preview-scroll">
-  <table class="table small">
+  <table class="table small" data-sortable>
     <thead><tr><th>Column</th><th>Type</th><th>Nulls</th><th>Partition</th></tr></thead>
     <tbody>
     {% for c in columns %}<tr><td class="mono">{{ c.name }}</td><td class="mono">{{ c.type }}</td><td>{{ 'allowed' if c.nullable else 'NOT NULL' }}</td><td>{{ '✓ partition column' if c.partition else '' }}</td></tr>{% endfor %}

@@ -6,8 +6,13 @@
   <p class="muted">How fresh each Delta table is. Row counts come from the table's own file statistics.</p>
 </div>
 <div class="card">
-  <table class="table">
-    <thead><tr><th>Table</th><th class="num">Rows</th><th class="num">Version</th><th>Last change</th><th>Operation</th><th class="num">Size</th><th class="actions-col"></th></tr></thead>
+  <div class="table-scroll">
+  <table class="table tables-table" data-sortable>
+    <colgroup>
+      <col class="col-table"><col class="col-rows"><col class="col-ver">
+      <col class="col-when"><col class="col-op"><col class="col-size"><col class="col-actions">
+    </colgroup>
+    <thead><tr><th>Table</th><th class="num">Rows</th><th class="num">Version</th><th>Last change</th><th>Operation</th><th class="num">Size</th><th class="actions-col" data-nosort></th></tr></thead>
     {% for g in layers %}
     <tbody class="folder" data-folder="tables:{{ g.name }}">
       <tr class="folder-head"><td colspan="7">
@@ -18,17 +23,19 @@
       <tr>
         <td class="mono">{{ t.name }}</td>
         {% if t.exists %}
-          <td class="num">{{ '{:,}'.format(t.row_count) }}</td>
+          <td class="num" data-sort="{{ t.row_count }}">{{ '{:,}'.format(t.row_count) }}</td>
           <td class="num">{{ t.version }}</td>
-          <td class="nowrap">{{ t.last_commit_utc|when }} IST</td>
+          <td class="nowrap" data-sort="{{ t.last_commit_utc or '' }}">{{ t.last_commit_utc|when }} IST</td>
           <td>{{ t.last_operation or '—' }}</td>
-          <td class="num nowrap">{{ t.size_mb }} MB</td>
-          <td class="actions-col nowrap">
+          <td class="num nowrap" data-sort="{{ t.size_mb }}">{{ t.size_mb }} MB</td>
+          <td class="actions-col">
+            <div class="tables-actions">
             {% for action, label in (('preview', 'Preview'), ('schema', 'Schema'), ('history', 'History'), ('ddl', 'CREATE')) %}
             <button class="btn btn-ghost btn-sm" hx-get="/tables/{{ t.name }}/{{ action }}" hx-target="#preview-{{ t.name }}" hx-swap="innerHTML">{{ label }}</button>
             {% endfor %}
             {% if t.sql_name %}<a class="btn btn-ghost btn-sm" href="/sql?q={{ ('SELECT * FROM ' ~ t.sql_name ~ ' LIMIT 100')|urlencode }}"
                title="Open the SQL editor with this table">Query ↗</a>{% endif %}
+            </div>
           </td>
         {% else %}
           <td class="num muted">—</td><td class="num muted">—</td><td class="muted">not created yet</td><td class="muted">—</td><td class="num muted">—</td><td></td>
@@ -39,5 +46,6 @@
     </tbody>
     {% endfor %}
   </table>
+  </div>
 </div>
 {% endblock %}

@@ -20,6 +20,7 @@
       <button class="btn btn-primary btn-sm" title="Runs the notebook as saved">▶ Run as job</button>
     </form>
     {% endif %}
+    <a class="btn btn-ghost btn-sm" href="/notebooks/export?path={{ rel|urlencode }}" download>⤓ Export</a>
     <a class="btn btn-ghost btn-sm" href="/runs?job={{ ('notebook:' ~ rel)|urlencode }}">≡ Runs</a>
     <a class="btn btn-ghost btn-sm" href="{{ lab }}" target="_blank" rel="noopener">Open in new tab ↗</a>
   </div>

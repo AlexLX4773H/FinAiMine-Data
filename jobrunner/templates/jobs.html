@@ -6,8 +6,10 @@
   <p class="muted">Run any step of the pipeline. One job runs at a time; the rest wait in the queue. Open a folder to see its jobs.</p>
 </div>
 <div class="card">
-  <table id="job-table" class="table jobs" data-poll="/partials/jobs?view=jobs" data-poll-every="5000">
+  <div class="table-scroll">
+  <table id="job-table" class="table jobs" data-sortable data-poll="/partials/jobs?view=jobs" data-poll-every="5000">
     {% include "partials/job_table.html" %}
   </table>
+  </div>
 </div>
 {% endblock %}

@@ -51,5 +51,26 @@ def test_catalog_matches_plan_order():
         "pipeline_daily", "pipeline_train", "backfill_5y", "ingest_prices", "ingest_bhavcopy",
         "ingest_news", "ingest_fundamentals", "ingest_mutual_funds", "transform_silver",
         "transform_gold", "train_models", "qa_checks", "check_sources", "spark_smoke_test",
-        "delta_maintenance",
+        "delta_maintenance", "create_bronze_tables", "create_silver_tables", "create_gold_tables",
+        "backup_bronze_tables", "backup_silver_tables", "backup_gold_tables",
+        "restore_bronze_tables", "restore_silver_tables", "restore_gold_tables",
+    ]
+
+
+def test_build_argv_schema_and_backup_jobs(tmp_path):
+    lock = tmp_path / "w.lock"
+    argv = build_argv("create_bronze_tables", {"backup_before": "on", "restore_after": "on"}, lock, 600)
+    assert argv == [
+        "flock", "--wait", "600", "--conflict-exit-code", "75", str(lock),
+        "python", "-m", "etl.create_bronze_tables", "--backup-before", "--restore-after",
+    ]
+    bak_argv = build_argv("backup_silver_tables", {}, lock, 600)
+    assert bak_argv == [
+        "flock", "--wait", "600", "--conflict-exit-code", "75", str(lock),
+        "python", "-m", "etl.backup_tables", "--layer", "silver",
+    ]
+    rst_argv = build_argv("restore_gold_tables", {}, lock, 600)
+    assert rst_argv == [
+        "flock", "--wait", "600", "--conflict-exit-code", "75", str(lock),
+        "python", "-m", "etl.restore_tables", "--layer", "gold",
     ]

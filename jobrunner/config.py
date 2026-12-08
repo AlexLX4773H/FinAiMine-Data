@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
+from urllib.parse import urlparse
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,10 @@ class Settings:
     sql_timeout_s: int = 300
     sql_max_rows: int = 1000
     username: str = "admin"
+    host_warehouse_dir: str = ""
+    host_notebooks_dir: str = ""
+    warehouse_files_url: str = ""
+    notebooks_files_url: str = ""
 
     @property
     def db_path(self) -> Path:
@@ -79,6 +84,16 @@ def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
     return value
 
 
+def _http_url(raw: str, name: str) -> str:
+    value = raw.strip()
+    if not value:
+        return ""
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"{name} must start with http:// or https://")
+    return value
+
+
 def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
     """Read the job runner settings. Errors name the variable, never its value."""
     password = env.get("JOBRUNNER_PASSWORD") or ""
@@ -106,4 +121,8 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         sql_timeout_s=_positive_int(env, "JOBRUNNER_SQL_TIMEOUT_S", 300),
         sql_max_rows=_positive_int(env, "JOBRUNNER_SQL_MAX_ROWS", 1000),
         username=username,
+        host_warehouse_dir=(env.get("FINAIMINE_WAREHOUSE_DIR") or "").strip(),
+        host_notebooks_dir=(env.get("FINAIMINE_NOTEBOOKS_DIR") or "").strip(),
+        warehouse_files_url=_http_url(env.get("JOBRUNNER_WAREHOUSE_FILES_URL") or "", "JOBRUNNER_WAREHOUSE_FILES_URL"),
+        notebooks_files_url=_http_url(env.get("JOBRUNNER_NOTEBOOKS_FILES_URL") or "", "JOBRUNNER_NOTEBOOKS_FILES_URL"),
     )

@@ -52,8 +52,8 @@ def _identifier(name: str) -> str:
 
 def table_tree() -> list:
     """Layers → tables that exist → columns, for the editor's side panel."""
-    layers = {layer: [] for layer in catalog.LAYERS}
-    for key, path in cfg.TABLE_PATHS.items():
+    layers = {layer: [] for layer in (*catalog.LAYERS, catalog.BACKUP_LAYER)}
+    for key, path in {**cfg.TABLE_PATHS, **cfg.BACKUP_TABLE_PATHS}.items():
         try:
             layer, name = catalog.layer_of(key), catalog.sql_name(key)
         except ValueError:

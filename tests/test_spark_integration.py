@@ -66,3 +66,41 @@ def test_spark_upsert_keeps_columns_missing_from_batch(spark_engine, shared_tmp_
     assert out["v"].tolist() == [2.0, 3.0]
     assert out["delivery_pct"].iloc[0] == 55.0
     assert pd.isna(out["delivery_pct"].iloc[1])
+
+
+def test_spark_sql_ddl_backup_recreate_and_restore(spark_engine, shared_tmp_dir, monkeypatch):
+    import config.settings as cfg
+    from etl.create_bronze_tables import BRONZE_DDLS
+    from etl.table_ddl import backup_medallion_tables, recreate_medallion_tables, restore_medallion_tables
+    from workspace import catalog, notebook_helpers, sql_kernel
+
+    wh = shared_tmp_dir / "wh"
+    bak = shared_tmp_dir / "bak"
+    table_paths = {s.key: str(wh / "bronze" / s.key.split("_", 1)[1]) for s in BRONZE_DDLS}
+    backup_paths = {f"backup_{k}": str(bak / "bronze" / k.split("_", 1)[1]) for k in table_paths}
+    monkeypatch.setattr(cfg, "TABLE_PATHS", table_paths)
+    monkeypatch.setattr(cfg, "BACKUP_TABLE_PATHS", backup_paths)
+    monkeypatch.setattr(catalog, "_REGISTERED", {})
+    monkeypatch.setattr(catalog, "_LOG_V0_STAMPS", {})
+    monkeypatch.setattr(notebook_helpers, "_SESSION", None)
+
+    recreate_medallion_tables("bronze", BRONZE_DDLS, table_paths=table_paths, warehouse_root=wh)
+    sample = pd.DataFrame([{
+        "ticker": "TCS.NS", "date": "2026-12-08", "open": 4000.0, "high": 4050.0, "low": 3980.0,
+        "close": 4020.0, "adj_close": 4020.0, "volume": 100000.0, "dividends": 0.0, "stock_splits": 0.0,
+        "market": "IN", "currency": "INR", "source": "yfinance", "_run_id": "r1",
+        "_ingested_at": "2026-12-08T10:00:00Z", "symbol": "TCS",
+    }])
+    upsert_delta_table(sample, table_paths["bronze_prices"], key_cols=["ticker", "date", "source"],
+                       partition_by=["ticker"])
+    backup_medallion_tables("bronze", BRONZE_DDLS, table_paths=table_paths, backup_paths=backup_paths)
+
+    recreate_medallion_tables("bronze", BRONZE_DDLS, table_paths=table_paths, warehouse_root=wh)
+    assert read_delta_table(table_paths["bronze_prices"]).empty
+    assert len(read_delta_table(backup_paths["backup_bronze_prices"])) == 1
+
+    restore_medallion_tables("bronze", BRONZE_DDLS, table_paths=table_paths, backup_paths=backup_paths)
+    restored = read_delta_table(table_paths["bronze_prices"])
+    assert len(restored) == 1 and restored["ticker"].iloc[0] == "TCS.NS"
+    out = sql_kernel.run_payload("SELECT ticker FROM bronze.prices UNION ALL SELECT ticker FROM backup.bronze_prices", 10, "g2")
+    assert out["rows"] == [["TCS.NS"], ["TCS.NS"]]

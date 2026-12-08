@@ -73,6 +73,33 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
     JobSpec("delta_maintenance", "Maintenance", "Delta maintenance (OPTIMIZE + VACUUM)",
             "Compact small files, then remove files older than 7 days.",
             ("python", "-m", "scripts.delta_maintenance"), (), 60, "scripts/delta_maintenance.py"),
+    JobSpec("create_bronze_tables", "Schema", "Create Bronze tables (Spark SQL)",
+            "Drop and recreate all Bronze Delta tables with their Spark SQL schema.",
+            ("python", "-m", "etl.create_bronze_tables"), ("backup_before", "restore_after"), 15),
+    JobSpec("create_silver_tables", "Schema", "Create Silver tables (Spark SQL)",
+            "Drop and recreate all Silver Delta tables with their Spark SQL schema.",
+            ("python", "-m", "etl.create_silver_tables"), ("backup_before", "restore_after"), 15),
+    JobSpec("create_gold_tables", "Schema", "Create Gold tables (Spark SQL)",
+            "Drop and recreate all Gold Delta tables with their Spark SQL schema.",
+            ("python", "-m", "etl.create_gold_tables"), ("backup_before", "restore_after"), 15),
+    JobSpec("backup_bronze_tables", "Backup", "Backup Bronze tables",
+            "Mirror all Bronze tables into backup.bronze_* Delta tables.",
+            ("python", "-m", "etl.backup_tables", "--layer", "bronze"), (), 30),
+    JobSpec("backup_silver_tables", "Backup", "Backup Silver tables",
+            "Mirror all Silver tables into backup.silver_* Delta tables.",
+            ("python", "-m", "etl.backup_tables", "--layer", "silver"), (), 30),
+    JobSpec("backup_gold_tables", "Backup", "Backup Gold tables",
+            "Mirror all Gold tables into backup.gold_* Delta tables.",
+            ("python", "-m", "etl.backup_tables", "--layer", "gold"), (), 30),
+    JobSpec("restore_bronze_tables", "Backup", "Restore Bronze tables",
+            "Restore rows from backup.bronze_* back into Bronze tables (column-aligned).",
+            ("python", "-m", "etl.restore_tables", "--layer", "bronze"), (), 30),
+    JobSpec("restore_silver_tables", "Backup", "Restore Silver tables",
+            "Restore rows from backup.silver_* back into Silver tables (column-aligned).",
+            ("python", "-m", "etl.restore_tables", "--layer", "silver"), (), 30),
+    JobSpec("restore_gold_tables", "Backup", "Restore Gold tables",
+            "Restore rows from backup.gold_* back into Gold tables (column-aligned).",
+            ("python", "-m", "etl.restore_tables", "--layer", "gold"), (), 30),
 ]}
 
 _TICKERS_RE = re.compile(r"^[A-Z0-9&^.\-]{1,20}(,[A-Z0-9&^.\-]{1,20}){0,99}$")
@@ -153,7 +180,7 @@ def validate_params(job_id: str, params: Mapping[str, str]) -> Dict[str, str]:
         elif key == "period":
             if not _PERIOD_RE.match(value):
                 raise ValueError("invalid period")
-        elif key == "skip_news":
+        elif key in ("skip_news", "backup_before", "restore_after"):
             if value.lower() not in _TRUE:
                 continue
         clean[key] = value
@@ -176,4 +203,8 @@ def build_argv(job_id: str, params: Mapping[str, str], lock_path: Path, lock_wai
         flags.append("--skip-news")
     if "period" in clean:
         flags += ["--period", clean["period"]]
+    if "backup_before" in clean:
+        flags.append("--backup-before")
+    if "restore_after" in clean:
+        flags.append("--restore-after")
     return [*flock_prefix(lock_path, lock_wait_s), *spec.argv, *flags]

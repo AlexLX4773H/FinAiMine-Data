@@ -15,8 +15,9 @@
 <div class="notice" role="status">{{ jupyter }} may still have JupyterLab open. To cut them off now, restart JupyterLab: docker compose restart finaimine-workspace (CasaOS: stop and start the app).</div>
 {% endif %}
 <div class="card">
-  <table class="table">
-    <thead><tr><th>Username</th><th>Role</th><th>Status</th><th>Created</th><th>Last login</th><th class="actions-col">Actions</th></tr></thead>
+  <div class="table-scroll">
+  <table class="table" data-sortable>
+    <thead><tr><th>Username</th><th>Role</th><th>Status</th><th>Created</th><th>Last login</th><th class="actions-col" data-nosort>Actions</th></tr></thead>
     <tbody>
       <tr>
         <td>{{ admin_name }} <span class="muted small">from .env</span></td>
@@ -31,8 +32,8 @@
         <td>{{ u.username }}</td>
         <td>{{ role_label(u.role) }}</td>
         <td>{% if u.disabled %}<span class="status st-cancelled">○ Disabled</span>{% else %}<span class="status st-ok">● Active</span>{% endif %}</td>
-        <td class="nowrap">{{ u.created_at|time }}</td>
-        <td class="nowrap">{{ u.last_login_at|when }}</td>
+        <td class="nowrap" data-sort="{{ u.created_at }}">{{ u.created_at|time }}</td>
+        <td class="nowrap" data-sort="{{ u.last_login_at or '' }}">{{ u.last_login_at|when }}</td>
         <td class="actions-col">
           <div class="user-actions">
             <form method="post" action="/users/{{ u.username }}/role" class="inline-form">
@@ -62,6 +63,7 @@
     {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>
 <details class="card add-schedule"{{ ' open' if form }}>
   <summary class="btn btn-ghost">+ Add user</summary>

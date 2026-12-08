@@ -1,7 +1,7 @@
 {# A pipeline run's steps. Reloads itself every 3 s while the pipeline runs. #}
 <div id="pipeline-steps" class="card pad pipeline-steps"{% if run_active %} hx-get="/runs/{{ run.id }}/partials/steps" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
   {% set chips = steps %}{% include "partials/step_chips.html" %}
-  <table class="table small steps-table">
+  <table class="table small steps-table" data-sortable>
     <thead><tr><th class="num">#</th><th>Step</th><th>Status</th><th>Duration</th><th>Run</th></tr></thead>
     <tbody>
     {% for s in steps %}
@@ -9,7 +9,7 @@
         <td class="num">{{ s.number }}</td>
         <td>{{ s.title }}</td>
         <td class="nowrap">{% if s.run %}{{ status_label(s.run.status) }}{% else %}<span class="status st-queued">◌ Waiting</span>{% endif %}</td>
-        <td class="nowrap">{{ s.run|duration if s.run else '—' }}</td>
+        <td class="nowrap" data-sort="{{ s.run|duration_s if s.run else '' }}">{{ s.run|duration if s.run else '—' }}</td>
         <td>{% if s.href %}<a class="mono" href="{{ s.href }}">{{ s.run.id }}</a>{% elif s.run %}<span class="muted small">{{ s.run.message or '' }}</span>{% endif %}</td>
       </tr>
     {% endfor %}

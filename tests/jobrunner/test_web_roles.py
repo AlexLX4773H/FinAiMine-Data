@@ -23,6 +23,7 @@ EXPECTED_ROLES = {
         "/runs/{run_id}/partials/header", "/runs/{run_id}/stream", "/schedules", "/settings", "/api/status",
         "/tables", "/tables/{name}/preview", "/tables/{name}/schema", "/tables/{name}/history",
         "/tables/{name}/ddl", "/jobs/{job_id}/notebook", "/jobs/{job_id}/notebook.ipynb", "/notebooks",
+        "/notebooks/export", "/notebooks/export.zip", "/storage/warehouse", "/storage/notebooks",
         "/runs/{run_id}/output", "/pipelines", "/pipelines/{pipeline_id}", "/runs/{run_id}/partials/steps",
         "/sql", "/sql/results/{qid}.csv", "/sql/results/{qid}", "/sql/history", "/partials/sql-status",
         "/account"]},
@@ -31,7 +32,7 @@ EXPECTED_ROLES = {
         "/pipelines/{pipeline_id}/run", "/schedules/{schedule_id}/run-now"]},
     **{("POST", p): C for p in ["/schedules", "/schedules/{schedule_id}", "/pipelines", "/pipelines/{pipeline_id}",
         "/pipelines/{pipeline_id}/delete", "/pipelines/{pipeline_id}/steps", "/notebooks/new",
-        "/notebooks/folders", "/jobs/{job_id}/notebook/copy"]},
+        "/notebooks/folders", "/notebooks/import", "/jobs/{job_id}/notebook/copy"]},
     ("GET", "/pipelines/new"): C, ("GET", "/notebooks/open"): C,
     ("GET", "/users"): A,
     **{("POST", p): A for p in ["/users", "/users/{username}/role", "/users/{username}/password",
@@ -92,9 +93,13 @@ def test_controls_follow_the_role(client_as):
     assert "+ New pipeline" not in writer.get("/pipelines").text
     assert "+ New pipeline" in contributor.get("/pipelines").text
     nb_page = reader.get("/notebooks").text
-    for marker in ("/notebooks/new", "/notebooks/open?path="):
+    for marker in ("/notebooks/new", "/notebooks/open?path=", "/notebooks/import"):
         assert marker not in nb_page
-    assert "/notebooks/new" in contributor.get("/notebooks").text
+    assert "/notebooks/export.zip" in nb_page
+    contrib_nb = contributor.get("/notebooks").text
+    assert "/notebooks/new" in contrib_nb and "/notebooks/import" in contrib_nb
+    assert reader.get("/storage/warehouse").status_code == 200
+    assert reader.get("/storage/notebooks").status_code == 200
 
 
 def test_notebook_rows_follow_the_role(client_as, settings):

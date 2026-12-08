@@ -155,6 +155,10 @@ services:
       JOBRUNNER_SECRET_KEY: ${JOBRUNNER_SECRET_KEY:-}
       JOBRUNNER_STATE_DIR: /data/state
       JOBRUNNER_REPO_DIR: /app
+      FINAIMINE_WAREHOUSE_DIR: ${FINAIMINE_WAREHOUSE_DIR:-}
+      FINAIMINE_NOTEBOOKS_DIR: ${FINAIMINE_NOTEBOOKS_DIR:-}
+      JOBRUNNER_WAREHOUSE_FILES_URL: ${JOBRUNNER_WAREHOUSE_FILES_URL:-}
+      JOBRUNNER_NOTEBOOKS_FILES_URL: ${JOBRUNNER_NOTEBOOKS_FILES_URL:-}
     ports: ["8090:8090", "9040:9040"]
     restart: unless-stopped
     stop_grace_period: 30s   # time to stop a running job cleanly (Docker's default is 10 s)

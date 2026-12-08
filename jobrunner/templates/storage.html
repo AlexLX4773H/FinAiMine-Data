@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ title }}</h1>
+  <p class="muted">{{ subtitle }}</p>
+</div>
+
+<section class="card pad storage-paths">
+  <dl class="kv">
+    <dt>Shared location</dt>
+    <dd class="storage-path-row">
+      <code class="mono" id="storage-host-path">{{ host_path }}</code>
+      <button type="button" class="btn btn-ghost btn-sm" data-copy="#storage-host-path">Copy</button>
+    </dd>
+    <dt>Runtime path</dt>
+    <dd class="storage-path-row">
+      <code class="mono" id="storage-runtime-path">{{ runtime_path }}</code>
+      <button type="button" class="btn btn-ghost btn-sm" data-copy="#storage-runtime-path">Copy</button>
+    </dd>
+    {% if smb_hint %}
+    <dt>Network share (SMB)</dt>
+    <dd class="storage-path-row">
+      <code class="mono" id="storage-smb-path">{{ smb_hint }}</code>
+      <button type="button" class="btn btn-ghost btn-sm" data-copy="#storage-smb-path">Copy</button>
+    </dd>
+    {% endif %}
+  </dl>
+  <div class="storage-links">
+    {% if mode == 'warehouse' %}
+      <a class="btn btn-ghost btn-sm" href="/tables">Tables</a>
+      <a class="btn btn-ghost btn-sm" href="/sql">SQL editor</a>
+    {% else %}
+      <a class="btn btn-ghost btn-sm" href="/notebooks">Notebooks</a>
+      {% if can('contributor') %}
+      <a class="btn btn-ghost btn-sm" href="{{ jupyter_url }}/lab" target="_blank" rel="noopener">JupyterLab ↗</a>
+      {% endif %}
+    {% endif %}
+    {% if external_url %}
+      <a class="btn btn-primary btn-sm" href="{{ external_url }}" target="_blank" rel="noopener">Open in Files ↗</a>
+    {% endif %}
+  </div>
+</section>
+
+<div class="card">
+  <div class="storage-bar">
+    <nav class="breadcrumbs mono" aria-label="Breadcrumb">
+      {% for b in listing.breadcrumbs %}
+        {% if not loop.first %}<span class="muted" aria-hidden="true">/</span>{% endif %}
+        {% if loop.last %}
+          <span>{{ b.label }}</span>
+        {% else %}
+          <a href="{{ base_href }}{% if b.rel %}?path={{ b.rel|urlencode }}{% endif %}">{{ b.label }}</a>
+        {% endif %}
+      {% endfor %}
+    </nav>
+    <span class="muted small">{{ listing.folder_count }} folder{{ '' if listing.folder_count == 1 else 's' }} · {{ listing.file_count }} file{{ '' if listing.file_count == 1 else 's' }} ({{ total_size_text }})</span>
+  </div>
+  <div class="table-scroll">
+  <table class="table" data-sortable>
+    <thead><tr><th>Name</th><th>Type</th><th class="num">Size</th><th>Modified</th><th class="actions-col" data-nosort>Actions</th></tr></thead>
+    <tbody>
+    {% for e in listing.entries %}
+      <tr>
+        <td class="mono" data-sort="{{ ('0:' if e.is_dir else '1:') ~ e.name.lower() }}">
+          {% if e.is_dir %}
+            <a href="{{ base_href }}?path={{ e.rel|urlencode }}">{{ e.name }}/</a>
+          {% else %}
+            {{ e.name }}
+          {% endif %}
+        </td>
+        <td>{{ e.kind }}</td>
+        <td class="num nowrap" data-sort="{{ e.size if not e.is_dir else -1 }}">{{ e.size_text }}</td>
+        <td class="nowrap" data-sort="{{ e.modified_utc }}">{{ e.modified_utc|when }} IST</td>
+        <td class="actions-col nowrap">
+          {% if e.sql_name %}
+            <a class="btn btn-ghost btn-sm" href="/sql?q={{ ('SELECT * FROM ' ~ e.sql_name ~ ' LIMIT 100')|urlencode }}">Query ↗</a>
+          {% elif mode == 'notebooks' and not e.is_dir and e.name.endswith('.ipynb') %}
+            {% if can('contributor') %}
+              <a class="btn btn-ghost btn-sm" href="/notebooks/open?path={{ e.rel|urlencode }}">Open</a>
+            {% endif %}
+            <a class="btn btn-ghost btn-sm" href="/notebooks/export?path={{ e.rel|urlencode }}" download>⤓ Export</a>
+          {% endif %}
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="muted">Empty folder.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endblock %}

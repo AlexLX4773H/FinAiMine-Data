@@ -145,3 +145,10 @@ def test_status_pill_shows_engine_state(logged_in, fake_sql, monkeypatch):
 def test_tables_page_links_to_the_sql_editor(logged_in, one_table):
     page = logged_in.get("/tables").text
     assert 'href="/sql?q=SELECT%20%2A%20FROM%20bronze.t%20LIMIT%20100"' in page
+
+
+def test_sql_status_poller_targets_itself_not_results(logged_in):
+    page = logged_in.get("/sql").text
+    assert 'id="sql-form"' in page
+    assert 'hx-disinherit="hx-target hx-swap"' in page
+    assert 'class="sql-engine" hx-get="/partials/sql-status" hx-trigger="every 5s" hx-target="this"' in page

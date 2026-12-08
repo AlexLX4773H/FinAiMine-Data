@@ -43,9 +43,12 @@ class LayerGroup:
 
 
 def tables_by_layer(infos: List[TableInfo]) -> List[LayerGroup]:
-    """Always bronze, silver, gold (in that order), each with its tables in the given order."""
+    """bronze, silver, gold (and backup when present), each with its tables in the given order."""
+    layers = list(catalog.LAYERS)
+    if any(t.layer == catalog.BACKUP_LAYER for t in infos):
+        layers.append(catalog.BACKUP_LAYER)
     groups = []
-    for layer in catalog.LAYERS:
+    for layer in layers:
         tables = [t for t in infos if t.layer == layer]
         stamps = [t.last_commit_utc for t in tables if t.last_commit_utc]
         groups.append(LayerGroup(layer, tables, max(stamps) if stamps else None))

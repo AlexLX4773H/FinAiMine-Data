@@ -21,9 +21,9 @@ def test_pipelines_page_lists_builtin_pipelines(logged_in):
 
 def test_job_groups_render_as_closed_folders(logged_in):
     page = logged_in.get("/").text
-    for slug in ("ingest", "transform", "model", "checks", "maintenance"):
+    for slug in ("ingest", "transform", "model", "checks", "maintenance", "schema", "backup"):
         assert f'data-folder="jobs:{slug}"' in page
-    assert page.count('class="folder-toggle" aria-expanded="false"') == 5
+    assert page.count('class="folder-toggle" aria-expanded="false"') == 7
 
 
 def test_folder_summary_counts_running_and_failed(logged_in, db, settings):
@@ -45,12 +45,13 @@ def test_run_from_pipelines_page_returns_pipeline_table(logged_in):
 
 def test_tables_page_groups_tables_by_layer(logged_in):
     page = logged_in.get("/tables").text
-    for layer, count in (("bronze", 5), ("silver", 4), ("gold", 4)):
+    for layer, count in (("bronze", 5), ("silver", 4), ("gold", 4), ("backup", 13)):
         assert f'data-folder="tables:{layer}"' in page and f"{count} tables" in page
 
 
 def test_sidebar_has_sections(logged_in):
     page = logged_in.get("/").text
-    for label in ("Data", "Workflows", "Compute"):
+    for label in ("Workspace", "Data", "Workflows", "Compute"):
         assert f'<div class="nav-label">{label}</div>' in page
     assert 'href="/pipelines"' in page
+    assert 'href="/storage/warehouse"' in page and 'href="/storage/notebooks"' in page

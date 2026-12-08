@@ -25,7 +25,8 @@
   </form>
 </div>
 <div class="card">
-  <table class="table">
+  <div class="table-scroll">
+  <table class="table" data-sortable>
     <thead><tr><th>Run</th><th>Job</th><th>Trigger</th><th>Queued</th><th>Duration</th><th>Status</th></tr></thead>
     <tbody>
     {% for r in runs %}
@@ -33,8 +34,8 @@
         <td><a href="/runs/{{ r.id }}" class="mono">{{ r.id }}</a></td>
         <td>{{ titles[r.job_id] }}</td>
         <td class="muted">{{ r.trigger }}{% if r.started_by %} · by {{ r.started_by }}{% endif %}</td>
-        <td class="nowrap">{{ r.queued_at|when }}</td>
-        <td class="nowrap">{{ r|duration }}</td>
+        <td class="nowrap" data-sort="{{ r.queued_at }}">{{ r.queued_at|when }}</td>
+        <td class="nowrap" data-sort="{{ r|duration_s }}">{{ r|duration }}</td>
         <td class="nowrap">{{ status_label(r.status) }}</td>
       </tr>
     {% else %}
@@ -42,6 +43,7 @@
     {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>
 <div class="pager">
   {% if page > 1 %}<a class="btn btn-ghost btn-sm" href="/runs?job={{ job|urlencode }}&status={{ status }}&page={{ page - 1 }}">← Newer</a>{% endif %}

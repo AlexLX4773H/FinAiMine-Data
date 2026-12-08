@@ -102,3 +102,38 @@ def test_example_notebook_covers_spark_sql_and_parameters():
     assert any("%%sql" in s and "SHOW TABLES IN gold" in s for s in sources)
     assert any("spark" in s and "%%sql" not in s for s in sources if s)
     assert any("parameters" in c.metadata.get("tags", []) for c in nb.cells)
+
+
+def test_export_and_import_zip_and_overwrite(tmp_path):
+    import io
+    import zipfile
+
+    nb = nbs.new_notebook_json("exported")
+    raw = json.dumps(nb).encode("utf-8")
+    validated = nbs.validate_notebook_bytes(raw, "demo.ipynb")
+    assert nbs.save_imported_notebook(tmp_path, "", "demo.ipynb", validated, overwrite=False) == "demo.ipynb"
+    assert nbs.save_imported_notebook(tmp_path, "", "demo.ipynb", validated, overwrite=False) == "demo-2.ipynb"
+    assert nbs.save_imported_notebook(tmp_path, "", "demo.ipynb", validated, overwrite=True) == "demo.ipynb"
+
+    zip_bytes = nbs.export_zip_bytes(tmp_path)
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        assert sorted(zf.namelist()) == ["demo-2.ipynb", "demo.ipynb"]
+
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("__MACOSX/._demo.ipynb", b"junk")
+        zf.writestr("Sub/inner.ipynb", raw)
+    imported = nbs.import_zip_bytes(dest, "", buf.getvalue(), overwrite=False)
+    assert imported == ["Sub/inner.ipynb"]
+    assert (dest / "Sub" / "inner.ipynb").is_file()
+
+    bad_zip = io.BytesIO()
+    with zipfile.ZipFile(bad_zip, "w") as zf:
+        zf.writestr("../escape.ipynb", raw)
+    with pytest.raises(ValueError, match="invalid zip entry path"):
+        nbs.import_zip_bytes(dest, "", bad_zip.getvalue())
+
+    with pytest.raises(ValueError, match="not a valid Jupyter notebook"):
+        nbs.validate_notebook_bytes(b"{not-json", "bad.ipynb")

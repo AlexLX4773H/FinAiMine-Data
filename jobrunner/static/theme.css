@@ -103,6 +103,15 @@ a.pill:hover { text-decoration: none; color: var(--gold-bright); }
   text-transform: uppercase; letter-spacing: 0.08em;
   padding: 10px 14px; border-bottom: 1px solid var(--border);
 }
+.sort-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  background: none; border: 0; padding: 0; margin: 0;
+  color: inherit; font: inherit; text-transform: inherit; letter-spacing: inherit;
+  cursor: pointer; text-align: inherit;
+}
+.sort-btn:hover, th[aria-sort] .sort-btn { color: var(--platinum); }
+.sort-ind { color: var(--gold); font-size: 10px; line-height: 1; min-width: 0.8em; }
+.table th.num .sort-btn { justify-content: flex-end; }
 .table td { padding: 10px 14px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .table tbody tr:last-child td { border-bottom: 0; }
 .table tbody tr:hover td { background: var(--surface-2); }
@@ -136,9 +145,21 @@ tbody.folder:not(.is-open) > tr:not(.folder-head) { display: none; }
 .dot-col { width: 28px; }
 .actions-col { text-align: right; width: 1%; }
 .job-title { font-weight: 600; }
-.preview-row td { padding: 0 14px; }
-.preview-row td:empty { display: none; }
-.preview-scroll { overflow-x: auto; max-height: 420px; margin: 8px 0; border: 1px solid var(--border); border-radius: 8px; }
+.table-scroll { width: 100%; overflow-x: auto; }
+.tables-table { table-layout: fixed; width: 100%; min-width: 760px; }
+.tables-table .col-table { width: 23%; }
+.tables-table .col-rows { width: 8%; }
+.tables-table .col-ver { width: 7%; }
+.tables-table .col-when { width: 14%; }
+.tables-table .col-op { width: 14%; }
+.tables-table .col-size { width: 8%; }
+.tables-table .col-actions { width: 26%; }
+.tables-table td { overflow-wrap: anywhere; }
+.tables-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.preview-row > td { padding: 0 14px; }
+.preview-row > td:empty { display: none; }
+.preview-scroll { overflow: auto; max-width: 100%; max-height: 420px; margin: 8px 0; border: 1px solid var(--border); border-radius: 8px; }
+.preview-scroll th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
 .pager { display: flex; gap: 8px; justify-content: flex-end; }
 
 /* ---------------------------------------------------------------- dots & status labels */
@@ -366,3 +387,16 @@ textarea:focus { border-color: var(--gold); outline: none; box-shadow: 0 0 0 2px
 .job-nb-link:hover { text-decoration: none; background: var(--surface-2); }
 .job-nb-script { opacity: 0.75; }
 .nb-source { margin: 0; padding: 12px 14px; white-space: pre; overflow-x: auto; max-height: 75vh; }
+
+/* ---------------------------------------------------------------- storage & notebook import */
+.storage-paths { display: flex; flex-direction: column; gap: 12px; }
+.storage-path-row { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.storage-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.storage-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
+  padding: 10px 14px; background: var(--bg); border-bottom: 1px solid var(--border);
+}
+.breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.nb-folder-head { display: flex; align-items: center; gap: 8px; }
+.nb-folder-zip { margin-left: auto; }
+input[type="file"] { padding: 4px 8px; font-size: 12.5px; max-width: 260px; }

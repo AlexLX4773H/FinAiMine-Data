@@ -47,6 +47,7 @@ from jobrunner.pages import job_notebooks as job_notebook_pages
 from jobrunner.pages import notebooks as notebook_pages
 from jobrunner.pages import pipelines as pipelines_pages
 from jobrunner.pages import sql as sql_pages
+from jobrunner.pages import storage as storage_pages
 from jobrunner.pages import users as users_pages
 from jobrunner.runner import RunQueue
 from jobrunner.scheduler import JobScheduler, format_ist
@@ -65,8 +66,10 @@ LOG_TAIL_LINES = 500
 def nav_sections(settings: Settings) -> list:
     """Sidebar: (section label, [(href, label, opens in a new tab, lowest role that sees it)])."""
     return [
-        ("Workspace", [("/notebooks", "Notebooks", False, "reader")]),
-        ("Data", [("/tables", "Tables", False, "reader"), ("/sql", "SQL editor", False, "reader")]),
+        ("Workspace", [("/notebooks", "Notebooks", False, "reader"),
+                       ("/storage/notebooks", "Notebook files", False, "reader")]),
+        ("Data", [("/tables", "Tables", False, "reader"), ("/sql", "SQL editor", False, "reader"),
+                  ("/storage/warehouse", "Warehouse files", False, "reader")]),
         ("Workflows", [("/pipelines", "Pipelines", False, "reader"), ("/", "Jobs", False, "reader"),
                        ("/runs", "Runs", False, "reader"), ("/schedules", "Schedules", False, "reader")]),
         ("Compute", [(settings.link_master, "Cluster ↗", True, "reader"),
@@ -129,6 +132,13 @@ def fmt_duration(run: Optional[RunRow]) -> str:
     if minutes:
         return f"{minutes}m {seconds:02d}s"
     return f"{seconds}s"
+
+
+def duration_seconds(run: Optional[RunRow]) -> str:
+    if run is None or not run.started_at:
+        return ""
+    end = _parse(run.finished_at) or datetime.now(timezone.utc)
+    return str(max(0, int((end - _parse(run.started_at)).total_seconds())))
 
 
 def log_class(line: str) -> str:
@@ -212,7 +222,8 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
     templates = Jinja2Templates(directory=HERE / "templates")
-    templates.env.filters.update(time=fmt_time, when=fmt_when, duration=fmt_duration, logclass=log_class)
+    templates.env.filters.update(time=fmt_time, when=fmt_when, duration=fmt_duration, duration_s=duration_seconds,
+                                 logclass=log_class)
     templates.env.globals.update(status_label=status_label, nav=nav_sections(settings),
                                  job_notebook=lambda spec: inspect_job(spec, settings.repo_dir),
                                  links={"master": settings.link_master, "history": settings.link_history,
@@ -487,6 +498,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     notebook_pages.register(app, web)
     pipelines_pages.register(app, web)
     sql_pages.register(app, web)
+    storage_pages.register(app, web)
     job_notebook_pages.register(app, web)
     users_pages.register(app, web)
     return app

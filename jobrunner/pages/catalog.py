@@ -10,16 +10,22 @@ from jobrunner.tables import create_statement, preview, table_history, table_inf
 NOT_READY = "This table can't be read yet."
 
 
+def _all_table_paths() -> dict:
+    return {**cfg.TABLE_PATHS, **cfg.BACKUP_TABLE_PATHS}
+
+
 def _table_path(name: str) -> str:
-    if name not in cfg.TABLE_PATHS:
+    paths = _all_table_paths()
+    if name not in paths:
         raise HTTPException(status_code=404, detail="No such table")
-    return cfg.TABLE_PATHS[name]
+    return paths[name]
 
 
 def register(app: FastAPI, web: Web) -> None:
     @app.get("/tables", dependencies=web.need("reader"))
     def tables_page(request: Request):
-        return web.render(request, "tables.html", active="/tables", layers=tables_by_layer(table_infos(cfg.TABLE_PATHS)))
+        return web.render(request, "tables.html", active="/tables",
+                          layers=tables_by_layer(table_infos(_all_table_paths())))
 
     @app.get("/tables/{name}/preview", dependencies=web.need("reader"))
     def table_preview(request: Request, name: str):

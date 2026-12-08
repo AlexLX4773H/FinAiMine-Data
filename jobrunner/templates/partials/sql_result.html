@@ -30,11 +30,11 @@
   {% if r.error %}<pre class="sql-error">{{ r.error }}</pre>{% endif %}
   {% if r.columns %}
   <div class="preview-scroll sql-grid">
-    <table class="table small">
-      <thead><tr>{% for c in r.columns %}<th title="{{ r.types[loop.index0] if loop.index0 < r.types|length else '' }}">{{ c }}</th>{% endfor %}</tr></thead>
+    <table class="table small" data-sortable>
+      <thead><tr>{% for c in r.columns %}{% set ctype = r.types[loop.index0] if loop.index0 < r.types|length else '' %}<th title="{{ ctype }}"{% if ctype %} data-col-type="{{ ctype }}"{% endif %}>{{ c }}</th>{% endfor %}</tr></thead>
       <tbody>
       {% for row in r.rows %}
-        <tr>{% for v in row %}<td class="mono">{% if v is none %}<span class="muted">null</span>{% else %}{{ v }}{% endif %}</td>{% endfor %}</tr>
+        <tr>{% for v in row %}<td class="mono"{% if v is none %} data-sort-null="1"{% endif %}>{% if v is none %}<span class="muted">null</span>{% else %}{{ v }}{% endif %}</td>{% endfor %}</tr>
       {% endfor %}
       </tbody>
     </table>

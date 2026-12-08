@@ -11,7 +11,8 @@
     {% include "partials/sql_tree.html" %}
   </aside>
   <section class="sql-main">
-    <form id="sql-form" class="card pad sql-form" hx-post="/sql/run" hx-target="#sql-result" hx-swap="outerHTML">
+    <form id="sql-form" class="card pad sql-form" hx-post="/sql/run" hx-target="#sql-result" hx-swap="outerHTML"
+          hx-disinherit="hx-target hx-swap">
       <label for="sql-editor">Query
         <span class="muted small">Ctrl+Enter runs it. With text selected, only the selection runs. Tab indents;
           press Esc first to leave the editor with Tab.</span></label>
@@ -21,7 +22,8 @@
         <button class="btn btn-primary btn-sm">▶ Run</button>
         <label>Limit <input name="limit" value="{{ limit }}" size="6" inputmode="numeric"
                             title="At most {{ limit }} rows are shown"></label>
-        <span class="sql-engine" hx-get="/partials/sql-status" hx-trigger="every 5s" hx-swap="innerHTML">
+        <span class="sql-engine" hx-get="/partials/sql-status" hx-trigger="every 5s" hx-target="this"
+              hx-swap="innerHTML">
           {%- include "partials/sql_status.html" -%}
         </span>
       </div>

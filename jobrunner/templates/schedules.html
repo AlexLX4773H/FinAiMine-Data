@@ -32,8 +32,9 @@
   {% for value, label in presets %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
 </datalist>
 <div class="card">
-  <table class="table">
-    <thead><tr><th>Name</th><th>Job</th><th>Cron</th><th>Next run</th><th>State</th><th class="actions-col">Actions</th></tr></thead>
+  <div class="table-scroll">
+  <table class="table" data-sortable>
+    <thead><tr><th>Name</th><th>Job</th><th>Cron</th><th>Next run</th><th>State</th><th class="actions-col" data-nosort>Actions</th></tr></thead>
     <tbody>
     {% for row in rows %}
       {% set s = row.s %}
@@ -63,6 +64,7 @@
     {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>
 {% if can('contributor') %}
 <details class="card add-schedule">

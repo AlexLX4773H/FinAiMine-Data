@@ -8,6 +8,7 @@
     on the cluster like the other jobs, and the executed notebook is kept with the run.</p>
 </div>
 {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
+{% if imported_count %}<div class="notice" role="status">Imported {{ imported_count }} notebook{{ '' if imported_count == 1 else 's' }}.</div>{% endif %}
 {% if jupyter_forbidden %}<div class="notice" role="status">JupyterLab is for contributors. Ask the admin for Contributor access.</div>{% endif %}
 <div class="card pad nb-toolbar">
   {% if can('contributor') %}
@@ -27,8 +28,20 @@
     <label>Folder name <input name="name" required maxlength="81" placeholder="Research"></label>
     <button class="btn btn-ghost btn-sm">+ New folder</button>
   </form>
+  <form method="post" action="/notebooks/import" enctype="multipart/form-data" class="inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label>Import into
+      <select name="folder">{% for f in folders %}<option value="{{ f }}">{{ f or '/ (top)' }}</option>{% endfor %}</select>
+    </label>
+    <label>Files (.ipynb / .zip)
+      <input type="file" name="files" accept=".ipynb,.zip" multiple required>
+    </label>
+    <label class="check"><input type="checkbox" name="overwrite" value="on"> Overwrite existing</label>
+    <button class="btn btn-ghost btn-sm">⤒ Import</button>
+  </form>
   {% endif %}
-  <a class="btn btn-ghost btn-sm nb-lab-link" href="{{ jupyter_url }}/lab" target="_blank" rel="noopener">JupyterLab ↗</a>
+  <a class="btn btn-ghost btn-sm nb-lab-link" href="/notebooks/export.zip" download title="Export all notebooks as a .zip">⤓ Export all (.zip)</a>
+  <a class="btn btn-ghost btn-sm" href="{{ jupyter_url }}/lab" target="_blank" rel="noopener">JupyterLab ↗</a>
 </div>
 <div class="card nb-tree">
   {% if tree.folders or tree.notebooks %}
