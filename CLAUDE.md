@@ -1,0 +1,59 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+Indian-stocks Delta Lake warehouse (Bronze → Silver → Gold → return model) plus a FastAPI/HTMX job app ("jobrunner") that runs, schedules and inspects the jobs, with a JupyterLab workspace and a read-only SQL editor. README.md is the user guide (deploy, sizing, roles); this file covers what you need when changing code.
+
+## Commands
+
+Development happens on Windows in `.venv` (PowerShell):
+
+```powershell
+pip install -r requirements-dev.txt
+python -m pytest -q                                              # default run: excludes -m spark
+python -m pytest tests/jobrunner/test_jobs.py::test_name -q       # one test
+python run_pipeline.py --tickers RELIANCE.NS,TCS.NS,^NSEI --skip-news   # quick pipeline subset
+python -m etl.transform_gold                                     # any single step runs as a module
+```
+
+`pytest.ini` sets `pythonpath = .` and `addopts = -m "not spark"`. Tests that need flock, process groups or `/proc` skip on Windows. To run those and the Spark integration tests, start the compose stack and run them inside the image:
+
+```powershell
+cd deploy/casaos; docker compose run --rm pipeline python -m pytest -q -m "spark or not spark"
+```
+
+There is no linter or formatter config in the repo.
+
+## Architecture
+
+### Delta I/O: one API, two engines
+All table reads and writes go through `config/spark_config.py`: `write_delta_table`, `read_delta_table`, `upsert_delta_table` (MERGE on natural keys, last write wins, duplicates dropped before the write). `DELTA_ENGINE` picks the engine:
+- `deltalake` (Windows dev default): the Rust writer, falling back to Spark and then to raw parquet.
+- `spark` (Docker): every operation goes through Spark, and errors are raised with no fallback.
+
+ETL modules pass pandas frames and table paths from `config.settings.TABLE_PATHS`. They don't call Spark directly. The key `bronze_prices` becomes the catalog name `bronze.prices` (`workspace/catalog.py` splits the key at the first underscore), so a new table needs only a `TABLE_PATHS` entry.
+
+`config/settings.py` loads `.env` and creates the warehouse folders when it is imported. Tests that depend on settings use the `load_settings` fixture in `tests/conftest.py`, which reloads the module with a clean environment and doesn't read `.env`. If you add an env var that settings reads, add it to `SETTINGS_ENV_VARS` there. `config/resources.py` (Spark sizing, run by every container's entrypoint) imports only the standard library and must never import `config.settings`.
+
+`FINAIMINE_SPARK_ROLE=interactive` (notebooks, SQL editor) forces a small `local[N]` Spark with a scratch SQL warehouse, so interactive work never takes the cluster's executor away from a job.
+
+### Job app (`jobrunner/`)
+- **The web process never imports pyspark.** Every run is a child process: an argv list with no shell, wrapped in `flock` on the shared writer lock (`jobs.flock_prefix`). The child becomes the Spark driver. Exit code 75 means the writer lock was busy. The Tables page reads Delta through `deltalake` only.
+- **Run targets** (`targets.py`): a single string is stored in `runs.job_id` and `schedules.job_id`. It has three forms: a job id from `jobs.JOBS`, `pipeline:<id>`, or `notebook:<relative path>` (run with papermill).
+- **Adding a job:** add a `JobSpec` to `jobs.JOBS`. Parameters are whitelisted: allow them in `validate_params` and map them to flags in `build_argv`.
+- **Queue** (`runner.py`): one run at a time. A pipeline holds the single slot for all its steps, each step is a child run with `parent_run_id`, and the first failure marks the remaining steps SKIPPED.
+- **Routes:** `main.create_app` holds the core pages. Feature pages live in `jobrunner/pages/*.py`, each with `register(app, web)` taking the shared `Web` context. Every route declares `dependencies=web.need("<role>")`, and every POST uses `web.need("<role>", csrf=True)`. Roles, lowest to highest: reader < writer < contributor < admin. The admin comes only from `JOBRUNNER_USERNAME`/`JOBRUNNER_PASSWORD` and is never stored in the DB.
+- **Secrets hardening** (`hardening.py`): child processes get `child_env()`, which strips the `JOBRUNNER_*` login secrets, and the app makes itself non-dumpable. Any new subprocess or kernel launch must use `child_env()`.
+- **SQL editor:** `sql_engine.py` (read-only statement guard, an IPython kernel started on demand) runs `workspace/sql_kernel.py` inside that kernel. The guard and the kernel's blocked-function list together keep reflection, scripts and file reads out. Treat changes there as security changes and extend `test_sql_guard.py` / `test_sql_kernel_hardening.py`.
+- **JupyterLab** (`workspace/jupyter_auth.py`) has no login of its own. It forwards the app's session cookie to `GET /api/whoami` and admits contributors and the admin only. When in doubt, it denies access.
+
+### Deployment files that must stay in step
+`deploy/casaos/docker-compose.yml` (Route B, CLI) and `deploy/casaos/casaos-app.yml` (Route A, CasaOS UI) describe the same five containers. `tests/test_deploy_files.py` fails when they drift, so a change to one goes into the other. Login secrets belong only in `finaimine-jobs`, and that container starts as root (`user: "0:0"`) so its PID 1 environment stays root-only. The entrypoint then drops to `app`.
+
+## Rules that aren't obvious from the code
+
+- **Missing data stays missing:** never zero-fill. `etl/qa.py` flags zero-filled values.
+- **The model target** is the next-session return from `adj_close`, not the price. Report the zero-return baseline and `beats_baseline`, and never a made-up "confidence %".
+- **Design docs:** `docs/GROK_PLAN.md` and `docs/NEW_PLAN_01`–`05` are current. `docs/plan.md`, `INDIAN_STOCKS_DELTA_PLAN.md` and `PYSPARK_JUPYTERLAB_SETUP_PLAN.md` are history; don't take table names, the catalog class or the model target from them.
+- **Secrets:** the repo is public, so docs, plans and tests use placeholder passwords (as in `tests/jobrunner/conftest.py`), and real values live only in git-ignored `.env` files.
+- **Commit messages** follow `type(scope): summary`, for example `fix(users): …` or `feat(workspace): …`.
