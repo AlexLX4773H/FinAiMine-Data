@@ -1,5 +1,6 @@
 """Jobs as read-only notebooks: view, download as .ipynb, copy into the shared notebook folder (NEW_PLAN_04 W1)."""
 
+import nbformat
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 
@@ -39,8 +40,6 @@ def register(app: FastAPI, web: Web) -> None:
 
     @app.get("/jobs/{job_id}/notebook.ipynb", dependencies=web.need("reader"))
     def job_notebook_download(job_id: str):
-        import nbformat
-
         spec = spec_or_404(job_id)
         try:
             nb = job_to_notebook(spec, repo)

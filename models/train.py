@@ -4,6 +4,7 @@ import datetime
 import logging
 from typing import List, Optional
 
+import joblib
 import pandas as pd
 
 from config.settings import ARTIFACTS_DIR, TABLE_PATHS, is_index_ticker
@@ -45,8 +46,6 @@ def train_and_predict_all(tickers: Optional[List[str]] = None) -> pd.DataFrame:
             continue
 
         try:
-            import joblib
-
             safe = str(ticker).replace("^", "").replace("/", "_")
             joblib.dump(predictor, ARTIFACTS_DIR / f"{safe}.joblib")
         except Exception as e:

@@ -8,6 +8,7 @@ import logging
 from typing import List, Optional
 
 import pandas as pd
+import requests
 import yfinance as yf
 
 from config.settings import FMP_KEY, TABLE_PATHS, TRACKED_TICKERS, equity_tickers, new_run_id
@@ -50,8 +51,6 @@ def fetch_fmp_fundamentals(ticker: str, api_key: str) -> List[dict]:
     """
     if not api_key:
         return []
-    import requests
-
     try:
         resp = requests.get(
             FMP_INCOME_URL,
@@ -127,8 +126,7 @@ def run_ingest_fundamentals(tickers: Optional[List[str]] = None, run_id: Optiona
 
     df = pd.DataFrame(all_records)
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    sources = df["_source_name"].tolist() if "_source_name" in df.columns else ["yfinance"] * len(df)
-    df = df.drop(columns=["_source_name"], errors="ignore")
+    sources = df.pop("_source_name").tolist()
     df = attach_meta(df, source="yfinance", run_id=rid, ingested_at=now_iso)
     df["source"] = sources
 

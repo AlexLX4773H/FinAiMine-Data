@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pandas as pd
 import requests
+from deltalake import DeltaTable
 
 from config.settings import DELTA_ENGINE, DELTA_WAREHOUSE_PATH, SPARK_MASTER
 from config.spark_config import get_spark, upsert_delta_table, write_delta_table
@@ -51,8 +52,6 @@ def main() -> int:
             str(path),
             key_cols=["ticker"],
         )
-        from deltalake import DeltaTable
-
         back = DeltaTable(str(path)).to_pandas()
         changed = back.loc[back["ticker"] == "TCS.NS", "close"].tolist()
         if len(back) != 4 or changed != [20.0]:

@@ -16,6 +16,7 @@ from urllib.parse import quote_plus
 from urllib.request import Request, urlopen
 
 import pandas as pd
+import requests
 import yfinance as yf
 
 from config.settings import (
@@ -212,8 +213,6 @@ def fetch_newsapi(ticker: str, api_key: str) -> List[dict]:
     """NewsAPI (optional; NEWSAPI_KEY in .env). The key is sent as a header and never logged."""
     if not api_key:
         return []
-    import requests
-
     q = ticker_to_nse_symbol(ticker)
     try:
         resp = requests.get(

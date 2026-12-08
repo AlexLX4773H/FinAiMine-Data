@@ -21,6 +21,7 @@ def _get_vader():
     global _vader
     if _vader is not None:
         return _vader
+    # Imported here so a missing VADER falls back to the keyword scorer below.
     try:
         from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 
@@ -103,7 +104,6 @@ def transform_silver_news():
     df["content"] = df["content"].fillna("").astype(str)
     df = df.drop_duplicates(subset=["ticker", "headline"], keep="last")
 
-    _get_vader()
     compounds, pos_scores, neg_scores, labels = [], [], [], []
     for _, row in df.iterrows():
         scores = score_sentiment(f"{row['headline']} {row['content']}".strip())
@@ -141,9 +141,8 @@ def transform_silver_fundamentals():
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    rev = df["revenue"] if "revenue" in df.columns else 0
-    ni = df["net_income"] if "net_income" in df.columns else np.nan
-    df["profit_margin"] = np.where((pd.to_numeric(rev, errors="coerce") > 0) & ni.notna(), (ni / rev) * 100, np.nan)
+    rev, ni = df["revenue"], df["net_income"]
+    df["profit_margin"] = np.where((rev > 0) & ni.notna(), ni / rev * 100, np.nan)
     df["_transformed_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     df = df.drop_duplicates(subset=["ticker", "period"], keep="last")
 

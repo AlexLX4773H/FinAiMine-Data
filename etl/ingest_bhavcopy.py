@@ -76,6 +76,7 @@ def _normalize_bhav(df: pd.DataFrame, bhav_date: datetime.date) -> pd.DataFrame:
 
 
 def fetch_bhavcopy_day(day: datetime.date) -> pd.DataFrame:
+    # Imported here so a broken nselib only skips bhavcopy instead of stopping the whole pipeline.
     try:
         from nselib import capital_market
     except Exception as e:
@@ -100,7 +101,7 @@ def _default_days(n: int = 7) -> List[datetime.date]:
     existing = read_delta_table(TABLE_PATHS["bronze_bhavcopy"])
     days = []
     d = datetime.date.today()
-    # Skip Sunday; pull calendar days (holidays just return empty).
+    # Weekdays only; a market holiday just returns no rows.
     span = 20 if existing.empty else n + 5
     for _ in range(span):
         if d.weekday() < 5:

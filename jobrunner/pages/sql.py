@@ -13,6 +13,7 @@ from typing import Optional
 from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse, Response
 
+from config import settings as cfg
 from jobrunner.pages import Web
 from jobrunner.sql_engine import EngineBusy, QueryResult
 from jobrunner.tables import table_schema
@@ -51,10 +52,8 @@ def _identifier(name: str) -> str:
 
 def table_tree() -> list:
     """Layers → tables that exist → columns, for the editor's side panel."""
-    from config.settings import TABLE_PATHS
-
     layers = {layer: [] for layer in catalog.LAYERS}
-    for key, path in TABLE_PATHS.items():
+    for key, path in cfg.TABLE_PATHS.items():
         try:
             layer, name = catalog.layer_of(key), catalog.sql_name(key)
         except ValueError:

@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import List, Mapping, Optional, Union
 
 import pandas as pd
+import pyarrow as pa
+from deltalake import DeltaTable
 
 from workspace import catalog
 
@@ -54,9 +56,6 @@ def _info(name: str, path: str) -> TableInfo:
     if not (Path(path) / "_delta_log").is_dir():
         return TableInfo(name, path, exists=False)
     try:
-        import pyarrow as pa
-        from deltalake import DeltaTable
-
         dt = DeltaTable(path)
         actions = pa.table(dt.get_add_actions(flatten=True))
         rows = sum(v or 0 for v in actions.column("num_records").to_pylist())
@@ -78,8 +77,6 @@ def table_infos(table_paths: Mapping[str, str]) -> List[TableInfo]:
 
 
 def preview(path: str, limit: int = 50) -> pd.DataFrame:
-    from deltalake import DeltaTable
-
     return DeltaTable(path).to_pandas().head(limit)
 
 
@@ -136,8 +133,6 @@ def _sql_string(value: str) -> str:
 
 
 def _delta(path: str):
-    from deltalake import DeltaTable
-
     return DeltaTable(path)
 
 

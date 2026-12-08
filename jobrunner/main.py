@@ -29,6 +29,7 @@ from markupsafe import Markup
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
+from config import settings as cfg
 from jobrunner.auth import (WRONG_LOGIN_MSG, LoginRateLimiter, LoginRequired, RoleRequired, csrf_token,
                             forbidden_message, make_need, require_csrf)
 from jobrunner.config import Settings, load_settings
@@ -38,6 +39,7 @@ from jobrunner.hardening import make_non_dumpable, pid1_owned_by_root
 from jobrunner.jobs import JOBS, VIEWS, available_jobs, groups_for_view, validate_params
 from jobrunner.labels import STATUS_LABELS
 from jobrunner.notebook_view import inspect_job
+from jobrunner.notebooks import EXAMPLE_NOTEBOOK, seed
 from jobrunner.pipelines import run_steps as pipeline_steps
 from jobrunner.pages import Web
 from jobrunner.pages import catalog as catalog_pages
@@ -46,8 +48,10 @@ from jobrunner.pages import notebooks as notebook_pages
 from jobrunner.pages import pipelines as pipelines_pages
 from jobrunner.pages import sql as sql_pages
 from jobrunner.pages import users as users_pages
-from jobrunner.scheduler import format_ist
+from jobrunner.runner import RunQueue
+from jobrunner.scheduler import JobScheduler, format_ist
 from jobrunner.spark_status import fetch_cluster_status
+from jobrunner.sql_engine import SqlEngine
 from jobrunner.users import ROLE_LABELS, Users
 
 logger = logging.getLogger(__name__)
@@ -171,23 +175,15 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     db = db or Db(settings.db_path)
     db.init()
     if queue is None:
-        from jobrunner.runner import RunQueue
-
         queue = RunQueue(db, settings)
     if scheduler is None:
-        from jobrunner.scheduler import JobScheduler
-
         scheduler = JobScheduler(db, queue, settings)
     if sql_engine is None:
-        from jobrunner.sql_engine import SqlEngine
-
         sql_engine = SqlEngine(db, settings)  # starts no kernel until the first query
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         try:
-            from jobrunner.notebooks import EXAMPLE_NOTEBOOK, seed
-
             if seed(settings.notebooks_dir, EXAMPLE_NOTEBOOK):
                 logger.info("Put %s into the empty notebook folder.", EXAMPLE_NOTEBOOK.name)
         except OSError:
@@ -467,8 +463,6 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     # ------------------------------------------------------------ settings (tables: pages/catalog.py)
     @app.get("/settings", dependencies=need("reader"))
     def settings_page(request: Request):
-        from config import settings as cfg
-
         summary = [
             ("Delta engine", cfg.DELTA_ENGINE),
             ("Warehouse", str(cfg.DELTA_WAREHOUSE_PATH)),

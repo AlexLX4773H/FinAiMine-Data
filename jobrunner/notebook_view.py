@@ -11,6 +11,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+import nbformat
+
 from jobrunner.jobs import JobSpec
 
 Cell = Tuple[str, str]  # ("markdown" | "code", text)
@@ -136,8 +138,6 @@ def _job_argv(spec: JobSpec, rel: str) -> List[str]:
 
 def job_to_notebook(spec: JobSpec, repo_dir: Path) -> dict:
     """The job as an nbformat v4 notebook. ValueError when the job is script only."""
-    import nbformat
-
     info = inspect_job(spec, repo_dir)
     if not info.convertible:
         raise ValueError(f"{spec.title} can't be shown as a notebook: {info.reason}")

@@ -35,6 +35,8 @@ class CheckResult:
 
 
 # ---------------------------------------------------------------- individual checks
+# Each check imports its own source library, so a missing or broken one shows FAIL in its row
+# instead of stopping the whole report.
 
 def check_yfinance() -> str:
     import yfinance as yf

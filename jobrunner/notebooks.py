@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List
 
+import nbformat
+
 EXAMPLE_NOTEBOOK = Path(__file__).resolve().parents[1] / "workspace" / "examples" / "Getting started.ipynb"
 _NAME_RE = re.compile(r"^[\w][\w .()\-]{0,80}$")
 
@@ -148,8 +150,6 @@ def all_folders(root: Path) -> List[str]:
 
 def new_notebook_json(title: str) -> Dict[str, Any]:
     """An empty notebook (nbformat 4, Python 3 kernel) that shows how to use `spark` and %%sql."""
-    import nbformat
-
     nb = nbformat.v4.new_notebook()
     nb.metadata = {"kernelspec": {"name": "python3", "display_name": "Python 3 (ipykernel)", "language": "python"},
                    "language_info": {"name": "python"}}
@@ -164,8 +164,6 @@ def new_notebook_json(title: str) -> Dict[str, Any]:
 
 def _write_new(path: Path, nb: Dict[str, Any]) -> None:
     """Write a notebook to a file that must not exist yet."""
-    import nbformat
-
     text = nbformat.writes(nbformat.from_dict(nb))
     with open(path, "x", encoding="utf-8") as f:
         f.write(text)

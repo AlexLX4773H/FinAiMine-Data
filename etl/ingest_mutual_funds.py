@@ -33,6 +33,7 @@ def _parse_nav_date(value) -> str:
 
 
 def fetch_mftool_funds(scheme_codes: List[str]) -> List[dict]:
+    # Imported here so a broken mftool only skips mutual funds instead of stopping the whole pipeline.
     try:
         from mftool import Mftool
     except Exception as e:

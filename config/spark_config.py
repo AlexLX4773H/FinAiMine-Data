@@ -16,6 +16,8 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 import pandas as pd
+from deltalake import DeltaTable, write_deltalake
+from pandas.api import types as ptypes
 
 from config.settings import (
     DELTA_ENGINE,
@@ -34,6 +36,9 @@ from config.settings import (
 )
 
 logger = logging.getLogger(__name__)
+
+# pyspark and delta-spark are imported inside the Spark functions: the deltalake engine (Windows dev)
+# never loads them, and importing pyspark is slow.
 
 _spark_session = None
 
@@ -130,7 +135,6 @@ def get_spark(required: bool = False):
 
 def spark_schema_for(df: pd.DataFrame):
     """Spark schema for a pandas frame, decided from dtypes only (no JVM, no type inference)."""
-    from pandas.api import types as ptypes
     from pyspark.sql import types as T
 
     fields = []
@@ -286,17 +290,10 @@ def write_delta_table(
     parts = partition_by or []
 
     try:
-        from deltalake import write_deltalake
-
-        kwargs = {
-            "mode": mode,
-            "partition_by": parts if parts else None,
-        }
+        kwargs = {"mode": mode, "partition_by": parts or None}
         try:
             schema_mode = "overwrite" if mode == "overwrite" else "merge"
             write_deltalake(table_path, df, schema_mode=schema_mode, **kwargs)
-        except TypeError:
-            write_deltalake(table_path, df, **kwargs)
         except Exception:
             write_deltalake(table_path, df, **kwargs)
         return
@@ -323,13 +320,10 @@ def read_delta_table(table_path: str) -> pd.DataFrame:
     if DELTA_ENGINE == "spark":
         return _spark_read(table_path)
 
-    p = Path(table_path)
-    if not p.exists() or not any(p.iterdir()):
+    if not _table_exists(table_path):
         return pd.DataFrame()
 
     try:
-        from deltalake import DeltaTable
-
         return DeltaTable(table_path).to_pandas()
     except Exception:
         pass
@@ -341,17 +335,10 @@ def read_delta_table(table_path: str) -> pd.DataFrame:
         except Exception:
             pass
 
-    parquet_files = [f for f in p.glob("**/*.parquet") if not f.name.startswith(".")]
+    parquet_files = [f for f in Path(table_path).glob("**/*.parquet") if not f.name.startswith(".")]
     if parquet_files:
         try:
             return pd.concat([pd.read_parquet(f) for f in parquet_files], ignore_index=True)
-        except Exception:
-            pass
-
-    csv_files = [f for f in p.glob("**/*.csv") if not f.name.startswith(".")]
-    if csv_files:
-        try:
-            return pd.concat([pd.read_csv(f) for f in csv_files], ignore_index=True)
         except Exception:
             pass
 
@@ -388,8 +375,6 @@ def upsert_delta_table(
         return df
 
     try:
-        from deltalake import DeltaTable
-
         dt = DeltaTable(table_path)
         predicate = " AND ".join([f"t.{c} = s.{c}" for c in key_cols])
         (

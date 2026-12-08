@@ -3,6 +3,7 @@
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 
+from config import settings as cfg
 from jobrunner.pages import Web
 from jobrunner.tables import create_statement, preview, table_history, table_infos, table_schema, tables_by_layer
 
@@ -10,19 +11,15 @@ NOT_READY = "This table can't be read yet."
 
 
 def _table_path(name: str) -> str:
-    from config.settings import TABLE_PATHS
-
-    if name not in TABLE_PATHS:
+    if name not in cfg.TABLE_PATHS:
         raise HTTPException(status_code=404, detail="No such table")
-    return TABLE_PATHS[name]
+    return cfg.TABLE_PATHS[name]
 
 
 def register(app: FastAPI, web: Web) -> None:
     @app.get("/tables", dependencies=web.need("reader"))
     def tables_page(request: Request):
-        from config.settings import TABLE_PATHS
-
-        return web.render(request, "tables.html", active="/tables", layers=tables_by_layer(table_infos(TABLE_PATHS)))
+        return web.render(request, "tables.html", active="/tables", layers=tables_by_layer(table_infos(cfg.TABLE_PATHS)))
 
     @app.get("/tables/{name}/preview", dependencies=web.need("reader"))
     def table_preview(request: Request, name: str):

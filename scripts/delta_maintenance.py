@@ -9,13 +9,13 @@ VACUUM keeps 168 hours (7 days) of time travel. Exit code 1 if any table failed.
 import sys
 from pathlib import Path
 
+from delta.tables import DeltaTable
+
 from config.settings import TABLE_PATHS
 from config.spark_config import get_spark
 
 
 def main(retain_hours: int = 168) -> int:
-    from delta.tables import DeltaTable
-
     spark = None
     failed = 0
     for name, path in TABLE_PATHS.items():

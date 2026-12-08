@@ -65,7 +65,7 @@ Two compose files describe these same containers. **Use one of them, not both**,
 | File | Use it for |
 |------|------------|
 | [`deploy/casaos/casaos-app.yml`](deploy/casaos/casaos-app.yml) | **Route A (recommended): the CasaOS web UI.** You create the app in CasaOS and then monitor, start and stop it there. All settings are written in the file, so CasaOS can show and edit them. |
-| [`deploy/casaos/docker-compose.yml`](deploy/casaos/docker-compose.yml) | **Route B: the command line.** Settings come from `deploy/casaos/.env`. It also has a fifth, on-demand service, `pipeline` (port 9041), for command-line job runs. |
+| [`deploy/casaos/docker-compose.yml`](deploy/casaos/docker-compose.yml) | **Route B: the command line.** Settings come from `deploy/casaos/.env`. It also has an on-demand service, `pipeline` (port 9041), for command-line job runs. |
 
 A test (`tests/test_deploy_files.py`) keeps the two files in step.
 
@@ -77,7 +77,7 @@ Data lives outside the containers, so it survives restarts, rebuilds and reinsta
 | `/DATA/AppData/finaimine` | `/data/state` | Job history (`jobrunner.db`), run logs, Spark event logs, trained models, the writer lock, executed notebooks |
 | `/DATA/FinAiMine/notebooks` | `/data/notebooks` | Your notebooks (shared by the app and JupyterLab) |
 
-Sized for the current server (Intel i5-4590T, 4 cores, 12 GB RAM, ~3 GB already used by other apps) by the `server-12g` profile: Spark gets 3 cores and peaks around 7 GB while a job runs, and about 1 GB when idle. Another machine uses another profile or `auto`; see [Resources and sizing](#resources-and-sizing).
+The `server-12g` profile sizes the stack for the current server (Intel i5-4590T, 4 cores, 12 GB RAM, ~3 GB already used by other apps). Spark gets 3 cores and peaks around 7 GB while a job runs, and about 1 GB when idle. Another machine uses another profile or `auto`; see [Resources and sizing](#resources-and-sizing).
 
 ### 1. Prepare the server over SSH (both routes, once)
 
@@ -190,9 +190,9 @@ Stopping frees the memory and CPU Spark uses: about 1 GB when idle, up to ~7 GB 
   Route B can also use `docker compose stop` and `docker compose start` in `deploy/casaos`.
 
 What to know:
-- **It stays stopped,** even after the server reboots, until you start it again (`restart: unless-stopped`).
-- **Schedules don't run while it's stopped,** and missed runs aren't made up later. After a long stop, run **Full pipeline (incremental)** by hand if you need fresh data. Prices fetch the last 10 days, so gaps of up to about a week fill themselves.
-- **Stopping in the middle of a job is safe.** The job app gets up to 30 seconds to stop the job cleanly; the run is recorded as "interrupted by restart" and you can run it again.
+- It stays stopped, even after the server reboots, until you start it again (`restart: unless-stopped`).
+- Schedules don't run while it's stopped, and missed runs aren't made up later. After a long stop, run **Full pipeline (incremental)** by hand if you need fresh data. Prices fetch the last 10 days, so gaps of up to about a week fill themselves.
+- Stopping in the middle of a job is safe. The job app gets up to 30 seconds to stop the job cleanly; the run is recorded as "interrupted by restart" and you can run it again.
 
 ### Update to the latest code
 
@@ -203,10 +203,10 @@ cd /DATA/AppData/finaimine-src && git pull
 docker build -f docker/Dockerfile -t finaimine-data .
 ```
 
-- **Route A:** open the FinAiMine app's settings in CasaOS and save. CasaOS re-creates the containers from the new image. **This version also needs a changed app definition (see the next paragraph), so a plain save isn't enough.** If your CasaOS version doesn't, re-create them from the folder where CasaOS keeps each app's compose file: `sudo ls /var/lib/casaos/apps` shows the folder, then run `sudo docker compose up -d --force-recreate` inside it.
+- **Route A:** open the FinAiMine app's settings in CasaOS and save. CasaOS re-creates the containers from the new image. If your CasaOS version doesn't, re-create them from the folder where CasaOS keeps each app's compose file: `sudo ls /var/lib/casaos/apps` shows the folder, then run `sudo docker compose up -d --force-recreate` inside it. **This version also needs a changed app definition (see below), so a plain save isn't enough.**
 - **Route B:** `cd deploy/casaos && docker compose up -d`.
 
-An `.env` or CasaOS app made before the sizing profiles existed keeps working unchanged: its explicit `SPARK_*` values (and the old worker command's `--cores 3 --memory 4g`) still win. Re-importing `casaos-app.yml` is only optional for that.
+An `.env` or CasaOS app made before the sizing profiles existed keeps working unchanged: its explicit `SPARK_*` values (and the old worker command's `--cores 3 --memory 4g`) still win. You don't need to re-import `casaos-app.yml` for the sizing profiles.
 
 **Upgrading to the users-and-roles version on Route A requires re-importing `casaos-app.yml`, with your values kept** (the user name, password, secret key, server IP and API keys from step 3 of Route A). Saving the old app keeps its old definition, and with it two gaps: `finaimine-jobs` doesn't run PID 1 as root, so every job and notebook can read the login secrets from `/proc/1/environ`, and `finaimine-workspace` still has `JOBRUNNER_PASSWORD` in its environment. If you'd rather edit by hand, add `user: "0:0"` to `finaimine-jobs` and remove `JOBRUNNER_PASSWORD` from `finaimine-workspace`. The job app logs a warning at startup ("PID 1 isn't root-owned") while the gap is open. Route B (compose) picks both changes up on its own with `docker compose up -d`.
 
@@ -325,11 +325,11 @@ When the folder is empty, the app puts `Getting started.ipynb` in it.
 - **Save before you run** (Ctrl+S): a run uses the notebook as saved.
 
 **The SQL editor** only reads. It runs `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN` and `VALUES`, and refuses anything else with "To change data, use a notebook."
-- **Running:** Ctrl+Enter runs the query. If text is selected, only the selection runs. Clicking a table or column name in the side panel puts it in the editor.
-- **Results:** at most `JOBRUNNER_SQL_MAX_ROWS` rows are shown (1,000 by default), and **⤓ CSV** downloads them.
-- **Stopping:** a query stops after `JOBRUNNER_SQL_TIMEOUT_S` seconds (300 by default); **■ Cancel** stops it sooner. One query runs at a time.
-- **The engine:** the **SQL** pill in the top bar shows its state. It starts with the first query, which can take a minute, and stops after `JOBRUNNER_SQL_IDLE_MIN` quiet minutes (20 by default) to give its memory back.
-- **History:** the last 50 queries are listed under the editor.
+- Ctrl+Enter runs the query, or only the selected text if there is a selection. Clicking a table or column name in the side panel puts it in the editor.
+- At most `JOBRUNNER_SQL_MAX_ROWS` rows are shown (1,000 by default), and **⤓ CSV** downloads them.
+- One query runs at a time. It stops after `JOBRUNNER_SQL_TIMEOUT_S` seconds (300 by default); **■ Cancel** stops it sooner.
+- The **SQL** pill in the top bar shows the engine's state. The engine starts with the first query, which can take a minute, and stops after `JOBRUNNER_SQL_IDLE_MIN` quiet minutes (20 by default) to give its memory back.
+- The last 50 queries are listed under the editor.
 
 **Memory.** JupyterLab notebooks and the SQL editor each get their own small local Spark and never use the cluster, so they don't hold up jobs. Each one gets:
 
@@ -371,11 +371,10 @@ Each role includes everything the roles above it in this table can do:
 **Give Contributor only to people you'd trust as admin.** A contributor's notebooks, pipelines and JupyterLab code run as the app's own user, so they can get around every other role. Readers and writers can't run code of their own (writers run existing jobs and notebooks; the SQL editor is locked down for them).
 
 **Known limits:**
-- A contributor can run any code as the app user, so they could get around the roles.
 - JupyterLab checks who you are when a tab connects. A contributor you disable, delete or demote keeps a tab they already have open, and any code it's running, until it reconnects. Restart JupyterLab (`docker compose restart finaimine-workspace`) to cut them off at once.
 - JupyterLab's own **File > Log Out** doesn't end your app session. Use the app's **Log out**.
 - The Spark pages (:9080, :9081, :9180, :9040) can be viewed by anyone on your network, read-only (the "kill" links are off).
-- The SQL editor blocks every known way to run commands or read files. An unknown Spark trick that runs a command would still run as the app user. A file read alone no longer reveals the admin password or the signing key.
+- The SQL editor blocks every known way to run commands or read files. An unknown Spark trick that runs a command would still run as the app user. A file read alone doesn't reveal the admin password or the signing key.
 - There's no email reset, no forced password change at first login and no audit log beyond "started by". If the admin forgets the password, change it in `.env`.
 
 The design: [`docs/NEW_PLAN_05_USERS_AND_ROLES.md`](docs/NEW_PLAN_05_USERS_AND_ROLES.md).
@@ -403,9 +402,9 @@ finaimine: docker-desktop, 12 CPUs, 19.5 GB seen -> profile laptop-32g: worker 1
 | `auto` | Any machine: measured when the container starts | ¾ of the CPUs (at least one left free) | the rest of the memory budget | 15% of it | 512m or 1g | 2 × cores |
 
 How `auto` measures the machine:
-- **Memory budget.** On Docker Desktop (Windows or macOS) the VM is already FinAiMine's share of the PC, so `auto` uses 85% of the memory Docker has. On a Linux host it uses 60%, leaving the rest to the OS and other apps.
-- **Limits.** Container memory and CPU limits are respected.
-- **Your own totals.** Set `FINAIMINE_CPUS` (for example `8`) and `FINAIMINE_MEMORY` (for example `16g`) to choose the totals instead of measuring. These two only apply to `auto`.
+- On Docker Desktop (Windows or macOS) the VM is already FinAiMine's share of the PC, so `auto` uses 85% of the memory Docker has. On a Linux host it uses 60%, leaving the rest to the OS and other apps.
+- It respects container memory and CPU limits.
+- To choose the totals instead of measuring, set `FINAIMINE_CPUS` (for example `8`) and `FINAIMINE_MEMORY` (for example `16g`). These two only apply to `auto`.
 
 The sizes you can set one by one: `SPARK_WORKER_CORES`, `SPARK_WORKER_MEMORY`, `SPARK_EXECUTOR_MEMORY`, `SPARK_DRIVER_MEMORY`, `SPARK_DAEMON_MEMORY`, `SPARK_SHUFFLE_PARTITIONS`. Memory looks like `4g` or `1536m`. Keep the executor at or below the worker's memory.
 
@@ -426,7 +425,7 @@ A mistyped build argument stops the build. A mistyped deploy-time value stops th
 docker compose run --rm --no-deps finaimine-jobs python -m config.resources
 ```
 
-If the sizes won't fit the memory Docker has, every container log says so. Starting continues either way. On Windows, raise Docker Desktop's memory; anywhere, you can switch to `FINAIMINE_PROFILE=auto`.
+If the sizes won't fit the memory Docker has, every container log says so, and the containers start anyway. On Windows, raise Docker Desktop's memory; anywhere, you can switch to `FINAIMINE_PROFILE=auto`.
 
 ---
 
@@ -501,7 +500,7 @@ Start them with `jupyter lab`.
 
 ## Settings
 
-The main ones. The full lists are in [`.env.example`](.env.example) (the `.venv` on your PC), [`deploy/casaos/.env.example`](deploy/casaos/.env.example) (Docker on Linux) and [`deploy/casaos/.env.windows.example`](deploy/casaos/.env.windows.example) (Docker on Windows).
+The main settings are below. The full lists are in [`.env.example`](.env.example) (the `.venv` on your PC), [`deploy/casaos/.env.example`](deploy/casaos/.env.example) (Docker on Linux) and [`deploy/casaos/.env.windows.example`](deploy/casaos/.env.windows.example) (Docker on Windows).
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
@@ -526,9 +525,9 @@ The main ones. The full lists are in [`.env.example`](.env.example) (the `.venv`
 | Doc | Status |
 |-----|--------|
 | [`docs/GROK_PLAN.md`](docs/GROK_PLAN.md) | The base design: tables, keys, model rules |
-| [`docs/NEW_PLAN_01_SPARK_ON_CASAOS.md`](docs/NEW_PLAN_01_SPARK_ON_CASAOS.md) | Spark cluster on CasaOS — implemented |
-| [`docs/NEW_PLAN_02_DATA_APIS.md`](docs/NEW_PLAN_02_DATA_APIS.md) | Which APIs are free or paid — implemented |
-| [`docs/NEW_PLAN_03_JOB_RUNNER_UI.md`](docs/NEW_PLAN_03_JOB_RUNNER_UI.md) | The job app — implemented |
-| [`docs/NEW_PLAN_04_WORKSPACE.md`](docs/NEW_PLAN_04_WORKSPACE.md) | Workspace: notebooks, SQL editor, catalog, pipelines — implemented |
-| [`docs/NEW_PLAN_05_USERS_AND_ROLES.md`](docs/NEW_PLAN_05_USERS_AND_ROLES.md) | Usernames, an admin from `.env`, admin-managed users with roles — implemented |
+| [`docs/NEW_PLAN_01_SPARK_ON_CASAOS.md`](docs/NEW_PLAN_01_SPARK_ON_CASAOS.md) | Spark cluster on CasaOS (implemented) |
+| [`docs/NEW_PLAN_02_DATA_APIS.md`](docs/NEW_PLAN_02_DATA_APIS.md) | Which APIs are free or paid (implemented) |
+| [`docs/NEW_PLAN_03_JOB_RUNNER_UI.md`](docs/NEW_PLAN_03_JOB_RUNNER_UI.md) | The job app (implemented) |
+| [`docs/NEW_PLAN_04_WORKSPACE.md`](docs/NEW_PLAN_04_WORKSPACE.md) | Workspace: notebooks, SQL editor, catalog, pipelines (implemented) |
+| [`docs/NEW_PLAN_05_USERS_AND_ROLES.md`](docs/NEW_PLAN_05_USERS_AND_ROLES.md) | Usernames, an admin from `.env`, admin-managed users with roles (implemented) |
 | `docs/plan.md`, `docs/INDIAN_STOCKS_DELTA_PLAN.md`, `docs/PYSPARK_JUPYTERLAB_SETUP_PLAN.md` | Older plans, kept for history; don't follow them for table names, the Spark catalog class or the model target |

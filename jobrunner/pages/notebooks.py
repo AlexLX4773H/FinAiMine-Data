@@ -7,6 +7,7 @@ import json
 from typing import Optional
 from urllib.parse import quote
 
+import nbformat
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 
@@ -86,8 +87,6 @@ def register(app: FastAPI, web: Web) -> None:
             raise HTTPException(status_code=404, detail="No notebook output for this run")
         cells, note = [], None
         try:
-            import nbformat
-
             cells = render_notebook(nbformat.read(run.output_path, as_version=4))
         except FileNotFoundError:
             note = "The notebook hasn't started writing its output yet." if run.status in ACTIVE_STATUSES \
