@@ -119,10 +119,11 @@ def test_load_settings_validates_external_file_urls():
         "JOBRUNNER_SECRET_KEY": "s" * 40,
         "FINAIMINE_WAREHOUSE_DIR": "/DATA/wh",
         "FINAIMINE_NOTEBOOKS_DIR": "/DATA/nb",
+        "FINAIMINE_CONFIG_DIR": " /DATA/cfg ",
         "JOBRUNNER_WAREHOUSE_FILES_URL": "https://files.example.com/wh",
     }
     s = load_settings(base)
-    assert (s.host_warehouse_dir, s.host_notebooks_dir) == ("/DATA/wh", "/DATA/nb")
+    assert (s.host_warehouse_dir, s.host_notebooks_dir, s.host_config_dir) == ("/DATA/wh", "/DATA/nb", "/DATA/cfg")
     assert s.warehouse_files_url == "https://files.example.com/wh"
 
     with pytest.raises(ValueError, match="JOBRUNNER_WAREHOUSE_FILES_URL"):

@@ -22,7 +22,7 @@ Status: ✅ done · 🔄 in progress · ⏳ pending
 | 2 | Run state: windows, results, bootstrap | ✅ done | `feat(etl): plan fetch windows from run state…` | full suite (see ledger) |
 | 3 | Ingests and the pipeline use the store | ✅ done | `feat(etl): ingests fetch from each key's last loaded date…` | full suite: 850 passed, 14 skipped; two real runs (2nd fetched prices 2026-12-04 → 12-09, 4 bhavcopy sessions) |
 | 4 | Jobs: reset and rebuild the run state; backfill from config | ✅ done | `feat(jobs): reset and rebuild run state…` | full suite: 872 passed, 15 skipped (runner test is Linux-only) |
-| 5 | The config folder in every container | ⏳ pending | | |
+| 5 | The config folder in every container | ✅ done | `feat(deploy): mount the shared config folder…` | full suite: 878 passed, 15 skipped |
 | 6 | Config page | ⏳ pending | | |
 | 7 | API tokens and the config API | ⏳ pending | | |
 | 8 | Docs | ⏳ pending | | |
@@ -50,6 +50,8 @@ Decisions made during the build where the plan was silent or wrong. Each one say
 - **Task 4, `reset_state` needs its parameters:** the job is refused (HTTP 400, or when saving a schedule or pipeline step) unless it has both `source` and `keys`. **Why:** without them a plain **Run** click or a schedule would start a job that can only fail. **Cost if wrong:** none.
 - **Task 4, the Jobs page form:** the **Options** form gets a **Source** list and a **Keys** field, so the two new jobs can be run from the Jobs page before the Config page exists (Task 6). The brief didn't list the template. **Cost if wrong:** one small template block.
 - **Task 4, resetting a source that has no state file yet:** `reset` first builds the state from the Bronze table, then removes the keys. **Why:** otherwise it would write a near-empty file, and every other stock would refetch the full backfill on the next run. **Cost if wrong:** a reset reads one Bronze table.
+- **Task 5, the old Google News switch:** `GOOGLE_NEWS_RSS_ENABLED` is removed from `casaos-app.yml` and both deploy `.env` templates, and a test keeps it out. The templates now point to `ingestion.json`. **Cost if wrong:** none; the app has ignored it since Task 3.
+- **Task 5, folder ownership:** no entrypoint change. A new Docker volume takes the image folder's `app` owner, and on the server the README's `chown -R 1000:1000 /DATA/FinAiMine` already covers `config`. **Cost if wrong:** if someone creates the folder as root and skips the `chown`, the first save fails with "Permission denied"; the README's troubleshooting row already shows the fix.
 
 ## Notes
 

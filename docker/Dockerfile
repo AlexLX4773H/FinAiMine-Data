@@ -14,6 +14,7 @@ ENV PYTHONUNBUFFERED=1 \
     DELTA_JARS_BAKED=1 \
     DELTA_WAREHOUSE_PATH=/data/delta_warehouse \
     ARTIFACTS_DIR=/data/state/artifacts/models \
+    CONFIG_STORE_PATH=/data/config \
     PYTHONPATH=/app
 
 RUN apt-get update \
@@ -43,7 +44,7 @@ ENV PATH="${SPARK_HOME}/bin:${PATH}"
 ARG APP_UID=1000
 ARG APP_GID=1000
 RUN groupadd -o -g "${APP_GID}" app && useradd -o -u "${APP_UID}" -g "${APP_GID}" -m app \
- && mkdir -p /data/state /data/delta_warehouse && chown -R app:app /data \
+ && mkdir -p /data/state /data/delta_warehouse /data/config && chown -R app:app /data \
  && chown app:app /app
 COPY --chown=app:app . /app
 # Every IPython kernel (JupyterLab, notebook runs) gets a lazy `spark` and %%sql: workspace/notebook_helpers.py

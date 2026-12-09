@@ -76,6 +76,7 @@ Data lives outside the containers, so it survives restarts, rebuilds and reinsta
 | `/DATA/FinAiMine/delta_warehouse` | `/data/delta_warehouse` | The Delta tables |
 | `/DATA/AppData/finaimine` | `/data/state` | Job history (`jobrunner.db`), run logs, Spark event logs, trained models, the writer lock, executed notebooks |
 | `/DATA/FinAiMine/notebooks` | `/data/notebooks` | Your notebooks (shared by the app and JupyterLab) |
+| `/DATA/FinAiMine/config` | `/data/config` | The config store: stocks, funds, backfill years, scoring weights, and each source's run state |
 
 The `server-12g` profile sizes the stack for the current server (Intel i5-4590T, 4 cores, 12 GB RAM, ~3 GB already used by other apps). Spark gets 3 cores and peaks around 7 GB while a job runs, and about 1 GB when idle. Another machine uses another profile or `auto`; see [Resources and sizing](#resources-and-sizing).
 
@@ -96,7 +97,7 @@ If another CasaOS app already uses one of the ports, change both numbers of that
 **Create the data folders.** The containers run as user id 1000:
 
 ```bash
-sudo mkdir -p /DATA/FinAiMine/delta_warehouse /DATA/FinAiMine/notebooks /DATA/AppData/finaimine /DATA/AppData/finaimine-src
+sudo mkdir -p /DATA/FinAiMine/delta_warehouse /DATA/FinAiMine/notebooks /DATA/FinAiMine/config /DATA/AppData/finaimine /DATA/AppData/finaimine-src
 sudo chown -R 1000:1000 /DATA/FinAiMine /DATA/AppData/finaimine /DATA/AppData/finaimine-src
 ```
 
@@ -253,10 +254,10 @@ The same [`deploy/casaos/docker-compose.yml`](deploy/casaos/docker-compose.yml) 
 ### Windows (Docker Desktop): the i9-9980HK / 32 GB laptop
 
 1. **Give Docker Desktop enough of the laptop.** Its default of about 2 GB is too little for Spark. Go to Docker Desktop → **Settings** → **Resources** → **Advanced** and set **Memory 20 GB**, **CPUs 12**, **Swap 4 GB**, then click **Apply & restart**. That leaves about 12 GB and 4 threads for Windows, your editor and a browser. Check it with `docker info --format "{{.NCPU}} CPUs, {{.MemTotal}} bytes"`.
-2. **Create the warehouse and notebook folders and the settings file:**
+2. **Create the warehouse, notebook and config folders and the settings file:**
 
    ```powershell
-   mkdir C:\FinAiMine\delta_warehouse, C:\FinAiMine\notebooks
+   mkdir C:\FinAiMine\delta_warehouse, C:\FinAiMine\notebooks, C:\FinAiMine\config
    cd deploy\casaos
    copy .env.windows.example .env
    notepad .env      # JOBRUNNER_USERNAME, JOBRUNNER_PASSWORD (12+ characters) and JOBRUNNER_SECRET_KEY (32+)

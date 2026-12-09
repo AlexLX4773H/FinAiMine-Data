@@ -26,6 +26,7 @@ class Settings:
     username: str = "admin"
     host_warehouse_dir: str = ""
     host_notebooks_dir: str = ""
+    host_config_dir: str = ""  # FINAIMINE_CONFIG_DIR: where /data/config lives on the host (shown on the Config page)
     warehouse_files_url: str = ""
     notebooks_files_url: str = ""
 
@@ -123,6 +124,7 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         username=username,
         host_warehouse_dir=(env.get("FINAIMINE_WAREHOUSE_DIR") or "").strip(),
         host_notebooks_dir=(env.get("FINAIMINE_NOTEBOOKS_DIR") or "").strip(),
+        host_config_dir=(env.get("FINAIMINE_CONFIG_DIR") or "").strip(),
         warehouse_files_url=_http_url(env.get("JOBRUNNER_WAREHOUSE_FILES_URL") or "", "JOBRUNNER_WAREHOUSE_FILES_URL"),
         notebooks_files_url=_http_url(env.get("JOBRUNNER_NOTEBOOKS_FILES_URL") or "", "JOBRUNNER_NOTEBOOKS_FILES_URL"),
     )

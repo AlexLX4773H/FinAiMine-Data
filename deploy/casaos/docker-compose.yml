@@ -27,6 +27,8 @@ x-finaimine: &finaimine
     - ${FINAIMINE_STATE_DIR:-finaimine-state}:/data/state
     # Your notebooks, in a host folder you can open (empty = the repo's notebooks/ folder).
     - ${FINAIMINE_NOTEBOOKS_DIR:-../../notebooks}:/data/notebooks
+    # The config store: universe.json, ingestion.json, scoring.json and the run state (empty = a Docker volume).
+    - ${FINAIMINE_CONFIG_DIR:-finaimine-config}:/data/config
   networks: [finaimine]
 
 services:
@@ -157,6 +159,7 @@ services:
       JOBRUNNER_REPO_DIR: /app
       FINAIMINE_WAREHOUSE_DIR: ${FINAIMINE_WAREHOUSE_DIR:-}
       FINAIMINE_NOTEBOOKS_DIR: ${FINAIMINE_NOTEBOOKS_DIR:-}
+      FINAIMINE_CONFIG_DIR: ${FINAIMINE_CONFIG_DIR:-}
       JOBRUNNER_WAREHOUSE_FILES_URL: ${JOBRUNNER_WAREHOUSE_FILES_URL:-}
       JOBRUNNER_NOTEBOOKS_FILES_URL: ${JOBRUNNER_NOTEBOOKS_FILES_URL:-}
     ports: ["8090:8090", "9040:9040"]
@@ -194,10 +197,12 @@ services:
 networks:
   finaimine: {}
 
-# Used when FINAIMINE_WAREHOUSE_DIR / FINAIMINE_STATE_DIR are empty (Windows keeps its job state here).
+# Used when FINAIMINE_WAREHOUSE_DIR / FINAIMINE_STATE_DIR / FINAIMINE_CONFIG_DIR are empty
+# (Windows keeps its job state here).
 volumes:
   finaimine-warehouse: {}
   finaimine-state: {}
+  finaimine-config: {}
 
 x-casaos:
   architectures: [amd64, arm64]

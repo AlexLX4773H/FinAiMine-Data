@@ -2,8 +2,9 @@
 #
 # CasaOS can't build images, so build it once over SSH first (README: "Install from the CasaOS web UI"):
 #   docker build -f docker/Dockerfile -t finaimine-data .
-# and create the notebook folder, owned by the app user:
-#   sudo mkdir -p /DATA/FinAiMine/notebooks && sudo chown 1000:1000 /DATA/FinAiMine/notebooks
+# and create the notebook and config folders, owned by the app user:
+#   sudo mkdir -p /DATA/FinAiMine/notebooks /DATA/FinAiMine/config
+#   sudo chown 1000:1000 /DATA/FinAiMine/notebooks /DATA/FinAiMine/config
 # Then in CasaOS: "+" → Install a customized app → Import → paste this whole file → Install.
 #
 # Before importing, change:
@@ -39,6 +40,7 @@ services:
       - /DATA/FinAiMine/delta_warehouse:/data/delta_warehouse
       - /DATA/AppData/finaimine:/data/state
       - /DATA/FinAiMine/notebooks:/data/notebooks
+      - /DATA/FinAiMine/config:/data/config
     ports: ["9080:9080"]
     networks: [finaimine]
     restart: unless-stopped
@@ -71,6 +73,7 @@ services:
       - /DATA/FinAiMine/delta_warehouse:/data/delta_warehouse
       - /DATA/AppData/finaimine:/data/state
       - /DATA/FinAiMine/notebooks:/data/notebooks
+      - /DATA/FinAiMine/config:/data/config
     ports: ["9081:9081"]
     networks: [finaimine]
     restart: unless-stopped
@@ -97,6 +100,7 @@ services:
       - /DATA/FinAiMine/delta_warehouse:/data/delta_warehouse
       - /DATA/AppData/finaimine:/data/state
       - /DATA/FinAiMine/notebooks:/data/notebooks
+      - /DATA/FinAiMine/config:/data/config
     ports: ["9180:9180"]
     networks: [finaimine]
     restart: unless-stopped
@@ -130,6 +134,7 @@ services:
       JOBRUNNER_REPO_DIR: "/app"
       FINAIMINE_WAREHOUSE_DIR: "/DATA/FinAiMine/delta_warehouse"
       FINAIMINE_NOTEBOOKS_DIR: "/DATA/FinAiMine/notebooks"
+      FINAIMINE_CONFIG_DIR: "/DATA/FinAiMine/config"
       JOBRUNNER_WAREHOUSE_FILES_URL: ""
       JOBRUNNER_NOTEBOOKS_FILES_URL: ""
       DELTA_ENGINE: "spark"
@@ -148,11 +153,11 @@ services:
       INTERACTIVE_SPARK_MEMORY: "1g"
       NEWSAPI_KEY: ""
       FMP_KEY: ""
-      GOOGLE_NEWS_RSS_ENABLED: "true"
     volumes:
       - /DATA/FinAiMine/delta_warehouse:/data/delta_warehouse
       - /DATA/AppData/finaimine:/data/state
       - /DATA/FinAiMine/notebooks:/data/notebooks
+      - /DATA/FinAiMine/config:/data/config
     ports: ["8090:8090", "9040:9040"]
     networks: [finaimine]
     restart: unless-stopped
@@ -186,6 +191,7 @@ services:
       - /DATA/FinAiMine/delta_warehouse:/data/delta_warehouse
       - /DATA/AppData/finaimine:/data/state
       - /DATA/FinAiMine/notebooks:/data/notebooks
+      - /DATA/FinAiMine/config:/data/config
     ports: ["8888:8888"]
     networks: [finaimine]
     restart: unless-stopped

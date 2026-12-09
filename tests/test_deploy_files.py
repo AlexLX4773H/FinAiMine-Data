@@ -12,7 +12,7 @@ MAIN = yaml.safe_load((ROOT / "deploy/casaos/docker-compose.yml").read_text(enco
 CASA = yaml.safe_load((ROOT / "deploy/casaos/casaos-app.yml").read_text(encoding="utf-8"))
 ALWAYS_ON = ["spark-master", "spark-worker", "spark-history", "finaimine-jobs", "finaimine-workspace"]
 VOLUMES = ["/DATA/FinAiMine/delta_warehouse:/data/delta_warehouse", "/DATA/AppData/finaimine:/data/state",
-           "/DATA/FinAiMine/notebooks:/data/notebooks"]
+           "/DATA/FinAiMine/notebooks:/data/notebooks", "/DATA/FinAiMine/config:/data/config"]
 SECRETS = ("JOBRUNNER_USERNAME", "JOBRUNNER_PASSWORD", "JOBRUNNER_SECRET_KEY")
 
 
@@ -135,6 +135,37 @@ def test_notebooks_folder_is_mounted_everywhere():
         assert "/DATA/FinAiMine/notebooks:/data/notebooks" in CASA["services"][name]["volumes"], name
 
 
+def test_config_folder_is_mounted_everywhere():
+    for name in ALWAYS_ON:
+        assert "${FINAIMINE_CONFIG_DIR:-finaimine-config}:/data/config" in MAIN["services"][name]["volumes"], name
+
+
+def test_main_compose_keeps_config_in_a_volume_unless_a_folder_is_given():
+    assert "finaimine-config" in MAIN["volumes"]
+
+
+def test_image_points_the_store_at_the_config_folder():
+    dockerfile = (ROOT / "docker/Dockerfile").read_text(encoding="utf-8")
+    assert "CONFIG_STORE_PATH=/data/config" in dockerfile
+    assert "/data/config" in next(line for line in dockerfile.splitlines() if "chown -R app:app /data" in line)
+
+
+def test_job_app_knows_the_host_config_folder():
+    assert "FINAIMINE_CONFIG_DIR" in MAIN["services"]["finaimine-jobs"]["environment"]
+    assert CASA["services"]["finaimine-jobs"]["environment"]["FINAIMINE_CONFIG_DIR"] == "/DATA/FinAiMine/config"
+
+
+def test_old_google_news_switch_is_gone_from_the_deploy_files():
+    for path in ("deploy/casaos/casaos-app.yml", "deploy/casaos/.env.example", "deploy/casaos/.env.windows.example"):
+        assert "GOOGLE_NEWS_RSS_ENABLED" not in (ROOT / path).read_text(encoding="utf-8"), path
+
+
+def test_env_templates_name_the_config_folder():
+    assert "FINAIMINE_CONFIG_DIR=/DATA/FinAiMine/config" in (ROOT / "deploy/casaos/.env.example").read_text(encoding="utf-8")
+    windows = (ROOT / "deploy/casaos/.env.windows.example").read_text(encoding="utf-8")
+    assert "FINAIMINE_CONFIG_DIR=C:/FinAiMine/config" in windows
+
+
 def test_job_app_gets_time_to_stop_cleanly():
     # Docker's default 10 s would kill the app before it finishes stopping a running job (20 s grace).
     for compose in (MAIN, CASA):
@@ -182,7 +213,8 @@ def test_main_compose_leaves_unset_sizes_to_the_entrypoint():
 def test_main_compose_keeps_data_in_docker_volumes_unless_a_folder_is_given():
     volumes = ["${FINAIMINE_WAREHOUSE_DIR:-finaimine-warehouse}:/data/delta_warehouse",
                "${FINAIMINE_STATE_DIR:-finaimine-state}:/data/state",
-               "${FINAIMINE_NOTEBOOKS_DIR:-../../notebooks}:/data/notebooks"]
+               "${FINAIMINE_NOTEBOOKS_DIR:-../../notebooks}:/data/notebooks",
+               "${FINAIMINE_CONFIG_DIR:-finaimine-config}:/data/config"]
     for name, svc in MAIN["services"].items():
         assert svc["volumes"] == volumes, name
     assert {"finaimine-warehouse", "finaimine-state"} <= set(MAIN["volumes"])
