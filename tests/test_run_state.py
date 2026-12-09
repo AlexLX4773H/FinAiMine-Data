@@ -118,6 +118,21 @@ def test_bootstrap_from_frame_takes_min_and_max_per_key():
     }
 
 
+def test_loaded_ranges_gives_first_and_last_row_per_key():
+    df = pd.DataFrame({"ticker": ["TCS.NS", "TCS.NS"], "date": ["2026-12-03", "2026-12-09"]})
+    assert run_state.loaded_ranges(df, "ticker", "date") == {"TCS.NS": (date(2026, 12, 3), TODAY)}
+
+
+def test_period_windows_move_covered_from_only_to_rows_actually_loaded():
+    loaded = {"TCS.NS": (date(2026, 11, 9), TODAY)}
+    windows = run_state.period_windows(["TCS.NS", "OLDCO.NS"], loaded, TODAY)
+    new, no_data = apply_results(KNOWN, windows, loaded)
+    assert new["TCS.NS"] == KeyRange(covered_from=date(2021, 12, 9), last_date=TODAY)
+    assert no_data == ["OLDCO.NS"]
+    fresh, _ = apply_results({}, windows, loaded)
+    assert fresh["TCS.NS"].covered_from == date(2026, 11, 9)
+
+
 def test_bootstrap_from_an_empty_frame_is_empty():
     assert run_state.bootstrap_from_frame(pd.DataFrame(), "ticker", "date") == {}
 

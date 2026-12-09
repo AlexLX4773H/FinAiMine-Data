@@ -2,7 +2,11 @@
 
 import pytest
 
-from config.settings import NIFTY_50_TICKERS
+from config import store
+
+# The default universe: the Nifty 50 and ^NSEI (config/defaults/universe.json).
+NIFTY_50_TICKERS = store.tracked_tickers(
+    store.Universe.model_validate_json((store.DEFAULTS_DIR / "universe.json").read_text(encoding="utf-8")))
 from etl.ingest_news import _match_ticker
 
 

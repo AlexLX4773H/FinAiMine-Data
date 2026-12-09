@@ -7,16 +7,24 @@ from typing import List, Optional
 import joblib
 import pandas as pd
 
-from config.settings import ARTIFACTS_DIR, TABLE_PATHS, is_index_ticker
+from config.settings import ARTIFACTS_DIR, TABLE_PATHS, is_index_ticker, new_run_id
 from config.spark_config import read_delta_table, upsert_delta_table
+from etl import run_state
 from models.predictor import MODEL_VERSION, StockPredictor
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
 
-def train_and_predict_all(tickers: Optional[List[str]] = None) -> pd.DataFrame:
+def train_and_predict_all(tickers: Optional[List[str]] = None, run_id: Optional[str] = None) -> pd.DataFrame:
     logger.info("=== Starting return-model training ===")
+    with run_state.recording("train", run_id or new_run_id()) as rec:
+        preds = _train_and_predict_all(tickers)
+        rec.rows = len(preds)
+    return preds
+
+
+def _train_and_predict_all(tickers: Optional[List[str]]) -> pd.DataFrame:
     df_features = read_delta_table(TABLE_PATHS["gold_stock_features"])
     if df_features.empty:
         logger.warning("No gold_stock_features to train on.")

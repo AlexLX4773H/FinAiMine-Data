@@ -30,6 +30,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
 from config import settings as cfg
+from config import store
 from jobrunner.auth import (WRONG_LOGIN_MSG, LoginRateLimiter, LoginRequired, RoleRequired, csrf_token,
                             forbidden_message, make_need, require_csrf)
 from jobrunner.config import Settings, load_settings
@@ -168,6 +169,19 @@ def _tail(path: str, limit: int = LOG_TAIL_LINES) -> list:
 
 def _key_state(name: str) -> str:
     return "set" if os.environ.get(name) else "not set"
+
+
+def _store_summary() -> list:
+    """The Settings page's rows about the config store; a file with errors is reported, not raised."""
+    try:
+        tracked = str(len(store.tracked_tickers()))
+    except (store.ConfigError, OSError):
+        tracked = "universe.json has errors (see Config)"
+    try:
+        google = "on" if store.load("ingestion").sources.news.google_news_rss else "off"
+    except (store.ConfigError, OSError):
+        google = "ingestion.json has errors (see Config)"
+    return [("Tracked tickers", tracked), ("Google News RSS", google)]
 
 
 def _version(package: str) -> str:
@@ -478,8 +492,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             ("Delta engine", cfg.DELTA_ENGINE),
             ("Warehouse", str(cfg.DELTA_WAREHOUSE_PATH)),
             ("Spark master", cfg.SPARK_MASTER),
-            ("Tracked tickers", str(len(cfg.TRACKED_TICKERS))),
-            ("Google News RSS", "on" if cfg.GOOGLE_NEWS_RSS_ENABLED else "off"),
+            *_store_summary(),
             ("Log retention", f"{settings.log_retention_days} days"),
         ]
         versions = [("Python", platform.python_version())] + [

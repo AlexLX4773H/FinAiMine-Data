@@ -65,9 +65,8 @@ def test_run_ingest_news_keeps_each_article_source(monkeypatch):
               "published_at_ist": "2026-12-01T15:30:00+05:30", "content": "c"}
     monkeypatch.setattr(ingest_news, "fetch_rss_news", lambda names: [et_row])
     monkeypatch.setattr(ingest_news, "fetch_google_news",
-                        lambda names: ingest_news.parse_google_news_rss(GOOGLE_XML, "RELIANCE.NS"))
+                        lambda names, **kw: ingest_news.parse_google_news_rss(GOOGLE_XML, "RELIANCE.NS"))
     monkeypatch.setattr(ingest_news, "fetch_yfinance_news", lambda ticker: [])
-    monkeypatch.setattr(ingest_news, "GOOGLE_NEWS_RSS_ENABLED", True)
     monkeypatch.setattr(ingest_news, "NEWSAPI_KEY", "")
     monkeypatch.setattr(ingest_news, "upsert_delta_table", lambda df, path, key_cols: captured.append(df.copy()))
     ingest_news.run_ingest_news(tickers=["RELIANCE.NS"], run_id="r1")
@@ -105,9 +104,8 @@ def test_an_article_fetched_for_two_tickers_is_kept_for_both(monkeypatch, tmp_pa
 
     monkeypatch.setitem(ingest_news.TABLE_PATHS, "bronze_news", str(tmp_path / "news"))
     monkeypatch.setattr(ingest_news, "fetch_rss_news", lambda names: [])
-    monkeypatch.setattr(ingest_news, "fetch_google_news", lambda names: [article("TCS.NS"), article("INFY.NS")])
+    monkeypatch.setattr(ingest_news, "fetch_google_news", lambda names, **kw: [article("TCS.NS"), article("INFY.NS")])
     monkeypatch.setattr(ingest_news, "fetch_yfinance_news", lambda ticker: [])
-    monkeypatch.setattr(ingest_news, "GOOGLE_NEWS_RSS_ENABLED", True)
     monkeypatch.setattr(ingest_news, "NEWSAPI_KEY", "")
     for run in ("r1", "r2"):  # the second run MERGEs into the table the first one created
         ingest_news.run_ingest_news(tickers=["TCS.NS", "INFY.NS"], run_id=run)

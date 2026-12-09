@@ -4,12 +4,14 @@ Gold: technicals, delivery spike, vs-Nifty, sentiment join, ticker-level portfol
 
 import datetime
 import logging
+from typing import Optional
 
 import numpy as np
 import pandas as pd
 
-from config.settings import TABLE_PATHS
+from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import read_delta_table, write_delta_table
+from etl import run_state
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -175,11 +177,12 @@ def transform_gold_portfolio_summary():
     return snapshot
 
 
-def run_gold_pipeline():
+def run_gold_pipeline(run_id: Optional[str] = None):
     logger.info("=== Starting Gold Pipeline ===")
-    transform_gold_sentiment_agg()
-    transform_gold_stock_features()
-    transform_gold_portfolio_summary()
+    with run_state.recording("transform_gold", run_id or new_run_id()):
+        transform_gold_sentiment_agg()
+        transform_gold_stock_features()
+        transform_gold_portfolio_summary()
     logger.info("=== Gold Pipeline Finished ===")
 
 

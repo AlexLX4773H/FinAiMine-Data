@@ -1,12 +1,13 @@
 """Minimum data-quality checks. Warns; returns issue list."""
 
 import logging
-from typing import List
+from typing import List, Optional
 
 import pandas as pd
 
-from config.settings import TABLE_PATHS
+from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import read_delta_table
+from etl import run_state
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +40,13 @@ def _issues_prices(df: pd.DataFrame, layer: str) -> List[str]:
     return issues
 
 
-def run_qa() -> List[str]:
+def run_qa(run_id: Optional[str] = None) -> List[str]:
     logger.info("=== Data quality checks ===")
+    with run_state.recording("qa", run_id or new_run_id()):
+        return _run_qa()
+
+
+def _run_qa() -> List[str]:
     issues: List[str] = []
     silver = read_delta_table(TABLE_PATHS["silver_prices"])
     issues.extend(_issues_prices(silver, "silver_prices"))

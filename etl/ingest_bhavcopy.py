@@ -1,6 +1,7 @@
 """
 Bronze: NSE bhavcopy + delivery % via nselib.
-MERGE on (symbol, series, bhav_date).
+MERGE on (symbol, series, bhav_date). Sessions continue from the last loaded day (run state key NSE); with no
+state yet, the newest backfill_sessions; at most max_sessions_per_run per run (ingestion.json, NEW_PLAN_06).
 """
 
 import datetime
@@ -9,9 +10,12 @@ from typing import List, Optional
 
 import pandas as pd
 
+from config import store
 from config.settings import TABLE_PATHS, new_run_id, nse_symbol_to_ticker
-from config.spark_config import read_delta_table, upsert_delta_table
+from config.spark_config import upsert_delta_table
+from etl import run_state
 from etl.meta import attach_meta
+from etl.run_state import BHAVCOPY_KEY, Window
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -97,47 +101,47 @@ def fetch_bhavcopy_day(day: datetime.date) -> pd.DataFrame:
     return _normalize_bhav(raw, day)
 
 
-def _default_days(n: int = 7) -> List[datetime.date]:
-    existing = read_delta_table(TABLE_PATHS["bronze_bhavcopy"])
-    days = []
-    d = datetime.date.today()
-    # Weekdays only; a market holiday just returns no rows.
-    span = 20 if existing.empty else n + 5
-    for _ in range(span):
-        if d.weekday() < 5:
-            days.append(d)
-        d -= datetime.timedelta(days=1)
-        if len(days) >= (15 if existing.empty else n):
-            break
-    return days
-
-
 def run_ingest_bhavcopy(days: Optional[List[datetime.date]] = None, run_id: Optional[str] = None):
+    cfg = store.load("ingestion")
+    src = cfg.sources.bhavcopy
+    if not src.enabled:
+        logger.info("Bhavcopy is switched off in ingestion.json; skipping.")
+        return pd.DataFrame()
     rid = run_id or new_run_id()
-    target_days = days or _default_days()
+    state = run_state.load_or_bootstrap("bhavcopy")
+    if days is None:
+        known = state.keys.get(BHAVCOPY_KEY)
+        days = run_state.plan_sessions(known.last_date if known else None, run_state.today_ist(),
+                                       src.backfill_sessions, cfg.overlap_days, src.max_sessions_per_run)
+    target_days = sorted(days)
     logger.info("Starting bronze bhavcopy ingest for %d session(s).", len(target_days))
 
-    frames = []
-    for day in target_days:
-        df_day = fetch_bhavcopy_day(day)
-        if df_day.empty:
-            logger.info("No bhavcopy for %s", day)
-            continue
-        logger.info("Bhavcopy %s: %d rows", day, len(df_day))
-        frames.append(df_day)
+    with run_state.recording("bhavcopy", rid) as rec:
+        frames = []
+        for day in target_days:
+            df_day = fetch_bhavcopy_day(day)
+            if df_day.empty:
+                logger.info("No bhavcopy for %s", day)
+                continue
+            logger.info("Bhavcopy %s: %d rows", day, len(df_day))
+            frames.append(df_day)
 
-    if not frames:
-        logger.warning("No bhavcopy rows ingested.")
-        return pd.DataFrame()
+        df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+        loaded = run_state.loaded_ranges(df.assign(_market=BHAVCOPY_KEY) if not df.empty else df,
+                                         "_market", "bhav_date")
+        windows = [Window(target_days[0], target_days[-1], (BHAVCOPY_KEY,))] if target_days else []
+        rec.keys, rec.no_data = run_state.apply_results(state.keys, windows, loaded)
+        if df.empty:
+            logger.warning("No bhavcopy rows ingested.")
+            rec.rows = 0
+            return df
 
-    df = pd.concat(frames, ignore_index=True)
-    if "series" in df.columns:
-        df = df[df["series"].isin(["EQ", "BE", "SM"]) | df["series"].isna()]
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    df = attach_meta(df, source="nselib", run_id=rid, ingested_at=now_iso)
-
-    table_path = TABLE_PATHS["bronze_bhavcopy"]
-    upsert_delta_table(df, table_path, key_cols=["symbol", "series", "bhav_date"])
+        if "series" in df.columns:
+            df = df[df["series"].isin(["EQ", "BE", "SM"]) | df["series"].isna()]
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        df = attach_meta(df, source="nselib", run_id=rid, ingested_at=now_iso)
+        upsert_delta_table(df, TABLE_PATHS["bronze_bhavcopy"], key_cols=["symbol", "series", "bhav_date"])
+        rec.rows = len(df)
     logger.info("Bronze bhavcopy ingest complete (%d rows).", len(df))
     return df
 

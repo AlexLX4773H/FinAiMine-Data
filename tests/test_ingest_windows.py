@@ -1,0 +1,252 @@
+"""Ingests fetch only what each stock, fund or market still needs (NEW_PLAN_06 Task 3)."""
+
+import logging
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import run_pipeline
+from config import store
+from config.store import KeyRange, SourceState
+from etl import ingest_bhavcopy, ingest_mutual_funds, ingest_news, ingest_prices, run_state
+from scripts import check_sources
+
+TODAY = date(2026, 12, 9)          # a Wednesday
+FIELDS = ["Open", "High", "Low", "Close", "Adj Close", "Volume", "Dividends", "Stock Splits"]
+
+
+@pytest.fixture
+def cfg(load_settings, tmp_path, monkeypatch):
+    s = load_settings({"CONFIG_STORE_PATH": str(tmp_path / "cfg")})
+    monkeypatch.setattr(run_state, "today_ist", lambda: TODAY)
+    store.ensure_seeded(env={})
+    return s
+
+
+def _set(name, old, new):
+    text, tag = store.read_text(name)
+    assert old in text
+    store.save_text(name, text.replace(old, new), if_match=tag, who="test")
+
+
+class FakeYahoo:
+    """yf.download stand-in: one row on the first and one on the last day asked for, per ticker with data."""
+
+    def __init__(self, missing=()):
+        self.calls = []
+        self.missing = set(missing)
+
+    def __call__(self, tickers, period=None, start=None, end=None, **kw):
+        self.calls.append({"tickers": sorted(tickers), "period": period, "start": start, "end": end})
+        if period:
+            days = [pd.Timestamp(TODAY - timedelta(days=30)), pd.Timestamp(TODAY)]
+        else:
+            days = [pd.Timestamp(start), pd.Timestamp(end) - pd.Timedelta(days=1)]
+        cols = pd.MultiIndex.from_product([tickers, FIELDS])
+        frame = pd.DataFrame(np.nan, index=pd.DatetimeIndex(days, name="Date"), columns=cols)
+        for t in tickers:
+            if t not in self.missing:
+                frame[(t, "Close")] = 100.0
+                frame[(t, "Adj Close")] = 100.0
+                frame[(t, "Volume")] = 1000.0
+        return frame
+
+
+@pytest.fixture
+def yahoo(monkeypatch):
+    fake = FakeYahoo()
+    monkeypatch.setattr(ingest_prices.yf, "download", fake)
+    return fake
+
+
+@pytest.fixture
+def upserts(monkeypatch):
+    written = []
+    monkeypatch.setattr(ingest_prices, "upsert_delta_table", lambda df, path, **kw: written.append(df.copy()))
+    monkeypatch.setattr(ingest_mutual_funds, "upsert_delta_table", lambda df, path, **kw: written.append(df.copy()))
+    monkeypatch.setattr(ingest_bhavcopy, "upsert_delta_table", lambda df, path, **kw: written.append(df.copy()))
+    return written
+
+
+KNOWN_TCS = {"TCS.NS": KeyRange(covered_from=date(2021, 12, 9), last_date=date(2026, 12, 8))}
+
+
+# ------------------------------------------------------------------ prices
+def test_new_and_known_tickers_get_their_own_windows(cfg, yahoo, upserts):
+    store.save_state("prices", SourceState(source="prices", keys=dict(KNOWN_TCS)))
+    ingest_prices.run_ingest_prices(tickers=["TCS.NS", "INFY.NS"], run_id="r1")
+    calls = sorted((c["tickers"][0], c["start"], c["end"]) for c in yahoo.calls)
+    assert calls == [("INFY.NS", "2021-12-09", "2026-12-10"), ("TCS.NS", "2026-12-03", "2026-12-10")]
+    keys = store.load_state("prices").keys
+    assert keys["TCS.NS"] == KeyRange(covered_from=date(2021, 12, 9), last_date=TODAY)
+    assert keys["INFY.NS"] == KeyRange(covered_from=date(2021, 12, 9), last_date=TODAY)
+
+
+def test_tracked_tickers_come_from_the_universe(cfg, yahoo, upserts):
+    _set("universe", '"ticker": "TCS.NS",\n      "enabled": true', '"ticker": "TCS.NS",\n      "enabled": false')
+    ingest_prices.run_ingest_prices(run_id="r1")
+    asked = {t for c in yahoo.calls for t in c["tickers"]}
+    assert "TCS.NS" not in asked and "RELIANCE.NS" in asked and "^NSEI" in asked
+
+
+def test_a_ticker_without_rows_keeps_its_state(cfg, yahoo, upserts):
+    old = KeyRange(covered_from=date(2021, 12, 9), last_date=date(2025, 1, 10))
+    store.save_state("prices", SourceState(source="prices", keys={**KNOWN_TCS, "OLDCO.NS": old}))
+    yahoo.missing = {"OLDCO.NS"}
+    ingest_prices.run_ingest_prices(tickers=["TCS.NS", "OLDCO.NS"], run_id="r1")
+    st = store.load_state("prices")
+    assert st.keys["OLDCO.NS"] == old and st.last_attempt.no_data == ["OLDCO.NS"]
+    assert set(upserts[0]["ticker"]) == {"TCS.NS"}
+
+
+def test_a_failed_upsert_changes_no_dates(cfg, yahoo, monkeypatch):
+    store.save_state("prices", SourceState(source="prices", keys=dict(KNOWN_TCS)))
+
+    def boom(*a, **k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(ingest_prices, "upsert_delta_table", boom)
+    with pytest.raises(RuntimeError):
+        ingest_prices.run_ingest_prices(tickers=["TCS.NS"], run_id="r1")
+    st = store.load_state("prices")
+    assert st.keys == KNOWN_TCS and st.last_attempt.status == "failed"
+
+
+def test_backfill_fetches_every_ticker_from_the_configured_start(cfg, yahoo, upserts):
+    store.save_state("prices", SourceState(source="prices", keys=dict(KNOWN_TCS)))
+    _set("ingestion", '"backfill_years": 5', '"backfill_years": 10')
+    ingest_prices.run_ingest_prices(tickers=["TCS.NS"], run_id="r1", backfill=True)
+    assert [(c["start"], c["end"]) for c in yahoo.calls] == [("2016-12-09", "2026-12-10")]
+
+
+def test_period_override_asks_for_the_period_and_updates_the_dates(cfg, yahoo, upserts):
+    ingest_prices.run_ingest_prices(tickers=["TCS.NS"], period="1mo", run_id="r1")
+    assert yahoo.calls == [{"tickers": ["TCS.NS"], "period": "1mo", "start": None, "end": None}]
+    assert store.load_state("prices").keys["TCS.NS"] == KeyRange(covered_from=TODAY - timedelta(days=30),
+                                                                    last_date=TODAY)
+
+
+def test_switched_off_prices_fetch_nothing(cfg, yahoo, upserts, caplog):
+    _set("ingestion", '"prices": {\n      "enabled": true', '"prices": {\n      "enabled": false')
+    with caplog.at_level(logging.INFO):
+        ingest_prices.run_ingest_prices(tickers=["TCS.NS"], run_id="r1")
+    assert yahoo.calls == [] and upserts == []
+    assert "switched off" in caplog.text
+
+
+def test_upgrade_bootstraps_from_bronze_instead_of_refetching(cfg, yahoo, upserts):
+    from config import spark_config
+    # The old 5-year backfill ran months ago, so its first row is older than today's 5-year start.
+    spark_config.write_delta_table(pd.DataFrame({"ticker": ["TCS.NS", "TCS.NS"],
+                                                 "date": ["2021-06-01", "2026-12-08"]}),
+                                   cfg.TABLE_PATHS["bronze_prices"])
+    ingest_prices.run_ingest_prices(tickers=["TCS.NS"], run_id="r1")
+    assert [(c["start"], c["end"]) for c in yahoo.calls] == [("2026-12-03", "2026-12-10")]
+    assert store.load_state("prices").keys["TCS.NS"].covered_from == date(2021, 6, 1)
+
+
+# ------------------------------------------------------------------ mutual funds
+class FakeMftool:
+    def __init__(self, history_fails=()):
+        self.history_calls = []
+        self.quote_calls = []
+        self.history_fails = set(history_fails)
+
+    def get_scheme_historical_nav_for_dates(self, code, start_date, end_date, **kw):
+        self.history_calls.append((code, start_date, end_date))
+        if code in self.history_fails:
+            raise ConnectionError("AMFI down")
+        return {"scheme_name": f"Fund {code}", "data": [{"date": "08-12-2026", "nav": "12.5"},
+                                                         {"date": "10-12-2021", "nav": "10.0"}]}
+
+    def get_scheme_quote(self, code, **kw):
+        self.quote_calls.append(code)
+        return {"scheme_name": f"Fund {code}", "nav": "12.6", "last_updated": "09-Dec-2026"}
+
+
+def test_fund_history_is_fetched_for_its_window(cfg, upserts, monkeypatch):
+    fake = FakeMftool()
+    monkeypatch.setattr(ingest_mutual_funds, "_mftool", lambda: fake)
+    ingest_mutual_funds.run_ingest_mutual_funds(scheme_codes=["120716"], run_id="r1")
+    assert fake.history_calls == [("120716", "09-12-2021", "09-12-2026")]   # mftool parses dd-mm-yyyy
+    assert store.load_state("mutual_funds").keys["120716"] == KeyRange(covered_from=date(2021, 12, 9),
+                                                                         last_date=date(2026, 12, 8))
+    assert sorted(upserts[0]["date"]) == ["2021-12-10", "2026-12-08"]
+
+
+def test_fund_history_failure_falls_back_to_the_quote_without_faking_a_backfill(cfg, upserts, monkeypatch):
+    old = KeyRange(covered_from=date(2024, 1, 1), last_date=date(2026, 12, 1))
+    store.save_state("mutual_funds", SourceState(source="mutual_funds", keys={"120716": old}))
+    _set("ingestion", '"backfill_years": 5', '"backfill_years": 10')
+    fake = FakeMftool(history_fails={"120716"})
+    monkeypatch.setattr(ingest_mutual_funds, "_mftool", lambda: fake)
+    ingest_mutual_funds.run_ingest_mutual_funds(scheme_codes=["120716"], run_id="r1")
+    assert fake.quote_calls == ["120716"]
+    assert store.load_state("mutual_funds").keys["120716"] == KeyRange(covered_from=date(2024, 1, 1),
+                                                                         last_date=TODAY)
+
+
+def test_funds_without_history_switch_use_the_quote_only(cfg, upserts, monkeypatch):
+    _set("ingestion", '"backfill_history": true', '"backfill_history": false')
+    fake = FakeMftool()
+    monkeypatch.setattr(ingest_mutual_funds, "_mftool", lambda: fake)
+    ingest_mutual_funds.run_ingest_mutual_funds(scheme_codes=["120716"], run_id="r1")
+    assert fake.history_calls == [] and fake.quote_calls == ["120716"]
+    assert store.load_state("mutual_funds").keys["120716"] == KeyRange(covered_from=TODAY, last_date=TODAY)
+
+
+# ------------------------------------------------------------------ bhavcopy
+def test_bhavcopy_fetches_exactly_the_planned_sessions(cfg, upserts, monkeypatch):
+    store.save_state("bhavcopy", SourceState(source="bhavcopy", keys={
+        "NSE": KeyRange(covered_from=date(2026, 11, 2), last_date=date(2026, 12, 8))}))
+    asked = []
+
+    def fake_day(day):
+        asked.append(day)
+        return pd.DataFrame({"ticker": ["TCS.NS"], "symbol": ["TCS"], "series": ["EQ"],
+                             "bhav_date": [day.strftime("%Y-%m-%d")], "close": [1.0]})
+
+    monkeypatch.setattr(ingest_bhavcopy, "fetch_bhavcopy_day", fake_day)
+    ingest_bhavcopy.run_ingest_bhavcopy(run_id="r1")
+    assert asked == run_state.plan_sessions(date(2026, 12, 8), TODAY, 15, 5, 30)
+    assert store.load_state("bhavcopy").keys["NSE"].last_date == TODAY
+
+
+# ------------------------------------------------------------------ news, checks, pipeline
+def test_google_news_url_uses_the_configured_lookback():
+    assert "when%3A3d" in ingest_news.google_news_url("TCS.NS", lookback_days=3)
+
+
+def test_news_ingest_passes_the_lookback_and_respects_the_switch(cfg, monkeypatch):
+    seen = []
+    monkeypatch.setattr(ingest_news, "fetch_rss_news", lambda names: [])
+    monkeypatch.setattr(ingest_news, "fetch_google_news", lambda names, **kw: seen.append(kw) or [])
+    monkeypatch.setattr(ingest_news, "fetch_yfinance_news", lambda ticker: [])
+    monkeypatch.setattr(ingest_news, "NEWSAPI_KEY", "")
+    _set("ingestion", '"lookback_days": 7', '"lookback_days": 3')
+    ingest_news.run_ingest_news(tickers=["TCS.NS"], run_id="r1")
+    assert seen == [{"lookback_days": 3}]
+    _set("ingestion", '"google_news_rss": true', '"google_news_rss": false')
+    ingest_news.run_ingest_news(tickers=["TCS.NS"], run_id="r2")
+    assert len(seen) == 1
+    assert store.load_state("news").last_success.run_id == "r2"
+
+
+def test_check_sources_skips_google_news_when_switched_off(cfg):
+    _set("ingestion", '"google_news_rss": true', '"google_news_rss": false')
+    with pytest.raises(check_sources.SkipCheck, match="ingestion.json"):
+        check_sources.check_google_news()
+
+
+def test_pipeline_backfill_flag_reaches_prices_and_funds(cfg, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(run_pipeline, "run_ingest_prices", lambda **kw: seen.setdefault("prices", kw))
+    monkeypatch.setattr(run_pipeline, "run_ingest_mutual_funds", lambda **kw: seen.setdefault("funds", kw))
+    for name in ("run_ingest_bhavcopy", "run_ingest_news", "run_ingest_fundamentals", "run_silver_pipeline",
+                 "run_gold_pipeline", "run_qa"):
+        monkeypatch.setattr(run_pipeline, name, lambda **kw: None)
+    run_pipeline.main(["--tickers", "TCS.NS", "--backfill", "--skip-news"])
+    assert seen["prices"]["backfill"] is True and seen["prices"]["tickers"] == ["TCS.NS"]
+    assert seen["funds"]["backfill"] is True

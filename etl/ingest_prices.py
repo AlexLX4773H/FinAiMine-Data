@@ -1,6 +1,7 @@
 """
 Bronze: ingest NSE/BSE OHLCV from yfinance.
-MERGE on (ticker, date, source). First run backfills 5y; later runs last 10d.
+MERGE on (ticker, date, source). Each ticker is fetched from its last loaded date (minus overlap_days); a ticker
+with no run state yet gets backfill_years of history (ingestion.json, NEW_PLAN_06).
 """
 
 import datetime
@@ -10,8 +11,10 @@ from typing import List, Optional
 import pandas as pd
 import yfinance as yf
 
-from config.settings import TABLE_PATHS, TRACKED_TICKERS, new_run_id
-from config.spark_config import read_delta_table, upsert_delta_table
+from config import store
+from config.settings import TABLE_PATHS, new_run_id
+from config.spark_config import upsert_delta_table
+from etl import run_state
 from etl.meta import attach_meta
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -24,20 +27,26 @@ def _to_date_str(value) -> str:
     return str(value)[:10]
 
 
-def _history_period() -> str:
-    existing = read_delta_table(TABLE_PATHS["bronze_prices"])
-    return "5y" if existing.empty else "10d"
-
-
-def fetch_yfinance_prices(tickers: List[str], period: str = "5y") -> pd.DataFrame:
+def fetch_yfinance_prices(
+    tickers: List[str],
+    period: Optional[str] = None,
+    start: Optional[datetime.date] = None,
+    end: Optional[datetime.date] = None,
+) -> pd.DataFrame:
+    """Daily OHLCV for `period`, or from `start` to `end` (end exclusive, as in yfinance)."""
     if not tickers:
         return pd.DataFrame()
 
-    logger.info("Downloading yfinance OHLCV for %d tickers (period=%s).", len(tickers), period)
+    if start is not None:
+        span = {"start": start.isoformat(), "end": end.isoformat()}
+    else:
+        span = {"period": period or "5y"}
+    logger.info("Downloading yfinance OHLCV for %d tickers (%s).", len(tickers),
+                ", ".join(f"{k}={v}" for k, v in span.items()))
     try:
         raw = yf.download(
             tickers=tickers,
-            period=period,
+            **span,
             interval="1d",
             group_by="ticker",
             auto_adjust=False,
@@ -95,23 +104,50 @@ def run_ingest_prices(
     tickers: Optional[List[str]] = None,
     period: Optional[str] = None,
     run_id: Optional[str] = None,
+    backfill: bool = False,
 ):
-    target_tickers = tickers or TRACKED_TICKERS
+    """Fetch what each ticker still needs. period (e.g. 1mo) overrides the windows; backfill ignores last dates."""
+    cfg = store.load("ingestion")
+    if not cfg.sources.prices.enabled:
+        logger.info("Prices are switched off in ingestion.json; skipping.")
+        return pd.DataFrame()
+    target_tickers = tickers or store.tracked_tickers()
     rid = run_id or new_run_id()
-    use_period = period or _history_period()
-    logger.info("Starting bronze prices ingest (%d tickers, period=%s).", len(target_tickers), use_period)
+    today = run_state.today_ist()
+    state = run_state.load_or_bootstrap("prices")
+    logger.info("Starting bronze prices ingest (%d tickers).", len(target_tickers))
 
-    df = fetch_yfinance_prices(target_tickers, period=use_period)
-    if df.empty:
-        logger.warning("No price data ingested.")
-        return df
+    with run_state.recording("prices", rid) as rec:
+        if period:
+            df = fetch_yfinance_prices(target_tickers, period=period)
+        else:
+            windows = run_state.plan_windows(target_tickers, state.keys, today, cfg.backfill_years,
+                                             cfg.overlap_days, force_backfill=backfill)
+            frames = []
+            for w in windows:
+                logger.info("Prices %s to %s for %d ticker(s).", w.start, w.end, len(w.keys))
+                frames.append(fetch_yfinance_prices(list(w.keys), start=w.start,
+                                                    end=w.end + datetime.timedelta(days=1)))
+            frames = [f for f in frames if not f.empty]
+            df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    df = attach_meta(df, source="yfinance", run_id=rid, ingested_at=now_iso)
+        loaded = run_state.loaded_ranges(df, "ticker", "date")
+        if period:
+            windows = run_state.period_windows(target_tickers, loaded, today)
+        rec.keys, rec.no_data = run_state.apply_results(state.keys, windows, loaded)
+        if rec.no_data:
+            logger.warning("No price rows for %d ticker(s): %s", len(rec.no_data), ", ".join(rec.no_data))
+        if df.empty:
+            logger.warning("No price data ingested.")
+            rec.rows = 0
+            return df
 
-    table_path = TABLE_PATHS["bronze_prices"]
-    logger.info("Upserting %d price rows into %s", len(df), table_path)
-    upsert_delta_table(df, table_path, key_cols=["ticker", "date", "source"], partition_by=["ticker"])
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        df = attach_meta(df, source="yfinance", run_id=rid, ingested_at=now_iso)
+        table_path = TABLE_PATHS["bronze_prices"]
+        logger.info("Upserting %d price rows into %s", len(df), table_path)
+        upsert_delta_table(df, table_path, key_cols=["ticker", "date", "source"], partition_by=["ticker"])
+        rec.rows = len(df)
     logger.info("Bronze prices ingest complete.")
     return df
 

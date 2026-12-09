@@ -17,7 +17,8 @@ import xml.etree.ElementTree as ET
 
 import requests
 
-from config.settings import FMP_KEY, GOOGLE_NEWS_RSS_ENABLED, NEWSAPI_KEY
+from config import store
+from config.settings import FMP_KEY, NEWSAPI_KEY
 
 Check = Tuple[str, bool, Callable[[], str]]
 
@@ -86,8 +87,8 @@ def _rss_check(feed_name: str) -> Callable[[], str]:
 
 
 def check_google_news() -> str:
-    if not GOOGLE_NEWS_RSS_ENABLED:
-        raise SkipCheck("disabled (GOOGLE_NEWS_RSS_ENABLED=false)")
+    if not store.load("ingestion").sources.news.google_news_rss:
+        raise SkipCheck("switched off in ingestion.json (google_news_rss)")
     from etl.ingest_news import fetch_google_news
 
     rows = fetch_google_news(["RELIANCE.NS"], pause_s=0)

@@ -4,12 +4,14 @@ Silver transforms: typed, keyed, no OHLCV zero-fill. VADER analyzer once per run
 
 import datetime
 import logging
+from typing import Optional
 
 import numpy as np
 import pandas as pd
 
-from config.settings import TABLE_PATHS, ticker_to_nse_symbol
+from config.settings import TABLE_PATHS, new_run_id, ticker_to_nse_symbol
 from config.spark_config import read_delta_table, write_delta_table
+from etl import run_state
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -171,12 +173,13 @@ def transform_silver_mutual_funds():
     return df
 
 
-def run_silver_pipeline():
+def run_silver_pipeline(run_id: Optional[str] = None):
     logger.info("=== Starting Silver Pipeline ===")
-    transform_silver_prices()
-    transform_silver_news()
-    transform_silver_fundamentals()
-    transform_silver_mutual_funds()
+    with run_state.recording("transform_silver", run_id or new_run_id()):
+        transform_silver_prices()
+        transform_silver_news()
+        transform_silver_fundamentals()
+        transform_silver_mutual_funds()
     logger.info("=== Silver Pipeline Finished ===")
 
 

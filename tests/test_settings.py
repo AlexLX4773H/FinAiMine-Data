@@ -44,3 +44,10 @@ def test_job_role_keeps_the_cluster(load_settings):
 def test_unknown_role_is_rejected(load_settings):
     with pytest.raises(ValueError, match="FINAIMINE_SPARK_ROLE"):
         load_settings({"FINAIMINE_SPARK_ROLE": "driver"})
+
+
+def test_tracked_lists_moved_to_the_config_store(load_settings):
+    s = load_settings({})
+    for gone in ("TRACKED_TICKERS", "TRACKED_MF_SCHEMES", "NIFTY_50_TICKERS", "GOOGLE_NEWS_RSS_ENABLED"):
+        assert not hasattr(s, gone), gone
+    assert s.equity_tickers(["TCS.NS", "^NSEI"]) == ["TCS.NS"]

@@ -11,8 +11,10 @@ import pandas as pd
 import requests
 import yfinance as yf
 
-from config.settings import FMP_KEY, TABLE_PATHS, TRACKED_TICKERS, equity_tickers, new_run_id
+from config import store
+from config.settings import FMP_KEY, TABLE_PATHS, equity_tickers, new_run_id
 from config.spark_config import upsert_delta_table
+from etl import run_state
 from etl.meta import attach_meta
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -106,9 +108,19 @@ def fetch_yfinance_fundamentals(ticker: str) -> List[dict]:
 
 
 def run_ingest_fundamentals(tickers: Optional[List[str]] = None, run_id: Optional[str] = None):
-    names = equity_tickers(tickers or TRACKED_TICKERS)
+    if not store.load("ingestion").sources.fundamentals.enabled:
+        logger.info("Fundamentals are switched off in ingestion.json; skipping.")
+        return pd.DataFrame()
+    names = equity_tickers(tickers or store.tracked_tickers())
     rid = run_id or new_run_id()
     logger.info("Starting bronze fundamentals ingest for %d tickers.", len(names))
+    with run_state.recording("fundamentals", rid) as rec:
+        df = _ingest_fundamentals(names, rid)
+        rec.rows = len(df)
+    return df
+
+
+def _ingest_fundamentals(names: List[str], rid: str) -> pd.DataFrame:
     all_records = []
 
     for ticker in names:

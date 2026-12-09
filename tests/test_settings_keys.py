@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from config import store
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -10,11 +12,13 @@ def test_alpha_vantage_key_removed(load_settings):
 
 
 def test_google_news_enabled_by_default(load_settings):
-    assert load_settings({}).GOOGLE_NEWS_RSS_ENABLED is True
+    load_settings({})
+    assert store.load("ingestion").sources.news.google_news_rss is True
 
 
-def test_google_news_can_be_turned_off(load_settings):
-    assert load_settings({"GOOGLE_NEWS_RSS_ENABLED": "false"}).GOOGLE_NEWS_RSS_ENABLED is False
+def test_google_news_off_in_env_is_taken_when_the_store_is_seeded(load_settings):
+    load_settings({"GOOGLE_NEWS_RSS_ENABLED": "false"})
+    assert store.load("ingestion").sources.news.google_news_rss is False
 
 
 def test_api_keys_default_to_empty_until_provided(load_settings):

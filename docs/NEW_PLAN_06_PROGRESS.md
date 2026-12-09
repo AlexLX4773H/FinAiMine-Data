@@ -20,7 +20,7 @@ Status: ✅ done · 🔄 in progress · ⏳ pending
 |---|------|--------|--------|------------------------------|
 | 1 | The store: models, load, save, seeding | ✅ done | `feat(config): JSON config store…` | full suite: 803 passed, 14 skipped |
 | 2 | Run state: windows, results, bootstrap | ✅ done | `feat(etl): plan fetch windows from run state…` | full suite (see ledger) |
-| 3 | Ingests and the pipeline use the store | ⏳ pending | | |
+| 3 | Ingests and the pipeline use the store | ✅ done | `feat(etl): ingests fetch from each key's last loaded date…` | full suite: 850 passed, 14 skipped; two real runs (2nd fetched prices 2026-12-04 → 12-09, 4 bhavcopy sessions) |
 | 4 | Jobs: reset and rebuild the run state; backfill from config | ⏳ pending | | |
 | 5 | The config folder in every container | ⏳ pending | | |
 | 6 | Config page | ⏳ pending | | |
@@ -42,6 +42,11 @@ Decisions made during the build where the plan was silent or wrong. Each one say
 - **Task 1, fund names:** the default `universe.json` has no names for the 8 funds. I can't confirm which fund each code is, so names stay missing rather than guessed. **Cost if wrong:** you add the names by hand.
 - **Task 1, test isolation:** `TRACKED_TICKERS` and `TRACKED_MF_SCHEMES` are added to the `load_settings` fixture's cleared variables, so a developer's own `.env` can't change what the tests seed. **Cost if wrong:** none.
 - **Task 2, resetting every key:** a state file that exists but has no keys is *not* rebuilt from the tables. Only a missing file is. `store.has_state(source)` was added for this. **Why:** otherwise resetting every key would quietly undo itself on the next run. **Cost if wrong:** after deleting every key by hand you run **Rebuild run state** yourself.
+- **Task 3, mftool history call:** `get_scheme_historical_nav_for_dates` exists, so mutual funds do get real NAV history. It reads its dates as `dd-mm-yyyy` (not the documented format), and when a scheme has no data it returns something other than a list of rows. The code passes `dd-mm-yyyy` and skips anything that isn't a row. **Cost if wrong:** if a future mftool changes the format, the history call fails and that scheme falls back to the latest quote, with a log line; nothing is faked.
+- **Task 3, `--period`:** a run with `--period` still updates the state through a small helper (`period_windows`): `covered_from` becomes the earlier of its old value and the first row loaded, `last_date` the newest row loaded. **Cost if wrong:** none; it follows D5.
+- **Task 3, `loaded_ranges`:** this helper was written in Task 2 without a test, so it was taken out there and re-added test-first in Task 3. **Cost if wrong:** none.
+- **Task 3, upgrade test data:** the bootstrap test's first price row is now 2021-06-01, before `wanted_start`. With a later first row the code correctly fetches the missing day backwards, which is right but wasn't what the test meant to show. **Cost if wrong:** none; it's test data.
+- **Task 3, the "set but ignored" warning:** each old env var (`TRACKED_TICKERS`, `TRACKED_MF_SCHEMES`, `GOOGLE_NEWS_RSS_ENABLED`) is warned about once per process, and not at all in the run where seeding just used its value. **Why:** the first real run logged the same warning four times, once right after the value had been taken. **Cost if wrong:** someone who misses the single line keeps a stale line in `.env`; it does nothing.
 
 ## Notes
 

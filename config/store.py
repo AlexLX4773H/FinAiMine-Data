@@ -43,6 +43,8 @@ _FACTOR_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 _STAMP_FORMAT = "%Y%m%dT%H%M%S%fZ"
 _VERSION_RE = re.compile(r"^(universe|ingestion|scoring)\.(\d{8}T\d{12}Z)\.([a-z0-9._-]{1,40})\.json$")
 _SAVE_LOCK = threading.Lock()  # one ETag check + write at a time inside this process
+# (legacy env var, store folder) pairs already reported, or just used for seeding: warn once per process.
+_LEGACY_NOTED: set = set()
 
 
 class ConfigError(ValueError):
@@ -349,7 +351,9 @@ def read_text(name: str) -> Tuple[str, str]:
 
 def _warn_legacy_env(name: str) -> None:
     for var, target in LEGACY_ENV.items():
-        if target == name and (os.environ.get(var) or "").strip():
+        noted = (var, str(root()))
+        if target == name and (os.environ.get(var) or "").strip() and noted not in _LEGACY_NOTED:
+            _LEGACY_NOTED.add(noted)
             logger.warning("%s is set but ignored: this now comes from %s.", var, _config_path(name))
 
 
@@ -445,13 +449,16 @@ def _seed_data(name: str, env: Mapping[str, str]) -> dict:
                 return {"ticker": t, "enabled": True, **({"name": known[t]} if known.get(t) else {})}
             data["stocks"] = [entry(t) for t in tickers if not t.startswith("^")]
             data["indices"] = [entry(t) for t in tickers if t.startswith("^")]
+            _LEGACY_NOTED.add(("TRACKED_TICKERS", str(root())))
             logger.info("Seeded universe.json stocks and indices from TRACKED_TICKERS.")
         codes = [c.strip() for c in (env.get("TRACKED_MF_SCHEMES") or "").split(",") if c.strip()]
         if codes:
             data["mutual_funds"] = [{"scheme_code": c, "enabled": True} for c in codes]
+            _LEGACY_NOTED.add(("TRACKED_MF_SCHEMES", str(root())))
             logger.info("Seeded universe.json mutual funds from TRACKED_MF_SCHEMES.")
     if name == "ingestion" and (env.get("GOOGLE_NEWS_RSS_ENABLED") or "").strip():
         data["sources"]["news"]["google_news_rss"] = _truthy(env["GOOGLE_NEWS_RSS_ENABLED"])
+        _LEGACY_NOTED.add(("GOOGLE_NEWS_RSS_ENABLED", str(root())))
         logger.info("Seeded ingestion.json google_news_rss from GOOGLE_NEWS_RSS_ENABLED.")
     return data
 

@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+import config.settings
+
 # Every env var config.settings reads for the Spark / Delta engine.
 SETTINGS_ENV_VARS = [
     "DELTA_ENGINE", "DELTA_JARS_BAKED", "DELTA_WAREHOUSE_PATH", "BACKUP_WAREHOUSE_PATH", "ARTIFACTS_DIR",
@@ -27,8 +29,8 @@ SETTINGS_ENV_VARS = [
 def load_settings(monkeypatch, tmp_path):
     """Reload config.settings under a controlled environment.
 
-    The developer's own .env is never read (dotenv.load_dotenv is a no-op here),
-    and the warehouse points at a temp folder.
+    The developer's own .env is never read (dotenv.load_dotenv is a no-op here), and the warehouse and the
+    config store point at temp folders. A value of None in `env` leaves that variable unset.
     """
     import dotenv
 
@@ -38,8 +40,12 @@ def load_settings(monkeypatch, tmp_path):
         for name in SETTINGS_ENV_VARS:
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("DELTA_WAREHOUSE_PATH", str(tmp_path / "wh"))
+        monkeypatch.setenv("CONFIG_STORE_PATH", str(tmp_path / "config_store"))
         for key, value in env.items():
-            monkeypatch.setenv(key, value)
+            if value is None:
+                monkeypatch.delenv(key, raising=False)
+            else:
+                monkeypatch.setenv(key, value)
         monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
         return importlib.reload(settings_module)
 
@@ -47,6 +53,12 @@ def load_settings(monkeypatch, tmp_path):
 
     monkeypatch.undo()
     importlib.reload(settings_module)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_config_store(monkeypatch, tmp_path):
+    """Every test gets its own empty config store (NEW_PLAN_06), so no test seeds the repo's config_store/."""
+    monkeypatch.setattr(config.settings, "CONFIG_STORE_PATH", tmp_path / "config_store")
 
 
 @pytest.fixture

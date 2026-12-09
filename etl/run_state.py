@@ -102,6 +102,17 @@ def apply_results(state: Mapping[str, KeyRange], windows: Sequence[Window],
     return new, sorted(no_data)
 
 
+def loaded_ranges(df: pd.DataFrame, key_col: str, date_col: str) -> Dict[str, Tuple[date, date]]:
+    """key -> (first, last) date present in a frame of loaded rows."""
+    return {k: (r.covered_from, r.last_date) for k, r in bootstrap_from_frame(df, key_col, date_col).items()}
+
+
+def period_windows(keys: Sequence[str], loaded: Mapping[str, Tuple[date, date]], today: date) -> List[Window]:
+    """Windows for a fetch that wasn't planned from the state (--period, or a fund's latest quote): each key's
+    window starts at its first loaded row, so apply_results moves covered_from only to data that was loaded."""
+    return [Window(loaded[k][0] if k in loaded else today, today, (k,)) for k in dict.fromkeys(keys)]
+
+
 def plan_sessions(last_date: Optional[date], today: date, backfill_sessions: int, overlap_days: int,
                   max_per_run: int) -> List[date]:
     """Bhavcopy days to fetch, oldest first: weekdays from last_date − overlap (or the newest backfill_sessions

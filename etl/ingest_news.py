@@ -19,16 +19,16 @@ import pandas as pd
 import requests
 import yfinance as yf
 
+from config import store
 from config.settings import (
-    GOOGLE_NEWS_RSS_ENABLED,
     NEWSAPI_KEY,
     TABLE_PATHS,
-    TRACKED_TICKERS,
     equity_tickers,
     new_run_id,
     ticker_to_nse_symbol,
 )
 from config.spark_config import upsert_delta_table
+from etl import run_state
 from etl.meta import attach_meta
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -146,10 +146,10 @@ GOOGLE_NEWS_SEARCH = "https://news.google.com/rss/search?q="
 GOOGLE_NEWS_LOCALE = "&hl=en-IN&gl=IN&ceid=IN:en"
 
 
-def google_news_url(ticker: str) -> str:
-    """Google News RSS search for one ticker, Indian English edition, last 7 days."""
+def google_news_url(ticker: str, lookback_days: int = 7) -> str:
+    """Google News RSS search for one ticker, Indian English edition, the last `lookback_days` days."""
     symbol = ticker_to_nse_symbol(ticker)
-    return GOOGLE_NEWS_SEARCH + quote_plus(f"{symbol} share price when:7d") + GOOGLE_NEWS_LOCALE
+    return GOOGLE_NEWS_SEARCH + quote_plus(f"{symbol} share price when:{lookback_days}d") + GOOGLE_NEWS_LOCALE
 
 
 def parse_google_news_rss(xml_bytes: bytes, ticker: str) -> List[dict]:
@@ -178,7 +178,7 @@ def parse_google_news_rss(xml_bytes: bytes, ticker: str) -> List[dict]:
     return articles
 
 
-def fetch_google_news(tickers: List[str], pause_s: float = 1.0) -> List[dict]:
+def fetch_google_news(tickers: List[str], pause_s: float = 1.0, lookback_days: int = 7) -> List[dict]:
     """Free, keyless, unofficial. Index tickers skipped; one failing ticker never stops the run.
 
     If Google rate-limits us (HTTP 429), stop asking for the rest of this run.
@@ -191,7 +191,7 @@ def fetch_google_news(tickers: List[str], pause_s: float = 1.0) -> List[dict]:
             time.sleep(pause_s)
         requested += 1
         try:
-            req = Request(google_news_url(ticker), headers={"User-Agent": "FinAiMine-Data/1.0"})
+            req = Request(google_news_url(ticker, lookback_days), headers={"User-Agent": "FinAiMine-Data/1.0"})
             with urlopen(req, timeout=15) as resp:
                 rows = parse_google_news_rss(resp.read(), ticker)
             articles.extend(rows)
@@ -286,14 +286,23 @@ def _news_keys(df: pd.DataFrame) -> List[str]:
 
 
 def run_ingest_news(tickers: Optional[List[str]] = None, run_id: Optional[str] = None):
-    target_tickers = tickers or TRACKED_TICKERS
-    names = equity_tickers(target_tickers)
+    src = store.load("ingestion").sources.news
+    if not src.enabled:
+        logger.info("News is switched off in ingestion.json; skipping.")
+        return pd.DataFrame()
+    names = equity_tickers(tickers or store.tracked_tickers())
     rid = run_id or new_run_id()
     logger.info("Starting bronze news ingest for %d equity tickers.", len(names))
+    with run_state.recording("news", rid) as rec:
+        df = _ingest_news(names, rid, src.google_news_rss, src.lookback_days)
+        rec.rows = len(df)
+    return df
 
+
+def _ingest_news(names: List[str], rid: str, google_news_rss: bool, lookback_days: int) -> pd.DataFrame:
     all_articles = fetch_rss_news(names)
-    if GOOGLE_NEWS_RSS_ENABLED:
-        all_articles.extend(fetch_google_news(names))
+    if google_news_rss:
+        all_articles.extend(fetch_google_news(names, lookback_days=lookback_days))
 
     for ticker in names:
         if NEWSAPI_KEY:

@@ -4,6 +4,7 @@ FinAiMine-Data — master pipeline (Grok Plan v1).
   python run_pipeline.py
   python run_pipeline.py --tickers RELIANCE.NS,TCS.NS,^NSEI --skip-news
   python run_pipeline.py --train
+  python run_pipeline.py --backfill       # fetch every stock and fund from backfill_years (ingestion.json)
 """
 
 import argparse
@@ -11,7 +12,8 @@ import logging
 import sys
 from typing import List, Optional
 
-from config.settings import TRACKED_TICKERS, new_run_id
+from config import store
+from config.settings import new_run_id
 from etl.ingest_bhavcopy import run_ingest_bhavcopy
 from etl.ingest_fundamentals import run_ingest_fundamentals
 from etl.ingest_mutual_funds import run_ingest_mutual_funds
@@ -37,36 +39,37 @@ def run_full_pipeline(
     skip_news: bool = False,
     train: bool = False,
     period: Optional[str] = None,
+    backfill: bool = False,
 ):
     rid = new_run_id()
-    names = tickers or TRACKED_TICKERS
+    names = tickers or store.tracked_tickers()
     logger.info("==========================================")
     logger.info("   FIN AI MINE — DATA PIPELINE  run=%s", rid)
-    logger.info("   tickers=%d  train=%s  skip_news=%s", len(names), train, skip_news)
+    logger.info("   tickers=%d  train=%s  skip_news=%s  backfill=%s", len(names), train, skip_news, backfill)
     logger.info("==========================================")
 
     logger.info(">>> STEP 1: BRONZE")
-    run_ingest_prices(tickers=names, period=period, run_id=rid)
+    run_ingest_prices(tickers=names, period=period, run_id=rid, backfill=backfill)
     run_ingest_bhavcopy(run_id=rid)
     if not skip_news:
         run_ingest_news(tickers=names, run_id=rid)
     run_ingest_fundamentals(tickers=names, run_id=rid)
-    run_ingest_mutual_funds(run_id=rid)
+    run_ingest_mutual_funds(run_id=rid, backfill=backfill)
 
     logger.info(">>> STEP 2: SILVER")
-    run_silver_pipeline()
+    run_silver_pipeline(run_id=rid)
 
     logger.info(">>> STEP 3: GOLD")
-    run_gold_pipeline()
+    run_gold_pipeline(run_id=rid)
 
     if train:
         logger.info(">>> STEP 4: TRAIN / PREDICT")
-        train_and_predict_all(tickers=names)
+        train_and_predict_all(tickers=names, run_id=rid)
     else:
         logger.info(">>> STEP 4: skipped (pass --train to fit return models)")
 
     logger.info(">>> STEP 5: QA")
-    run_qa()
+    run_qa(run_id=rid)
 
     logger.info("==========================================")
     logger.info("   PIPELINE COMPLETE  run=%s", rid)
@@ -79,12 +82,15 @@ def main(argv=None):
     parser.add_argument("--skip-news", action="store_true")
     parser.add_argument("--train", action="store_true", help="Fit return models and append gold_predictions")
     parser.add_argument("--period", type=str, default=None, help="yfinance period override (e.g. 5y, 1mo, 10d)")
+    parser.add_argument("--backfill", action="store_true",
+                        help="Ignore last loaded dates: fetch from backfill_years (ingestion.json)")
     args = parser.parse_args(argv)
     run_full_pipeline(
         tickers=parse_tickers(args.tickers),
         skip_news=args.skip_news,
         train=args.train,
         period=args.period,
+        backfill=args.backfill,
     )
 
 

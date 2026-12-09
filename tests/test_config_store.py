@@ -22,7 +22,7 @@ def _universe(stocks='', indices='', funds=''):
 
 
 def test_store_path_defaults_to_config_store_in_the_repo(load_settings):
-    s = load_settings({})
+    s = load_settings({"CONFIG_STORE_PATH": None})
     assert s.CONFIG_STORE_PATH == s.BASE_DIR / "config_store"
 
 
@@ -63,6 +63,22 @@ def test_env_values_are_ignored_after_seeding_with_a_warning(cfg, monkeypatch, c
         u = store.load("universe")
     assert len(u.stocks) == 50
     assert "TRACKED_TICKERS is set but ignored: this now comes from" in caplog.text
+
+
+def test_ignored_env_warning_is_logged_once_per_process(cfg, monkeypatch, caplog):
+    store.ensure_seeded(env={})
+    monkeypatch.setenv("TRACKED_TICKERS", "TCS.NS")
+    with caplog.at_level(logging.WARNING, logger="config.store"):
+        store.load("universe")
+        store.load("universe")
+    assert caplog.text.count("TRACKED_TICKERS is set but ignored") == 1
+
+
+def test_no_ignored_warning_right_after_seeding_took_the_value(cfg, monkeypatch, caplog):
+    monkeypatch.setenv("GOOGLE_NEWS_RSS_ENABLED", "false")
+    with caplog.at_level(logging.INFO, logger="config.store"):
+        assert store.load("ingestion").sources.news.google_news_rss is False
+    assert "Seeded ingestion.json" in caplog.text and "is set but ignored" not in caplog.text
 
 
 def test_unknown_key_is_refused(cfg):

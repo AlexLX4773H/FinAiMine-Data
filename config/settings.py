@@ -57,42 +57,13 @@ DELTA_WAREHOUSE_PATH = _env_path("DELTA_WAREHOUSE_PATH", "./delta_warehouse")
 MARKET = os.getenv("MARKET", "IN").upper()
 CURRENCY = "INR" if MARKET == "IN" else "USD"
 
-# Nifty 50 + Nifty 50 index. Override with TRACKED_TICKERS in .env.
-NIFTY_50_TICKERS = [
-    "ADANIENT.NS", "ADANIPORTS.NS", "APOLLOHOSP.NS", "ASIANPAINT.NS", "AXISBANK.NS",
-    "BAJAJ-AUTO.NS", "BAJFINANCE.NS", "BAJAJFINSV.NS", "BEL.NS", "BHARTIARTL.NS",
-    "BPCL.NS", "BRITANNIA.NS", "CIPLA.NS", "COALINDIA.NS", "DRREDDY.NS",
-    "EICHERMOT.NS", "GRASIM.NS", "HCLTECH.NS", "HDFCBANK.NS", "HDFCLIFE.NS",
-    "HEROMOTOCO.NS", "HINDALCO.NS", "HINDUNILVR.NS", "ICICIBANK.NS", "INDUSINDBK.NS",
-    "INFY.NS", "ITC.NS", "JSWSTEEL.NS", "KOTAKBANK.NS", "LT.NS",
-    "M&M.NS", "MARUTI.NS", "NESTLEIND.NS", "NTPC.NS", "ONGC.NS",
-    "POWERGRID.NS", "RELIANCE.NS", "SBILIFE.NS", "SBIN.NS", "SHRIRAMFIN.NS",
-    "SUNPHARMA.NS", "TATACONSUM.NS", "TATAMOTORS.NS", "TATASTEEL.NS", "TCS.NS",
-    "TECHM.NS", "TITAN.NS", "TRENT.NS", "ULTRACEMCO.NS", "WIPRO.NS",
-    "^NSEI",
-]
-
-default_tickers = ",".join(NIFTY_50_TICKERS)
-TRACKED_TICKERS = [
-    t.strip().upper()
-    for t in os.getenv("TRACKED_TICKERS", default_tickers).split(",")
-    if t.strip()
-]
-
-# Popular Indian MF scheme codes (AMFI). Override with TRACKED_MF_SCHEMES.
-DEFAULT_MF_SCHEMES = "120716,119551,102885,122639,118989,125497,120503,107578"
-TRACKED_MF_SCHEMES = [
-    c.strip()
-    for c in os.getenv("TRACKED_MF_SCHEMES", DEFAULT_MF_SCHEMES).split(",")
-    if c.strip()
-]
+# The stocks, indices and mutual funds to track live in the config store (universe.json; NEW_PLAN_06),
+# not here: see config/store.py and config/defaults/.
 
 # Optional API keys: empty = that source is skipped. Add them to .env whenever you have them;
 # the next run picks them up. Never log their values.
 NEWSAPI_KEY = os.getenv("NEWSAPI_KEY", "")
 FMP_KEY = os.getenv("FMP_KEY", "")
-# Free per-ticker Google News RSS (no key). Set GOOGLE_NEWS_RSS_ENABLED=false to turn it off.
-GOOGLE_NEWS_RSS_ENABLED = env_bool("GOOGLE_NEWS_RSS_ENABLED", True)
 
 # Delta engine: "deltalake" (Rust, default; Windows dev) or "spark" (the CasaOS cluster).
 DELTA_ENGINE = os.getenv("DELTA_ENGINE", "deltalake").strip().lower() or "deltalake"
@@ -173,9 +144,8 @@ def is_index_ticker(ticker: str) -> bool:
     return ticker.upper().startswith("^") or ticker.upper() in INDEX_TICKERS
 
 
-def equity_tickers(tickers=None):
-    src = tickers or TRACKED_TICKERS
-    return [t for t in src if not is_index_ticker(t)]
+def equity_tickers(tickers):
+    return [t for t in tickers if not is_index_ticker(t)]
 
 
 def ticker_to_nse_symbol(ticker: str) -> str:
