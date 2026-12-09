@@ -37,23 +37,31 @@ ETL modules pass pandas frames and table paths from `config.settings.TABLE_PATHS
 
 `FINAIMINE_SPARK_ROLE=interactive` (notebooks, SQL editor) forces a small `local[N]` Spark with a scratch SQL warehouse, so interactive work never takes the cluster's executor away from a job.
 
+### Config store (`config/store.py`, `etl/run_state.py`)
+What to collect lives in JSON files under `CONFIG_STORE_PATH` (`./config_store` in dev, git-ignored; `/data/config` in Docker): `universe.json`, `ingestion.json` and `scoring.json`, which are pydantic models with `extra="forbid"`, seeded from `config/defaults/`. Next to them are `state/<source>.json` and `.history/`. Code reads them through `store.load(name)`, `store.tracked_tickers()` and `store.tracked_schemes()`. `config.settings` no longer has `TRACKED_*` or `GOOGLE_NEWS_RSS_ENABLED`, and `.env` keeps only machine settings and secrets.
+- **People write config** through the Config page, SMB or the API. App and API saves go through `store.save_text` with the file's ETag (atomic write, and the replaced version goes to `.history/`).
+- **Only jobs write `state/`**, under the writer lock. `run_state.plan_windows` and `apply_results` decide each key's fetch window from its `last_date`. A watermark only moves to dates present in the loaded rows.
+- **Adding a source:** add it to `STATE_SOURCES` (also to `WINDOWED_SOURCES` and `run_state.BOOTSTRAP` if it loads by date), and wrap its work in `run_state.recording(source, run_id)`.
+- Tests get an empty store per test from an autouse fixture in `tests/conftest.py`.
+
 ### Job app (`jobrunner/`)
 - **The web process never imports pyspark.** Every run is a child process: an argv list with no shell, wrapped in `flock` on the shared writer lock (`jobs.flock_prefix`). The child becomes the Spark driver. Exit code 75 means the writer lock was busy. The Tables page reads Delta through `deltalake` only.
 - **Run targets** (`targets.py`): a single string is stored in `runs.job_id` and `schedules.job_id`. It has three forms: a job id from `jobs.JOBS`, `pipeline:<id>`, or `notebook:<relative path>` (run with papermill).
 - **Adding a job:** add a `JobSpec` to `jobs.JOBS`. Parameters are whitelisted: allow them in `validate_params` and map them to flags in `build_argv`.
 - **Queue** (`runner.py`): one run at a time. A pipeline holds the single slot for all its steps, each step is a child run with `parent_run_id`, and the first failure marks the remaining steps SKIPPED.
+- **API tokens:** `need(role, csrf, token=True)` also accepts `Authorization: Bearer fam_…`. Tokens are made by the admin on the Users page and stored as sha256 in `api_tokens` (`jobrunner/tokens.py`). Only the `/api/config*` and `/api/state*` routes pass `token=True`, and `test_web_roles.py` fails if another route does. A token request skips CSRF; every other route never reads the header.
 - **Routes:** `main.create_app` holds the core pages. Feature pages live in `jobrunner/pages/*.py`, each with `register(app, web)` taking the shared `Web` context. Every route declares `dependencies=web.need("<role>")`, and every POST uses `web.need("<role>", csrf=True)`. Roles, lowest to highest: reader < writer < contributor < admin. The admin comes only from `JOBRUNNER_USERNAME`/`JOBRUNNER_PASSWORD` and is never stored in the DB.
 - **Secrets hardening** (`hardening.py`): child processes get `child_env()`, which strips the `JOBRUNNER_*` login secrets, and the app makes itself non-dumpable. Any new subprocess or kernel launch must use `child_env()`.
 - **SQL editor:** `sql_engine.py` (read-only statement guard, an IPython kernel started on demand) runs `workspace/sql_kernel.py` inside that kernel. The guard and the kernel's blocked-function list together keep reflection, scripts and file reads out. Treat changes there as security changes and extend `test_sql_guard.py` / `test_sql_kernel_hardening.py`.
 - **JupyterLab** (`workspace/jupyter_auth.py`) has no login of its own. It forwards the app's session cookie to `GET /api/whoami` and admits contributors and the admin only. When in doubt, it denies access.
 
 ### Deployment files that must stay in step
-`deploy/casaos/docker-compose.yml` (Route B, CLI) and `deploy/casaos/casaos-app.yml` (Route A, CasaOS UI) describe the same five containers. `tests/test_deploy_files.py` fails when they drift, so a change to one goes into the other. Login secrets belong only in `finaimine-jobs`, and that container starts as root (`user: "0:0"`) so its PID 1 environment stays root-only. The entrypoint then drops to `app`.
+`deploy/casaos/docker-compose.yml` (Route B, CLI) and `deploy/casaos/casaos-app.yml` (Route A, CasaOS UI) describe the same five containers, each mounting `/data/config`. `tests/test_deploy_files.py` fails when they drift, so a change to one goes into the other. Login secrets belong only in `finaimine-jobs`, and that container starts as root (`user: "0:0"`) so its PID 1 environment stays root-only. The entrypoint then drops to `app`.
 
 ## Rules that aren't obvious from the code
 
 - **Missing data stays missing:** never zero-fill. `etl/qa.py` flags zero-filled values.
 - **The model target** is the next-session return from `adj_close`, not the price. Report the zero-return baseline and `beats_baseline`, and never a made-up "confidence %".
-- **Design docs:** `docs/GROK_PLAN.md` and `docs/NEW_PLAN_01`–`06` are current (`06`, the config store, is planned and not built yet). `docs/plan.md`, `INDIAN_STOCKS_DELTA_PLAN.md` and `PYSPARK_JUPYTERLAB_SETUP_PLAN.md` are history; don't take table names, the catalog class or the model target from them.
+- **Design docs:** `docs/GROK_PLAN.md` and `docs/NEW_PLAN_01`–`06` are current. `docs/plan.md`, `INDIAN_STOCKS_DELTA_PLAN.md` and `PYSPARK_JUPYTERLAB_SETUP_PLAN.md` are history; don't take table names, the catalog class or the model target from them.
 - **Secrets:** the repo is public, so docs, plans and tests use placeholder passwords (as in `tests/jobrunner/conftest.py`), and real values live only in git-ignored `.env` files.
 - **Commit messages** follow `type(scope): summary`, for example `fix(users): …` or `feat(workspace): …`.

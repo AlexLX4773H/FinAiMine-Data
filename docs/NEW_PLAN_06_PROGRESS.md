@@ -25,7 +25,7 @@ Status: ✅ done · 🔄 in progress · ⏳ pending
 | 5 | The config folder in every container | ✅ done | `feat(deploy): mount the shared config folder…` | full suite: 878 passed, 15 skipped |
 | 6 | Config page | ✅ done | `feat(config): Config page to view and edit…` | full suite: 901 passed, 15 skipped |
 | 7 | API tokens and the config API | ✅ done | `feat(api): config and run-state API with admin-issued API tokens` | full suite: 946 passed, 15 skipped |
-| 8 | Docs | ⏳ pending | | |
+| 8 | Docs | ✅ done | `docs(config): config store, run state and config API` | deploy tests: 32 passed; full suite at task-done |
 | 9 | End-to-end check in Docker (needs the Docker stack; done by hand or in a session with Docker) | ⏳ pending | | |
 | — | Final whole-branch review | ⏳ pending | | |
 
@@ -62,6 +62,7 @@ Decisions made during the build where the plan was silent or wrong. Each one say
 - **Task 7, other `Authorization` schemes:** only `Bearer` counts as a token. Anything else (for example `Basic`) is treated as no token, so an API call without a session gets 401 "login required". **Cost if wrong:** none.
 - **Task 7, the CSRF route test:** `test_every_route_goes_through_need` now also covers `PUT`, and allows the token-aware CSRF check only on routes that take tokens. **Cost if wrong:** none.
 - **Task 7, showing the token:** the page that shows a new token is sent with `Cache-Control: no-store`. **Cost if wrong:** none.
+- **Task 8, upgrade steps:** besides re-importing `casaos-app.yml` (Route A), the README tells Route B to add `FINAIMINE_CONFIG_DIR=/DATA/FinAiMine/config` to an existing `.env`. **Why:** an `.env` copied from the old template lacks it, so the files would go into a Docker volume instead of the shared folder. **Cost if wrong:** none.
 
 ## Notes
 

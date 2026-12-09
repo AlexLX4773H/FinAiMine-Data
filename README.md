@@ -26,7 +26,7 @@ yfinance  fundamentals       ──►  fundamentals   ──►  mutual_funds  
 mftool    (AMFI NAVs)        ──►  mutual_funds   ──►
 ```
 
-- **Bronze** keeps raw rows and merges new ones on natural keys, so history is never lost. The first price run downloads 5 years; later runs fetch the last 10 days.
+- **Bronze** keeps raw rows and merges new ones on natural keys, so history is never lost. Prices, bhavcopy and mutual funds continue from each ticker's (or fund's) last loaded date, so a daily run fetches only a few days; a new stock gets `backfill_years` (5 by default). See [Config and run state](#config-and-run-state).
 - **Silver** is typed, de-duplicated and has news sentiment (VADER). Missing values stay missing (no zero-filling).
 - **Gold** holds technical indicators (SMA, EMA, RSI, MACD, Bollinger, ATR, 52-week range), delivery-% spikes, return vs the Nifty, daily sentiment, model predictions and a one-row-per-ticker summary.
 - **QA** checks for duplicate keys, impossible prices and zero-filled values after every run.
@@ -161,7 +161,7 @@ Open **http://&lt;server-ip&gt;:8090** and log in with `JOBRUNNER_USERNAME` (`ad
 
 1. The top bar should show **Spark ● 1 worker**.
 2. Run **Spark smoke test**. It should end with ✓ Succeeded.
-3. Run **Full pipeline (incremental)**. The first run downloads 5 years of prices for 50 stocks, so it takes a while; follow it in the live log.
+3. Run **Full pipeline (incremental)**. The first run downloads `backfill_years` (5 by default) of prices for 50 stocks, so it takes a while; follow it in the live log.
 4. Run **Full pipeline + train models** to create the first predictions.
 
 From then on the default schedules keep everything fresh: **weekdays 19:00 IST** refresh, **Saturday 09:00** retrain, **Sunday 08:00** table maintenance. You can change them on the **Schedules** page.
@@ -192,7 +192,7 @@ Stopping frees the memory and CPU Spark uses: about 1 GB when idle, up to ~7 GB 
 
 What to know:
 - It stays stopped, even after the server reboots, until you start it again (`restart: unless-stopped`).
-- Schedules don't run while it's stopped, and missed runs aren't made up later. After a long stop, run **Full pipeline (incremental)** by hand if you need fresh data. Prices fetch the last 10 days, so gaps of up to about a week fill themselves.
+- Schedules don't run while it's stopped, and missed runs aren't made up later. After a long stop, run **Full pipeline (incremental)** by hand if you need fresh data. Every source continues from its last loaded date, so a gap of any length fills itself on the next run (bhavcopy at most 30 sessions per run, so a long gap takes a few runs).
 - Stopping in the middle of a job is safe. The job app gets up to 30 seconds to stop the job cleanly; the run is recorded as "interrupted by restart" and you can run it again.
 
 ### Update to the latest code
@@ -211,13 +211,20 @@ An `.env` or CasaOS app made before the sizing profiles existed keeps working un
 
 **Upgrading to the users-and-roles version on Route A requires re-importing `casaos-app.yml`, with your values kept** (the user name, password, secret key, server IP and API keys from step 3 of Route A). Saving the old app keeps its old definition, and with it two gaps: `finaimine-jobs` doesn't run PID 1 as root, so every job and notebook can read the login secrets from `/proc/1/environ`, and `finaimine-workspace` still has `JOBRUNNER_PASSWORD` in its environment. If you'd rather edit by hand, add `user: "0:0"` to `finaimine-jobs` and remove `JOBRUNNER_PASSWORD` from `finaimine-workspace`. The job app logs a warning at startup ("PID 1 isn't root-owned") while the gap is open. Route B (compose) picks both changes up on its own with `docker compose up -d`.
 
+**Upgrading to the config-store version** adds a host folder, `/DATA/FinAiMine/config`, mounted at `/data/config` in every container. Create it first: `sudo mkdir -p /DATA/FinAiMine/config && sudo chown 1000:1000 /DATA/FinAiMine/config`.
+- **Route A:** re-import `casaos-app.yml` with your values kept, or add the volume `/DATA/FinAiMine/config` → `/data/config` to every container by hand. Without the mount the config files live inside the containers and are lost when they're re-created.
+- **Route B:** add `FINAIMINE_CONFIG_DIR=/DATA/FinAiMine/config` to `deploy/casaos/.env` (without it the files go in a Docker volume), then `docker compose up -d`.
+- If `.env` or the CasaOS app still sets `TRACKED_TICKERS`, `TRACKED_MF_SCHEMES` or `GOOGLE_NEWS_RSS_ENABLED`, the first start copies them into the config files. Remove them afterwards; they're ignored from then on.
+- The first run reads each stock's first and last date from the Bronze tables, so nothing is downloaded again.
+
 ### Other everyday tasks
 
 | Task | How |
 |------|-----|
 | Add an API key | Route A: set `NEWSAPI_KEY` / `FMP_KEY` in the app's settings in CasaOS. Route B: edit `.env`, then `docker compose up -d`. Then run **Check data sources** in the job app. |
 | Run a job from the command line | `docker exec -u app $(docker ps -q --filter name=finaimine-jobs) flock --wait 600 /data/state/locks/writer.lock python run_pipeline.py --tickers RELIANCE.NS,TCS.NS,^NSEI` (Route B also has `docker compose run --rm pipeline …`) |
-| Back up | Copy `/DATA/FinAiMine/delta_warehouse` and `/DATA/AppData/finaimine` |
+| Change which stocks or funds are tracked | **Data → Config → Universe** in the job app, or edit `universe.json` in `/DATA/FinAiMine/config`. The next run fetches a new stock's full history. |
+| Back up | Copy `/DATA/FinAiMine/delta_warehouse`, `/DATA/FinAiMine/config` and `/DATA/AppData/finaimine` |
 | Reach it away from home | Install **Tailscale** from the CasaOS app store; don't forward ports on your router |
 
 ### Optional: read the data from Windows
@@ -360,10 +367,10 @@ Each role includes everything the roles above it in this table can do:
 
 | Role | Can do |
 |------|--------|
-| **Reader** | See every page (jobs, runs and logs, tables, schedules, pipelines, notebook outputs, settings); run read-only SQL; download CSV |
-| **Writer** | Run existing jobs, pipelines and notebooks (with parameters); **Run now** on a schedule; stop runs |
-| **Contributor** | Create and edit pipelines, schedules and notebooks, and delete pipelines; write code in JupyterLab (which can also delete notebooks) |
-| **Admin** | Everything, plus the **Users** page |
+| **Reader** | See every page (jobs, runs and logs, tables, schedules, pipelines, notebook outputs, settings, config); run read-only SQL; download CSV; **Validate** a config edit |
+| **Writer** | Run existing jobs, pipelines and notebooks (with parameters); **Run now** on a schedule; stop runs; reset run-state keys on the Config page |
+| **Contributor** | Create and edit pipelines, schedules and notebooks, and delete pipelines; write code in JupyterLab (which can also delete notebooks); save and restore the config files |
+| **Admin** | Everything, plus the **Users** page and its **API tokens** |
 
 **Adding a user.** Log in as the admin, open **Users**, and fill in the user name (3 to 32 characters: a to z, 0 to 9, dot, underscore, hyphen), the role and a password (12 to 256 characters, typed twice). On the same page the admin can change a role, reset a password, disable or delete a user. Every user can change their own password on the **Account** page (top bar). Runs and SQL queries show who started them ("by *name*").
 
@@ -379,6 +386,70 @@ Each role includes everything the roles above it in this table can do:
 - There's no email reset, no forced password change at first login and no audit log beyond "started by". If the admin forgets the password, change it in `.env`.
 
 The design: [`docs/NEW_PLAN_05_USERS_AND_ROLES.md`](docs/NEW_PLAN_05_USERS_AND_ROLES.md).
+
+---
+
+## Config and run state
+
+What to collect, and how far each source has got, live as JSON files in one folder: `/DATA/FinAiMine/config` on the server, `C:\FinAiMine\config` with Docker on Windows, and `config_store/` (git-ignored) in the `.venv` on your PC. Inside the containers it's `/data/config` (`CONFIG_STORE_PATH`). Secrets, Spark sizes and the other machine settings stay in `.env`.
+
+| File | Holds | Written by |
+|------|-------|------------|
+| `universe.json` | The stocks, indices and mutual-fund schemes to track, each with `enabled` and an optional name | You |
+| `ingestion.json` | `backfill_years` (5), `overlap_days` (5), and a switch and settings per source: bhavcopy sessions, Google News RSS, how many days of news, fund NAV history | You |
+| `scoring.json` | Weight profiles for a stock score (the score itself isn't computed yet) | You |
+| `state/<source>.json` | Each source's last success and last attempt. For prices, bhavcopy and mutual funds, also the first and last date loaded for each ticker, fund or market | Jobs only |
+| `.history/` | The 20 newest replaced versions of each of the three files above | The app |
+
+The three files are created from `config/defaults/` (the Nifty 50, `^NSEI` and 8 AMFI schemes) the first time the app or a job starts. If `.env` still sets `TRACKED_TICKERS`, `TRACKED_MF_SCHEMES` or `GOOGLE_NEWS_RSS_ENABLED`, that first copy takes their values. After that they're ignored, with a warning, so remove them.
+
+**Three ways to edit:**
+
+1. **The Config page** (**Data → Config**). Each file shows a summary above a JSON editor.
+   - **Validate** checks an edit without saving (every role). **Save** needs Contributor.
+   - Problems are listed by field, such as `stocks.3.ticker`, and a broken file still opens so you can fix it in place.
+   - If someone saved the file after you opened it, your save is refused. Copy your edit, reload, and make it again.
+   - **Run state** shows each source's last runs and every key's dates. A Writer can tick keys and **Reset selected**, and the next run fetches them from the configured start.
+   - **History** lists the kept versions, with **View** and **Restore** (Contributor).
+2. **The shared folder**, over SMB or in CasaOS Files. Edit the JSON in any text editor; jobs read it when they next start. A hand edit isn't checked until then (a job stops with the file, line and field in its log) and isn't kept in `.history/`.
+3. **The API**, for other apps such as FinAiMine-AI's backend. The admin creates a token on the **Users** page under **API tokens**: a name and a role (Reader, Writer or Contributor). The token is shown once. Keep it in that app's git-ignored `.env`.
+
+   ```bash
+   TOKEN=fam_<token>
+   # read it; the ETag header names this version
+   curl -s -D - -H "Authorization: Bearer $TOKEN" http://<server-ip>:8090/api/config/ingestion
+   # send the whole file back with that ETag
+   curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'If-Match: "<etag>"' -H "Content-Type: application/json" \
+        --data @ingestion.json http://<server-ip>:8090/api/config/ingestion
+   ```
+
+   | Route | Role | Answer |
+   |-------|------|--------|
+   | `GET /api/config` | Reader | Each file's name, ETag, when it changed and whether it's valid |
+   | `GET /api/config/{name}` | Reader | The file, with an `ETag` header. A broken file gives 422 with its problems and ETag, so you can send a fix |
+   | `PUT /api/config/{name}` | Contributor | Needs `If-Match`: 428 without it, 412 if the file changed since, 422 with the problems, 413 over 256 KB, 200 `{etag}` when saved |
+   | `GET /api/config/{name}/history`, `POST /api/config/{name}/restore/{version}` | Reader, Contributor | The kept versions; put one back |
+   | `GET /api/state`, `GET /api/state/{source}` | Reader | Every source's last runs; one source's whole state |
+   | `POST /api/state/{source}/reset` | Writer | Body `{"keys": ["TCS.NS"]}`; 202 `{run_id}` of the queued reset |
+
+   `{name}` is `universe`, `ingestion` or `scoring`. A token works only on these routes. An unknown or revoked token gets 401, and revoking applies to the next request. The app's own session works here too, with the `X-CSRF-Token` header on changes.
+
+**How a run picks what to fetch.** Prices and mutual funds keep dates per ticker or scheme. Bhavcopy keeps them for one market key, `NSE`.
+- A new stock or fund gets the full `backfill_years`.
+- A key that's been loaded fetches from its last loaded date minus `overlap_days`, up to today. The overlap picks up late corrections, and a gap of any length fills itself.
+- Raising `backfill_years` (say from 5 to 10) fetches the missing older years once.
+- A key that returns no rows keeps its dates and is listed under "No rows for" on the Run state tab; the others carry on. A failed run changes no dates.
+- Bhavcopy starts with `backfill_sessions` sessions, then fills the missing weekdays oldest first, at most `max_sessions_per_run` per run.
+- **Backfill (configured years)** (`run_pipeline.py --backfill`) fetches every key from `backfill_years` again. `--period 1mo` still works and still records the dates.
+- After an upgrade, the first run reads each key's dates from the Bronze tables, so nothing is downloaded again. **Rebuild run state from tables** (a Maintenance job) does the same by hand; **Reset last loaded dates** forgets some keys.
+
+**Known limits:**
+- A hand edit over SMB or in CasaOS Files is last-writer-wins. If the Config page is open on the same file, its next save is refused as stale, which is the safe direction.
+- Lowering `backfill_years` doesn't delete old data. It only stops fetching further back.
+- Bhavcopy doesn't backfill years on its own (NSE rate limits). Raise `backfill_sessions` and let `max_sessions_per_run` spread the load.
+- **Weekdays behind** on the Run state tab counts market holidays as weekdays.
+
+The design: [`docs/NEW_PLAN_06_CONFIG_STORE.md`](docs/NEW_PLAN_06_CONFIG_STORE.md).
 
 ---
 
@@ -488,10 +559,10 @@ Start them with `jupyter lab`.
 | Path | What's in it |
 |------|--------------|
 | `run_pipeline.py` | The single entry point: Bronze → Silver → Gold → (train) → QA |
-| `config/` | `settings.py` (all settings come from `.env`), `spark_config.py` (Delta read/write/merge for both engines), `resources.py` (Spark sizing per machine) |
-| `etl/` | One module per ingest source, the Silver and Gold transforms, QA checks |
+| `config/` | `settings.py` (machine settings from `.env`), `store.py` (the config store: checked JSON files, history, run state), `defaults/` (the first universe, ingestion and scoring files), `spark_config.py` (Delta read/write/merge for both engines), `resources.py` (Spark sizing per machine) |
+| `etl/` | One module per ingest source, the Silver and Gold transforms, QA checks, `run_state.py` (what each run fetches next) |
 | `models/` | The return model and training |
-| `scripts/` | `check_sources`, `spark_smoke_test`, `delta_maintenance` |
+| `scripts/` | `check_sources`, `spark_smoke_test`, `delta_maintenance`, `run_state` (reset or rebuild the run state) |
 | `jobrunner/` | The job app: FastAPI, HTMX templates, black/gold/silver theme, queue, scheduler, pipelines, notebooks, SQL editor |
 | `workspace/` | Code that runs inside notebooks and the SQL editor's kernel: the lazy `spark`, `%%sql`, table names, the example notebook |
 | `docker/`, `deploy/casaos/` | The image and the compose stack (server, Windows laptop, Linux PC), with an `.env` template for each |
@@ -507,16 +578,15 @@ The main settings are below. The full lists are in [`.env.example`](.env.example
 |---------|---------|--------------|
 | `DELTA_WAREHOUSE_PATH` | `./delta_warehouse` | Where the Delta tables live |
 | `DELTA_ENGINE` | `deltalake` | `spark` on the server, `deltalake` on the PC |
-| `TRACKED_TICKERS` | Nifty 50 + `^NSEI` | Comma-separated Yahoo tickers |
-| `TRACKED_MF_SCHEMES` | 8 AMFI schemes | Comma-separated scheme codes |
+| `CONFIG_STORE_PATH` | `./config_store` (`/data/config` in Docker) | Where the config store lives: the stocks, funds and backfill years are there now, not in `.env` ([Config and run state](#config-and-run-state)) |
 | `NEWSAPI_KEY`, `FMP_KEY` | empty | Optional API keys |
-| `GOOGLE_NEWS_RSS_ENABLED` | `true` | Per-ticker Google News |
 | `JOBRUNNER_USERNAME` | `admin` | The admin's user name for the job app (Docker only) |
 | `JOBRUNNER_PASSWORD`, `JOBRUNNER_SECRET_KEY` | — | The admin's password and the key that signs sessions (Docker only; required there) |
 | `FINAIMINE_PROFILE` | `auto` | Docker: Spark sizes for this machine: `server-12g`, `laptop-32g` or `auto` ([Resources and sizing](#resources-and-sizing)) |
 | `FINAIMINE_CPUS`, `FINAIMINE_MEMORY` | measured | Docker, `auto` only: how much FinAiMine may use in total |
 | `FINAIMINE_WAREHOUSE_DIR`, `FINAIMINE_STATE_DIR` | Docker volumes | Docker: host folders for the tables and the job state |
 | `FINAIMINE_NOTEBOOKS_DIR` | the repo's `notebooks/` | Docker: the host folder for your notebooks ([Workspace](#workspace-notebooks-sql-editor-and-pipelines)) |
+| `FINAIMINE_CONFIG_DIR` | a Docker volume | Docker: the host folder for the config store |
 | `INTERACTIVE_SPARK_CORES`, `INTERACTIVE_SPARK_MEMORY` | from the profile | Docker: the local Spark of each notebook and of the SQL editor |
 | `JOBRUNNER_SQL_IDLE_MIN`, `JOBRUNNER_SQL_TIMEOUT_S`, `JOBRUNNER_SQL_MAX_ROWS` | `20`, `300`, `1000` | Docker: when the SQL engine stops, how long a query may run, how many rows are shown |
 | `APP_UID`, `APP_GID` | `1000` | Docker build: the user the containers run as (match your Linux user) |
@@ -531,5 +601,5 @@ The main settings are below. The full lists are in [`.env.example`](.env.example
 | [`docs/NEW_PLAN_03_JOB_RUNNER_UI.md`](docs/NEW_PLAN_03_JOB_RUNNER_UI.md) | The job app (implemented) |
 | [`docs/NEW_PLAN_04_WORKSPACE.md`](docs/NEW_PLAN_04_WORKSPACE.md) | Workspace: notebooks, SQL editor, catalog, pipelines (implemented) |
 | [`docs/NEW_PLAN_05_USERS_AND_ROLES.md`](docs/NEW_PLAN_05_USERS_AND_ROLES.md) | Usernames, an admin from `.env`, admin-managed users with roles (implemented) |
-| [`docs/NEW_PLAN_06_CONFIG_STORE.md`](docs/NEW_PLAN_06_CONFIG_STORE.md) | Stocks, funds, backfill years and scoring weights as JSON files in a shared folder; each ingest continues from its last loaded date; Config page and config API (planned) |
+| [`docs/NEW_PLAN_06_CONFIG_STORE.md`](docs/NEW_PLAN_06_CONFIG_STORE.md) | Stocks, funds, backfill years and scoring weights as JSON files in a shared folder; each ingest continues from its last loaded date; Config page and config API (implemented) |
 | `docs/plan.md`, `docs/INDIAN_STOCKS_DELTA_PLAN.md`, `docs/PYSPARK_JUPYTERLAB_SETUP_PLAN.md` | Older plans, kept for history; don't follow them for table names, the Spark catalog class or the model target |

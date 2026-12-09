@@ -1,6 +1,6 @@
 # FinAiMine Config Store — Implementation Plan
 
-> 🆕 **NEW PLAN** · Status: **planned** (2026-12-09) · Order: 01 → 03 → 04 → 05 → **06**
+> 🆕 **NEW PLAN** · Status: **implemented** (2026-12-09; progress and rulings in [`NEW_PLAN_06_PROGRESS.md`](NEW_PLAN_06_PROGRESS.md)) · Order: 01 → 03 → 04 → 05 → **06**
 >
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax for tracking. Every task ends with a test run and a commit.
 
