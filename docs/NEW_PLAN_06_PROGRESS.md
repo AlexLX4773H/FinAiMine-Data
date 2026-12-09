@@ -26,7 +26,7 @@ Status: ✅ done · 🔄 in progress · ⏳ pending
 | 6 | Config page | ✅ done | `feat(config): Config page to view and edit…` | full suite: 901 passed, 15 skipped |
 | 7 | API tokens and the config API | ✅ done | `feat(api): config and run-state API with admin-issued API tokens` | full suite: 946 passed, 15 skipped |
 | 8 | Docs | ✅ done | `docs(config): config store, run state and config API` | deploy tests: 32 passed; full suite at task-done |
-| 9 | End-to-end check in Docker (needs the Docker stack; done by hand or in a session with Docker) | 🔄 step 1 partly done | `fix(tests): …` | Linux tests in a throwaway container: 961 passed, 1 failed (a flaky test that was already there, see Rulings). Spark tests and steps 2–5 need the running stack: not done yet |
+| 9 | End-to-end check in Docker | ✅ done | `docs(config): …` | Your stack rebuilt and recreated; container suite with Spark: 985 passed. Upgrade, new-key, API and resource checks pass on real data (see Rulings) |
 | — | Final whole-branch review | ✅ done (self-review) | `fix(etl): …` | One Important finding fixed (a broken state file blocked its own repair); four Minor findings deferred (see Rulings). Suite: 952 passed, 15 skipped |
 
 ## Rulings
@@ -74,6 +74,16 @@ Decisions made during the build where the plan was silent or wrong. Each one say
   - The API's `PUT` reads the whole body before checking its size; it could check `Content-Length` first.
   - If only the backward window fails while the forward one loads, `covered_from` still moves back to `wanted_start`, so those older years aren't retried unless you reset the key.
 - **Final review, set aside (out of scope in the plan):** computing the score, form editors, CORS, deleting data when `backfill_years` goes down.
+- **Task 9, the rest of the check (2026-12-09, run on your stack with your OK):**
+  - Step 1: images rebuilt, containers recreated, all healthy. The app database went to version 3 with all 10 runs kept (a copy from before is at `/data/state/jobrunner.db.pre-config-store.bak`). Container suite with Spark: 985 passed.
+  - Step 2: the first Full pipeline run built each source's state from Bronze (prices 50 keys, bhavcopy 1, mutual funds 8) and fetched `2026-12-04 to 2026-12-09` for 50 tickers. Two one-off fills: `DRREDDY.NS`, whose Bronze history began 2026-11-26, got its 5 years; the mutual funds got 5 years of NAV history. `TATAMOTORS.NS` returns nothing from Yahoo, so it's listed under "No rows for" and the others carried on.
+  - Step 3: `RELIANCE.NS` was reset through the API (the app queued and ran `reset_state`), and `TATAMOTORS.NS` was turned off through the API. The next Prices run took 50 tickers, fetched 5 years for RELIANCE and only the overlap for the other 49. `universe.json` was then restored through the API.
+  - Step 4: contributor GET 200 with ETag; stale `PUT` 412; reader `PUT` 403; a token on the Jobs page 303 to login; an unknown or revoked token 401. The two test tokens were revoked and deleted.
+  - Step 5: still five containers; idle memory about 1.23 GB, against 1.49 GB before.
+- **Task 9, runs started from the command line:** the Full pipeline and Prices runs were started inside the jobs container (through its entrypoint, without the login secrets), and the test tokens were made with `tokens.create`, not the Users page. **Why:** the Jobs and Users pages need the admin login, and I don't handle your password. **Cost if wrong:** those two runs aren't in the Runs list (the reset is), and the Users-page form wasn't used live; its tests cover it.
+- **Task 9, step 3 without a new stock:** instead of adding a stock, I reset an existing one and turned off a dead one, then restored the file. **Why:** a new stock would put 5 years of a stock you didn't pick into Bronze, and Silver and Gold carry it from then on. The reset key goes through the same "no state, so the full window" rule. **Cost if wrong:** adding a stock on the Config page wasn't tried in a browser.
+- **Task 9, `.env` left alone:** my edit to `deploy/casaos/.env` was blocked, so it still lacks `FINAIMINE_CONFIG_DIR` and still has `GOOGLE_NEWS_RSS_ENABLED=true` (ignored, one warning a run). The config files live in the Docker volume `finaimine_finaimine-config` until you add `FINAIMINE_CONFIG_DIR=C:/FinAiMine/config` and run `docker compose up -d`. **Cost if wrong:** after that switch the folder starts from the defaults and the state is rebuilt from Bronze (no refetch); the volume's run records and history stay behind unless copied.
+- **Task 9, found (already there before this branch):** the README's "Run a job from the command line" (`docker exec … python run_pipeline.py`) fails with `ValueError: invalid literal for int()` when `.env` leaves `SPARK_SHUFFLE_PARTITIONS` blank, because `docker exec` skips the entrypoint that fills in the Spark sizing. Going through `sh /app/docker/entrypoint.sh` works. Not fixed here.
 
 ## Notes
 
