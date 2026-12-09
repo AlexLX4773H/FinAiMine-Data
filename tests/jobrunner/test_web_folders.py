@@ -15,7 +15,7 @@ def test_jobs_page_has_no_pipelines_group(logged_in):
 
 def test_pipelines_page_lists_builtin_pipelines(logged_in):
     page = logged_in.get("/pipelines").text
-    for title in ("Full pipeline (incremental)", "Full pipeline + train models", "Backfill 5 years"):
+    for title in ("Full pipeline (incremental)", "Full pipeline + train models", "Backfill (configured years)"):
         assert title in page
 
 
@@ -40,7 +40,7 @@ def test_jobs_partial_renders_whole_table_for_polling(logged_in):
 def test_run_from_pipelines_page_returns_pipeline_table(logged_in):
     r = logged_in.post("/jobs/pipeline_daily/run?view=pipelines",
                        headers={"X-CSRF-Token": logged_in.csrf, "HX-Request": "true", "HX-Target": "job-table"})
-    assert r.status_code == 200 and "Backfill 5 years" in r.text and "Prices (yfinance)" not in r.text
+    assert r.status_code == 200 and "Backfill (configured years)" in r.text and "Prices (yfinance)" not in r.text
 
 
 def test_tables_page_groups_tables_by_layer(logged_in):
@@ -55,3 +55,11 @@ def test_sidebar_has_sections(logged_in):
         assert f'<div class="nav-label">{label}</div>' in page
     assert 'href="/pipelines"' in page
     assert 'href="/storage/warehouse"' in page and 'href="/storage/notebooks"' in page
+
+
+def test_reset_state_options_offer_the_windowed_sources(logged_in):
+    page = logged_in.get("/").text
+    assert '<select name="source"' in page
+    for source in ("prices", "bhavcopy", "mutual_funds"):
+        assert f'<option value="{source}">' in page
+    assert 'name="keys"' in page

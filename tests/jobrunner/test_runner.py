@@ -37,6 +37,7 @@ FAKE = {
     "fail3": JobSpec("fail3", "Test", "Fail", "", ("python", "-c", "import sys; sys.exit(3)"), (), 1),
     "sleepy": JobSpec("sleepy", "Test", "Sleepy", "", ("python", "-c", "import time; time.sleep(60)"), (), 1),
     "showenv": JobSpec("showenv", "Test", "Env", "", ("python", "-c", "import os; print(os.environ.get('JOBRUNNER_SECRET_KEY', 'absent'), flush=True)"), (), 1),
+    "showrunid": JobSpec("showrunid", "Test", "Run id", "", ("python", "-c", "import os; print('run-id=' + os.environ.get('FINAIMINE_JOB_RUN_ID', 'absent'), flush=True)"), (), 1),
     "slow": JobSpec("slow", "Test", "Slow", "", ("python", "-c", "import time; time.sleep(60)"), (), 0.05),
 }
 
@@ -68,6 +69,13 @@ async def test_job_child_cannot_see_the_secret(queue, db, monkeypatch):
     log = Path(db.get_run(r).log_path).read_text(encoding="utf-8")
     assert db.get_run(r).status == "SUCCEEDED"
     assert "absent" in log and "hunter2-the-secret" not in log
+
+
+async def test_job_child_gets_its_run_id(queue, db):
+    r = queue.enqueue("showrunid", {}, "manual")
+    await wait_done(db, r)
+    log = Path(db.get_run(r).log_path).read_text(encoding="utf-8")
+    assert f"run-id={r}" in log
 
 
 async def test_nonzero_exit_marks_failed(queue, db):

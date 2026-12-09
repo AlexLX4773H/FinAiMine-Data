@@ -307,7 +307,8 @@ class RunQueue:
                 log.write(f"# run={run.id} job={run.job_id} trigger={run.trigger} params={params} "
                           f"started={utc_now_iso()}\n")
                 log.flush()
-                env = {**child_env(), "PYTHONUNBUFFERED": "1", **self.env}
+                # FINAIMINE_JOB_RUN_ID lets the job's run state link back to /runs/<id>.
+                env = {**child_env(), "PYTHONUNBUFFERED": "1", **self.env, "FINAIMINE_JOB_RUN_ID": run.id}
                 try:
                     proc = await asyncio.create_subprocess_exec(
                         *argv, cwd=str(self.settings.repo_dir), stdout=log,

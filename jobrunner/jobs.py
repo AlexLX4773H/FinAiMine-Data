@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from config.store import WINDOWED_SOURCES
+
 LOCK_BUSY_EXIT_CODE = 75  # flock --conflict-exit-code: another write job holds the lock
 PIPELINE_GROUP = "Pipelines"  # shown on the Pipelines tab, not the Jobs page
 
@@ -29,14 +31,15 @@ _PIPELINE = ("python", "run_pipeline.py")
 
 JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
     JobSpec("pipeline_daily", "Pipelines", "Full pipeline (incremental)",
-            "Bronze → Silver → Gold → QA for the tracked tickers; prices fetch the last 10 days.",
+            "Bronze → Silver → Gold → QA for the tracked tickers; prices continue from each ticker's "
+            "last loaded date.",
             _PIPELINE, ("tickers", "skip_news", "period"), 120),
     JobSpec("pipeline_train", "Pipelines", "Full pipeline + train models",
             "The full pipeline, then retrain the return models and append predictions.",
             _PIPELINE + ("--train",), ("tickers", "skip_news"), 180),
-    JobSpec("backfill_5y", "Pipelines", "Backfill 5 years",
-            "The full pipeline with 5 years of price history.",
-            _PIPELINE + ("--period", "5y"), ("tickers", "skip_news"), 240),
+    JobSpec("backfill_5y", "Pipelines", "Backfill (configured years)",
+            "The full pipeline, fetching every stock and fund from backfill_years in ingestion.json.",
+            _PIPELINE + ("--backfill",), ("tickers", "skip_news"), 240),
     JobSpec("ingest_prices", "Ingest", "Prices (yfinance)",
             "Daily OHLCV for the tracked tickers into bronze/prices.",
             ("python", "-m", "etl.ingest_prices"), (), 30),
@@ -73,6 +76,12 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
     JobSpec("delta_maintenance", "Maintenance", "Delta maintenance (OPTIMIZE + VACUUM)",
             "Compact small files, then remove files older than 7 days.",
             ("python", "-m", "scripts.delta_maintenance"), (), 60, "scripts/delta_maintenance.py"),
+    JobSpec("reset_state", "Maintenance", "Reset last loaded dates",
+            "Forget the last loaded date of some stocks or funds; the next run fetches them from the configured "
+            "start.", ("python", "-m", "scripts.run_state", "reset"), ("source", "keys"), 5),
+    JobSpec("rebuild_state", "Maintenance", "Rebuild run state from tables",
+            "Read the first and last date of every stock and fund from the Bronze tables into the run state.",
+            ("python", "-m", "scripts.run_state", "rebuild"), ("source",), 30),
     JobSpec("create_bronze_tables", "Schema", "Create Bronze tables (Spark SQL)",
             "Drop and recreate all Bronze Delta tables with their Spark SQL schema.",
             ("python", "-m", "etl.create_bronze_tables"), ("backup_before", "restore_after"), 15),
@@ -104,6 +113,7 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
 
 _TICKERS_RE = re.compile(r"^[A-Z0-9&^.\-]{1,20}(,[A-Z0-9&^.\-]{1,20}){0,99}$")
 _PERIOD_RE = re.compile(r"^(\d{1,2}(d|mo|y)|max)$")
+_REQUIRED = {"reset_state": ("source", "keys")}  # a run without these could only fail
 _TRUE = {"on", "true", "1"}
 
 
@@ -173,10 +183,13 @@ def validate_params(job_id: str, params: Mapping[str, str]) -> Dict[str, str]:
             continue
         if key not in spec.params:
             raise ValueError(f"parameter not allowed for {job_id}: {key}")
-        if key == "tickers":
+        if key in ("tickers", "keys"):  # keys (tickers, scheme codes, NSE) follow the tickers rule
             value = re.sub(r"\s*,\s*", ",", value).upper()
             if not _TICKERS_RE.match(value):
-                raise ValueError("invalid tickers")
+                raise ValueError(f"invalid {key}")
+        elif key == "source":
+            if value not in WINDOWED_SOURCES:
+                raise ValueError("invalid source")
         elif key == "period":
             if not _PERIOD_RE.match(value):
                 raise ValueError("invalid period")
@@ -184,6 +197,9 @@ def validate_params(job_id: str, params: Mapping[str, str]) -> Dict[str, str]:
             if value.lower() not in _TRUE:
                 continue
         clean[key] = value
+    missing = [key for key in _REQUIRED.get(job_id, ()) if key not in clean]
+    if missing:
+        raise ValueError(f"{job_id} needs: {', '.join(missing)}")
     return clean
 
 
@@ -207,4 +223,8 @@ def build_argv(job_id: str, params: Mapping[str, str], lock_path: Path, lock_wai
         flags.append("--backup-before")
     if "restore_after" in clean:
         flags.append("--restore-after")
+    if "source" in clean:
+        flags += ["--source", clean["source"]]
+    if "keys" in clean:
+        flags += ["--keys", clean["keys"]]
     return [*flock_prefix(lock_path, lock_wait_s), *spec.argv, *flags]

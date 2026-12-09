@@ -35,6 +35,15 @@
         {% if 'period' in spec.params %}
         <label>Period <input name="period" placeholder="10d · 1mo · 5y · max" size="10"></label>
         {% endif %}
+        {% if 'source' in spec.params %}
+        <label>Source <select name="source">
+          {%- if 'keys' not in spec.params %}<option value="">All sources</option>{% endif %}
+          {%- for source in windowed_sources %}<option value="{{ source }}">{{ source }}</option>{% endfor -%}
+        </select></label>
+        {% endif %}
+        {% if 'keys' in spec.params %}
+        <label>Keys <input name="keys" placeholder="TCS.NS,INFY.NS · 119551 · NSE" autocomplete="off" spellcheck="false"></label>
+        {% endif %}
         {% if 'skip_news' in spec.params %}
         <label class="check"><input type="checkbox" name="skip_news" value="on"> Skip news</label>
         {% endif %}

@@ -242,7 +242,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                                  job_notebook=lambda spec: inspect_job(spec, settings.repo_dir),
                                  links={"master": settings.link_master, "history": settings.link_history,
                                         "live": settings.link_live},
-                                 role_label=lambda role: ROLE_LABELS[role])
+                                 role_label=lambda role: ROLE_LABELS[role], windowed_sources=store.WINDOWED_SOURCES)
     limiter = LoginRateLimiter()
     users = app.state.users = Users(db, settings)
     need = make_need(users)

@@ -51,7 +51,7 @@ def test_catalog_matches_plan_order():
         "pipeline_daily", "pipeline_train", "backfill_5y", "ingest_prices", "ingest_bhavcopy",
         "ingest_news", "ingest_fundamentals", "ingest_mutual_funds", "transform_silver",
         "transform_gold", "train_models", "qa_checks", "check_sources", "spark_smoke_test",
-        "delta_maintenance", "create_bronze_tables", "create_silver_tables", "create_gold_tables",
+        "delta_maintenance", "reset_state", "rebuild_state", "create_bronze_tables", "create_silver_tables", "create_gold_tables",
         "backup_bronze_tables", "backup_silver_tables", "backup_gold_tables",
         "restore_bronze_tables", "restore_silver_tables", "restore_gold_tables",
     ]
@@ -74,3 +74,52 @@ def test_build_argv_schema_and_backup_jobs(tmp_path):
         "flock", "--wait", "600", "--conflict-exit-code", "75", str(lock),
         "python", "-m", "etl.restore_tables", "--layer", "gold",
     ]
+
+
+LOCK_PREFIX_LEN = 6  # flock --wait N --conflict-exit-code 75 <lock>
+
+
+def test_reset_state_argv(tmp_path):
+    argv = build_argv("reset_state", {"source": "prices", "keys": "tcs.ns, INFY.NS"}, tmp_path / "w.lock", 600)
+    assert argv[LOCK_PREFIX_LEN:] == ["python", "-m", "scripts.run_state", "reset",
+                                      "--source", "prices", "--keys", "TCS.NS,INFY.NS"]
+
+
+def test_rebuild_state_takes_an_optional_source(tmp_path):
+    lock = tmp_path / "w.lock"
+    assert build_argv("rebuild_state", {}, lock, 600)[LOCK_PREFIX_LEN:] == ["python", "-m", "scripts.run_state", "rebuild"]
+    assert build_argv("rebuild_state", {"source": "bhavcopy"}, lock, 600)[-2:] == ["--source", "bhavcopy"]
+
+
+@pytest.mark.parametrize("bad", ["news", "PRICES", "prices;ls", "../prices"])
+def test_unknown_source_refused(bad):
+    with pytest.raises(ValueError, match="invalid source"):
+        validate_params("reset_state", {"source": bad, "keys": "TCS.NS"})
+
+
+@pytest.mark.parametrize("bad", ["TCS.NS INFY.NS", "a/b", "../x", "X" * 21])
+def test_bad_keys_refused(bad):
+    with pytest.raises(ValueError, match="invalid keys"):
+        validate_params("reset_state", {"source": "prices", "keys": bad})
+
+
+def test_scheme_codes_and_the_market_key_are_valid_keys():
+    assert validate_params("reset_state", {"source": "mutual_funds", "keys": "119551,120503"})["keys"] == "119551,120503"
+    assert validate_params("reset_state", {"source": "bhavcopy", "keys": "nse"})["keys"] == "NSE"
+
+
+def test_backfill_job_uses_the_configured_years(tmp_path):
+    argv = build_argv("backfill_5y", {"skip_news": "on"}, tmp_path / "w.lock", 600)
+    assert "--backfill" in argv and "--period" not in argv
+    assert JOBS["backfill_5y"].title == "Backfill (configured years)"
+    assert "backfill_years" in JOBS["backfill_5y"].description
+
+
+def test_daily_pipeline_description_says_prices_continue():
+    assert "last loaded date" in JOBS["pipeline_daily"].description
+
+
+@pytest.mark.parametrize("params", [{}, {"source": "prices"}, {"keys": "TCS.NS"}])
+def test_reset_state_needs_a_source_and_keys(params):
+    with pytest.raises(ValueError, match="reset_state needs"):
+        validate_params("reset_state", params)

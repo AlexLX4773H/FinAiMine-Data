@@ -21,7 +21,7 @@ Status: ✅ done · 🔄 in progress · ⏳ pending
 | 1 | The store: models, load, save, seeding | ✅ done | `feat(config): JSON config store…` | full suite: 803 passed, 14 skipped |
 | 2 | Run state: windows, results, bootstrap | ✅ done | `feat(etl): plan fetch windows from run state…` | full suite (see ledger) |
 | 3 | Ingests and the pipeline use the store | ✅ done | `feat(etl): ingests fetch from each key's last loaded date…` | full suite: 850 passed, 14 skipped; two real runs (2nd fetched prices 2026-12-04 → 12-09, 4 bhavcopy sessions) |
-| 4 | Jobs: reset and rebuild the run state; backfill from config | ⏳ pending | | |
+| 4 | Jobs: reset and rebuild the run state; backfill from config | ✅ done | `feat(jobs): reset and rebuild run state…` | full suite: 872 passed, 15 skipped (runner test is Linux-only) |
 | 5 | The config folder in every container | ⏳ pending | | |
 | 6 | Config page | ⏳ pending | | |
 | 7 | API tokens and the config API | ⏳ pending | | |
@@ -47,6 +47,9 @@ Decisions made during the build where the plan was silent or wrong. Each one say
 - **Task 3, `loaded_ranges`:** this helper was written in Task 2 without a test, so it was taken out there and re-added test-first in Task 3. **Cost if wrong:** none.
 - **Task 3, upgrade test data:** the bootstrap test's first price row is now 2021-06-01, before `wanted_start`. With a later first row the code correctly fetches the missing day backwards, which is right but wasn't what the test meant to show. **Cost if wrong:** none; it's test data.
 - **Task 3, the "set but ignored" warning:** each old env var (`TRACKED_TICKERS`, `TRACKED_MF_SCHEMES`, `GOOGLE_NEWS_RSS_ENABLED`) is warned about once per process, and not at all in the run where seeding just used its value. **Why:** the first real run logged the same warning four times, once right after the value had been taken. **Cost if wrong:** someone who misses the single line keeps a stale line in `.env`; it does nothing.
+- **Task 4, `reset_state` needs its parameters:** the job is refused (HTTP 400, or when saving a schedule or pipeline step) unless it has both `source` and `keys`. **Why:** without them a plain **Run** click or a schedule would start a job that can only fail. **Cost if wrong:** none.
+- **Task 4, the Jobs page form:** the **Options** form gets a **Source** list and a **Keys** field, so the two new jobs can be run from the Jobs page before the Config page exists (Task 6). The brief didn't list the template. **Cost if wrong:** one small template block.
+- **Task 4, resetting a source that has no state file yet:** `reset` first builds the state from the Bronze table, then removes the keys. **Why:** otherwise it would write a near-empty file, and every other stock would refetch the full backfill on the next run. **Cost if wrong:** a reset reads one Bronze table.
 
 ## Notes
 
