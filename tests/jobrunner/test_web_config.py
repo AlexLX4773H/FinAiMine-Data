@@ -209,3 +209,13 @@ def test_saved_text_keeps_lf_line_endings(client_as):
     new, tag = _edited("ingestion", '"backfill_years": 5', '"backfill_years": 6')
     assert _post(c, "/config/ingestion", {"text": new.replace("\n", "\r\n"), "etag": tag}).status_code == 200
     assert b"\r\n" not in (store.root() / "ingestion.json").read_bytes()
+
+
+def test_state_tab_says_how_to_fix_a_broken_state_file(client_as):
+    folder = store.root() / "state"
+    folder.mkdir(parents=True, exist_ok=True)
+    for source in ("prices", "news"):
+        (folder / f"{source}.json").write_text("{broken", encoding="utf-8")
+    page = _text(client_as("reader").get("/config?tab=state"))
+    assert 'run the job "Rebuild run state from tables"' in page
+    assert "The next successful run of news replaces it." in page

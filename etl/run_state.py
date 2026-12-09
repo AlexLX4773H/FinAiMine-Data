@@ -3,7 +3,8 @@ Run state (NEW_PLAN_06 D5): which date windows each stock, fund or market still 
 
 The planning functions are pure. The I/O helpers (load_or_bootstrap, bootstrap, recording) write
 state/<source>.json, so only job processes, which hold the writer lock, call them. The web app reads the state
-through config.store and never imports this module (it reaches pyspark through config.spark_config).
+through config.store and uses only today_ist and wanted_start from here (config.spark_config, imported below,
+loads pyspark only inside its Spark functions).
 """
 
 import logging
@@ -18,7 +19,7 @@ import pandas as pd
 
 from config import settings, store
 from config.spark_config import read_delta_table
-from config.store import Attempt, KeyRange, RunMark, SourceState
+from config.store import Attempt, ConfigError, KeyRange, RunMark, SourceState
 
 logger = logging.getLogger(__name__)
 
@@ -149,14 +150,35 @@ def bootstrap_from_frame(df: pd.DataFrame, key_col: str, date_col: str) -> Dict[
 
 
 # ------------------------------------------------------------------ I/O (jobs only)
+REBUILD_HINT = "fix the file, or run the job \"Rebuild run state from tables\""
+
+
+def _load_or_fresh(source: str) -> SourceState:
+    """The source's state, or a new one (with a warning) when its file is broken: used where the file's run
+    records are all that would be lost, never to decide what to fetch."""
+    try:
+        return store.load_state(source)
+    except ConfigError as e:
+        logger.warning("Replacing the broken state/%s.json (%s).", source, e)
+        return SourceState(source=source)
+
+
+def _load_for_record(source: str, keys_known: bool) -> SourceState:
+    """The state a step's result is written into. A broken file of a source that loads by date is replaced only
+    when the step brings the full new key map; otherwise it stays (and stops runs) rather than lose its dates."""
+    if source in BOOTSTRAP and not keys_known:
+        return store.load_state(source)
+    return _load_or_fresh(source)
+
+
 def bootstrap(source: str, write: bool = True) -> SourceState:
-    """Rebuild a windowed source's keys from its Bronze table, keeping its run records."""
+    """Rebuild a windowed source's keys from its Bronze table, keeping its run records (unless the file is broken)."""
     table_key, key_col, date_col = BOOTSTRAP[source]
     df = read_delta_table(settings.TABLE_PATHS[table_key])
     if key_col is None and not df.empty:
         df = df.assign(_market=BHAVCOPY_KEY)
     keys = bootstrap_from_frame(df, key_col or "_market", date_col)
-    state = store.load_state(source)
+    state = _load_or_fresh(source)
     state.keys = keys
     if write:
         store.save_state(source, state)
@@ -168,7 +190,10 @@ def load_or_bootstrap(source: str) -> SourceState:
     """A source's state. With no state file yet, it is built from the Bronze table first (an upgrade must not
     refetch years of history). An existing file is never rebuilt, even an empty one: that is a reset."""
     if store.has_state(source) or source not in BOOTSTRAP:
-        return store.load_state(source)
+        try:
+            return store.load_state(source)
+        except ConfigError as e:  # never guess the dates: a wrong guess refetches years, or skips them
+            raise ConfigError(f"{e} ({REBUILD_HINT})", e.name, e.errors) from None
     state = bootstrap(source, write=False)
     if state.keys:
         store.save_state(source, state)
@@ -202,14 +227,14 @@ def recording(source: str, run_id: str) -> Iterator[Recording]:
         yield rec
     except Exception as e:
         try:
-            state = store.load_state(source)
+            state = _load_for_record(source, keys_known=False)
             state.last_attempt = Attempt(run_id=run_id, job_run_id=job_run_id, finished_at=_now(), status="failed",
                                          error=_first_line(e))
             store.save_state(source, state)
         except Exception:
             logger.exception("Could not record the failure of %s in its run state.", source)
         raise
-    state = store.load_state(source)
+    state = _load_for_record(source, keys_known=rec.keys is not None)
     if rec.keys is not None:
         state.keys = rec.keys
     now = _now()

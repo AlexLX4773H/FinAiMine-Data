@@ -442,6 +442,7 @@ The three files are created from `config/defaults/` (the Nifty 50, `^NSEI` and 8
 - Bhavcopy starts with `backfill_sessions` sessions, then fills the missing weekdays oldest first, at most `max_sessions_per_run` per run.
 - **Backfill (configured years)** (`run_pipeline.py --backfill`) fetches every key from `backfill_years` again. `--period 1mo` still works and still records the dates.
 - After an upgrade, the first run reads each key's dates from the Bronze tables, so nothing is downloaded again. **Rebuild run state from tables** (a Maintenance job) does the same by hand; **Reset last loaded dates** forgets some keys.
+- A broken `state/` file (bad JSON from a hand edit) stops the ingest of prices, bhavcopy or mutual funds rather than guess its dates. Fix the file, or run **Rebuild run state from tables**. Other sources replace a broken file on their next successful run.
 
 **Known limits:**
 - A hand edit over SMB or in CasaOS Files is last-writer-wins. If the Config page is open on the same file, its next save is refused as stale, which is the safe direction.

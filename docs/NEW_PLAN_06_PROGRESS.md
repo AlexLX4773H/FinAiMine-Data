@@ -27,7 +27,7 @@ Status: ✅ done · 🔄 in progress · ⏳ pending
 | 7 | API tokens and the config API | ✅ done | `feat(api): config and run-state API with admin-issued API tokens` | full suite: 946 passed, 15 skipped |
 | 8 | Docs | ✅ done | `docs(config): config store, run state and config API` | deploy tests: 32 passed; full suite at task-done |
 | 9 | End-to-end check in Docker (needs the Docker stack; done by hand or in a session with Docker) | 🔄 step 1 partly done | `fix(tests): …` | Linux tests in a throwaway container: 961 passed, 1 failed (a flaky test that was already there, see Rulings). Spark tests and steps 2–5 need the running stack: not done yet |
-| — | Final whole-branch review | ⏳ pending | | |
+| — | Final whole-branch review | ✅ done (self-review) | `fix(etl): …` | One Important finding fixed (a broken state file blocked its own repair); four Minor findings deferred (see Rulings). Suite: 952 passed, 15 skipped |
 
 ## Rulings
 
@@ -66,6 +66,14 @@ Decisions made during the build where the plan was silent or wrong. Each one say
 - **Task 9, how far it went:** the branch's image was built under a separate tag (`finaimine-data:config-store-check`) and the test suite ran in a throwaway container with no network and no mounts. The running stack and its data in `C:\FinAiMine` were left alone. The Spark tests (they need the cluster and write a temporary folder into the warehouse) and steps 2–5 (they rebuild the running containers, run the pipeline on real data and change the config) are left for you to run or approve. **Cost if wrong:** a problem those steps would find is still unknown.
 - **Task 9, two fixes it found:** the run-state tests built their Bronze tables through Spark inside the image (`DELTA_ENGINE=spark`), which can't work on a test's temporary folder. They now use the `deltalake` engine, as `test_transforms.py` already did. And `config_store/` is now in `.dockerignore`, so your local lists and run state aren't copied into the image. **Cost if wrong:** none.
 - **Task 9, a flaky test that was already there:** `tests/workspace/test_catalog.py::test_register_tables_refreshes_when_commit_zero_changes` failed once in the container and passes alone. `register_tables` remembers sessions by `id(spark)`, and a new fake session can get a freed one's id. This branch doesn't touch `workspace/`, so it's left alone. **Cost if wrong:** an occasional red run in Docker until it's fixed.
+- **Final review, who reviewed:** I reviewed the whole branch myself; no fresh reviewer was asked. A self-review shares the author's blind spots. **Cost if wrong:** a problem a fresh reader would catch is still there.
+- **Final review, fixed — a broken state file blocked its own repair:** a hand edit that broke `state/prices.json` (or bhavcopy, mutual funds) made every ingest fail, and **Rebuild run state from tables** failed too, because it read the broken file first. Now the rebuild replaces a broken file, the ingest stops with a message naming the fix (it never guesses dates), a failed step never swaps a broken file for one with no dates, and other sources replace a broken file on their next success. The Run state tab says the same. **Cost if wrong:** none.
+- **Final review, deferred (minor):**
+  - Building the state from Bronze reads the whole table; bhavcopy grows by about 3,500 rows a session, so a rebuild gets slower over the years.
+  - Bhavcopy stops moving forward if 30 planned sessions in a row return no rows (a long NSE outage); a **Reset last loaded dates** on `market` gets it going.
+  - The API's `PUT` reads the whole body before checking its size; it could check `Content-Length` first.
+  - If only the backward window fails while the forward one loads, `covered_from` still moves back to `wanted_start`, so those older years aren't retried unless you reset the key.
+- **Final review, set aside (out of scope in the plan):** computing the score, form editors, CORS, deleting data when `backfill_years` goes down.
 
 ## Notes
 

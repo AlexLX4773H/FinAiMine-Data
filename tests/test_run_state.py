@@ -201,3 +201,39 @@ def test_recording_a_failure_keeps_keys_and_raises_again(cfg):
     st = store.load_state("prices")
     assert st.keys == KNOWN and st.last_success is None
     assert st.last_attempt.status == "failed" and st.last_attempt.error == "RuntimeError: boom"
+
+
+def _break_state(source):
+    folder = store.root() / "state"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{source}.json").write_text("{broken", encoding="utf-8")
+
+
+def test_rebuild_replaces_a_broken_state_file(cfg):
+    _bronze_prices(cfg)
+    _break_state("prices")
+    rebuilt = run_state.bootstrap("prices", write=True)
+    assert rebuilt.keys == {"TCS.NS": KeyRange(covered_from=date(2021, 12, 10), last_date=date(2026, 12, 8))}
+    assert store.load_state("prices").keys == rebuilt.keys
+
+
+def test_a_broken_state_file_heals_on_the_next_success(cfg):
+    _break_state("news")
+    with run_state.recording("news", "r1") as rec:
+        rec.rows = 3
+    assert store.load_state("news").last_success.rows == 3
+
+
+def test_a_windowed_ingest_with_a_broken_state_file_stops_and_names_the_fix(cfg):
+    _break_state("prices")
+    with pytest.raises(store.ConfigError, match="Rebuild run state from tables"):
+        run_state.load_or_bootstrap("prices")
+
+
+def test_a_failed_windowed_step_never_swaps_a_broken_file_for_empty_dates(cfg):
+    # An empty key list would read as "reset everything" and refetch years; a broken file stops runs instead.
+    _break_state("prices")
+    with pytest.raises(RuntimeError):
+        with run_state.recording("prices", "r1"):
+            raise RuntimeError("boom")
+    assert (store.root() / "state" / "prices.json").read_text(encoding="utf-8") == "{broken"

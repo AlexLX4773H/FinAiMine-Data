@@ -3,7 +3,8 @@
 <section class="card pad config-source">
   <h2>{{ s.source }}</h2>
   {% if s.error %}
-  <div class="alert" role="alert">state/{{ s.source }}.json has a problem: {{ s.error }}</div>
+  <div class="alert" role="alert">state/{{ s.source }}.json has a problem: {{ s.error }}
+    {% if s.windowed %}Its ingest stops until it's fixed: fix the file, or run the job "Rebuild run state from tables" (Maintenance).{% else %}The next successful run of {{ s.source }} replaces it.{% endif %}</div>
   {% elif st is none %}
   <p class="muted">No runs recorded yet.</p>
   {% else %}
