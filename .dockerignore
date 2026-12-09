@@ -12,6 +12,8 @@ venv
 !**/.env.example
 !**/.env.*.example
 delta_warehouse
+# The local config store (./config_store); containers mount theirs at /data/config.
+config_store
 artifacts
 hadoop
 notebooks

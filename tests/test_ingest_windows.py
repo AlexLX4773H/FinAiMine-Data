@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 import run_pipeline
-from config import store
+from config import spark_config, store
 from config.store import KeyRange, SourceState
 from etl import ingest_bhavcopy, ingest_mutual_funds, ingest_news, ingest_prices, run_state
 from scripts import check_sources
@@ -19,6 +19,8 @@ FIELDS = ["Open", "High", "Low", "Close", "Adj Close", "Volume", "Dividends", "S
 
 @pytest.fixture
 def cfg(load_settings, tmp_path, monkeypatch):
+    # tmp_path is local to this process, so a Spark cluster (DELTA_ENGINE=spark in the image) can't use it.
+    monkeypatch.setattr(spark_config, "DELTA_ENGINE", "deltalake")
     s = load_settings({"CONFIG_STORE_PATH": str(tmp_path / "cfg")})
     monkeypatch.setattr(run_state, "today_ist", lambda: TODAY)
     store.ensure_seeded(env={})

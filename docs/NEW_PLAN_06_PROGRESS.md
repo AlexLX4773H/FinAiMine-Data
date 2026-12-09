@@ -26,7 +26,7 @@ Status: ✅ done · 🔄 in progress · ⏳ pending
 | 6 | Config page | ✅ done | `feat(config): Config page to view and edit…` | full suite: 901 passed, 15 skipped |
 | 7 | API tokens and the config API | ✅ done | `feat(api): config and run-state API with admin-issued API tokens` | full suite: 946 passed, 15 skipped |
 | 8 | Docs | ✅ done | `docs(config): config store, run state and config API` | deploy tests: 32 passed; full suite at task-done |
-| 9 | End-to-end check in Docker (needs the Docker stack; done by hand or in a session with Docker) | ⏳ pending | | |
+| 9 | End-to-end check in Docker (needs the Docker stack; done by hand or in a session with Docker) | 🔄 step 1 partly done | `fix(tests): …` | Linux tests in a throwaway container: 961 passed, 1 failed (a flaky test that was already there, see Rulings). Spark tests and steps 2–5 need the running stack: not done yet |
 | — | Final whole-branch review | ⏳ pending | | |
 
 ## Rulings
@@ -63,6 +63,9 @@ Decisions made during the build where the plan was silent or wrong. Each one say
 - **Task 7, the CSRF route test:** `test_every_route_goes_through_need` now also covers `PUT`, and allows the token-aware CSRF check only on routes that take tokens. **Cost if wrong:** none.
 - **Task 7, showing the token:** the page that shows a new token is sent with `Cache-Control: no-store`. **Cost if wrong:** none.
 - **Task 8, upgrade steps:** besides re-importing `casaos-app.yml` (Route A), the README tells Route B to add `FINAIMINE_CONFIG_DIR=/DATA/FinAiMine/config` to an existing `.env`. **Why:** an `.env` copied from the old template lacks it, so the files would go into a Docker volume instead of the shared folder. **Cost if wrong:** none.
+- **Task 9, how far it went:** the branch's image was built under a separate tag (`finaimine-data:config-store-check`) and the test suite ran in a throwaway container with no network and no mounts. The running stack and its data in `C:\FinAiMine` were left alone. The Spark tests (they need the cluster and write a temporary folder into the warehouse) and steps 2–5 (they rebuild the running containers, run the pipeline on real data and change the config) are left for you to run or approve. **Cost if wrong:** a problem those steps would find is still unknown.
+- **Task 9, two fixes it found:** the run-state tests built their Bronze tables through Spark inside the image (`DELTA_ENGINE=spark`), which can't work on a test's temporary folder. They now use the `deltalake` engine, as `test_transforms.py` already did. And `config_store/` is now in `.dockerignore`, so your local lists and run state aren't copied into the image. **Cost if wrong:** none.
+- **Task 9, a flaky test that was already there:** `tests/workspace/test_catalog.py::test_register_tables_refreshes_when_commit_zero_changes` failed once in the container and passes alone. `register_tables` remembers sessions by `id(spark)`, and a new fake session can get a freed one's id. This branch doesn't touch `workspace/`, so it's left alone. **Cost if wrong:** an occasional red run in Docker until it's fixed.
 
 ## Notes
 

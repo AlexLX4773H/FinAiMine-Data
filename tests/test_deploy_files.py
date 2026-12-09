@@ -288,3 +288,9 @@ def test_readme_runs_commands_in_the_jobs_container_as_app():
     assert any("finaimine-jobs" in e for e in execs)
     for command in execs:
         assert "-u app" in command, command
+
+
+def test_image_leaves_out_the_local_config_store():
+    # The dev store (./config_store) holds this PC's lists and run state; containers use /data/config.
+    ignored = (ROOT / ".dockerignore").read_text(encoding="utf-8").split()
+    assert "config_store" in ignored

@@ -12,7 +12,9 @@ RANGE = KeyRange(covered_from=date(2021, 12, 9), last_date=date(2026, 12, 8))
 
 
 @pytest.fixture
-def cfg(load_settings, tmp_path):
+def cfg(load_settings, tmp_path, monkeypatch):
+    # tmp_path is local to this process, so a Spark cluster (DELTA_ENGINE=spark in the image) can't use it.
+    monkeypatch.setattr(spark_config, "DELTA_ENGINE", "deltalake")
     return load_settings({"CONFIG_STORE_PATH": str(tmp_path / "cfg")})
 
 
