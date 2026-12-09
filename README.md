@@ -530,4 +530,5 @@ The main settings are below. The full lists are in [`.env.example`](.env.example
 | [`docs/NEW_PLAN_03_JOB_RUNNER_UI.md`](docs/NEW_PLAN_03_JOB_RUNNER_UI.md) | The job app (implemented) |
 | [`docs/NEW_PLAN_04_WORKSPACE.md`](docs/NEW_PLAN_04_WORKSPACE.md) | Workspace: notebooks, SQL editor, catalog, pipelines (implemented) |
 | [`docs/NEW_PLAN_05_USERS_AND_ROLES.md`](docs/NEW_PLAN_05_USERS_AND_ROLES.md) | Usernames, an admin from `.env`, admin-managed users with roles (implemented) |
+| [`docs/NEW_PLAN_06_CONFIG_STORE.md`](docs/NEW_PLAN_06_CONFIG_STORE.md) | Stocks, funds, backfill years and scoring weights as JSON files in a shared folder; each ingest continues from its last loaded date; Config page and config API (planned) |
 | `docs/plan.md`, `docs/INDIAN_STOCKS_DELTA_PLAN.md`, `docs/PYSPARK_JUPYTERLAB_SETUP_PLAN.md` | Older plans, kept for history; don't follow them for table names, the Spark catalog class or the model target |

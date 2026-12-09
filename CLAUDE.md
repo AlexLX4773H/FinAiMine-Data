@@ -54,6 +54,6 @@ ETL modules pass pandas frames and table paths from `config.settings.TABLE_PATHS
 
 - **Missing data stays missing:** never zero-fill. `etl/qa.py` flags zero-filled values.
 - **The model target** is the next-session return from `adj_close`, not the price. Report the zero-return baseline and `beats_baseline`, and never a made-up "confidence %".
-- **Design docs:** `docs/GROK_PLAN.md` and `docs/NEW_PLAN_01`–`05` are current. `docs/plan.md`, `INDIAN_STOCKS_DELTA_PLAN.md` and `PYSPARK_JUPYTERLAB_SETUP_PLAN.md` are history; don't take table names, the catalog class or the model target from them.
+- **Design docs:** `docs/GROK_PLAN.md` and `docs/NEW_PLAN_01`–`06` are current (`06`, the config store, is planned and not built yet). `docs/plan.md`, `INDIAN_STOCKS_DELTA_PLAN.md` and `PYSPARK_JUPYTERLAB_SETUP_PLAN.md` are history; don't take table names, the catalog class or the model target from them.
 - **Secrets:** the repo is public, so docs, plans and tests use placeholder passwords (as in `tests/jobrunner/conftest.py`), and real values live only in git-ignored `.env` files.
 - **Commit messages** follow `type(scope): summary`, for example `fix(users): …` or `feat(workspace): …`.
