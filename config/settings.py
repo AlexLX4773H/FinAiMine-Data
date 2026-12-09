@@ -134,6 +134,9 @@ SILVER_DIR = DELTA_WAREHOUSE_PATH / "silver"
 GOLD_DIR = DELTA_WAREHOUSE_PATH / "gold"
 BACKUP_WAREHOUSE_PATH = _env_path("BACKUP_WAREHOUSE_PATH", str(DELTA_WAREHOUSE_PATH / "_backup"))
 ARTIFACTS_DIR = _env_path("ARTIFACTS_DIR", str(Path("artifacts") / "models"))
+# The config store (NEW_PLAN_06): stocks, funds, backfill years, scoring weights and run state as JSON files.
+# /data/config in Docker; the folder is created by config.store on its first write.
+CONFIG_STORE_PATH = _env_path("CONFIG_STORE_PATH", "./config_store")
 
 TABLE_PATHS = {
     "bronze_prices": str(BRONZE_DIR / "prices"),

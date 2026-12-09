@@ -18,7 +18,7 @@ Status: ✅ done · 🔄 in progress · ⏳ pending
 
 | # | Task | Status | Commit | Tests at the end of the task |
 |---|------|--------|--------|------------------------------|
-| 1 | The store: models, load, save, seeding | ⏳ pending | | |
+| 1 | The store: models, load, save, seeding | ✅ done | `feat(config): JSON config store…` | full suite: 803 passed, 14 skipped |
 | 2 | Run state: windows, results, bootstrap | ⏳ pending | | |
 | 3 | Ingests and the pipeline use the store | ⏳ pending | | |
 | 4 | Jobs: reset and rebuild the run state; backfill from config | ⏳ pending | | |
@@ -34,6 +34,13 @@ Status: ✅ done · 🔄 in progress · ⏳ pending
 Decisions made during the build where the plan was silent or wrong. Each one says what was decided, why, and what it costs if it's wrong.
 
 - **Setup:** Work on branch `feat/config-store` in this folder, not in a separate worktree. **Why:** the `.venv` and the VS Code workspace live here. **Cost if wrong:** none; the branch keeps `main` clean either way.
+
+- **Task 1, history test:** the plan's test raised `backfill_years` to 22, past its maximum of 20. The test varies `overlap_days` (0–30) instead. **Cost if wrong:** none; it's a test fix.
+- **Task 1, history file names:** the timestamp goes down to microseconds (`YYYYMMDDTHHMMSSffffffZ`), not seconds. **Why:** two saves in the same second would otherwise overwrite each other's history entry. **Cost if wrong:** longer file names.
+- **Task 1, meaning of `who` in history:** a history entry is the version that was *replaced*, and `who` is the person whose save replaced it. A restore is recorded as `restore-<user>` rather than plain `restore`, so you can still see who restored it. **Cost if wrong:** the page wording in Task 6 must say "replaced by".
+- **Task 1, failed runs:** `last_attempt` also carries an optional `job_run_id`, so a failed run links to its log. **Cost if wrong:** one extra optional field.
+- **Task 1, fund names:** the default `universe.json` has no names for the 8 funds. I can't confirm which fund each code is, so names stay missing rather than guessed. **Cost if wrong:** you add the names by hand.
+- **Task 1, test isolation:** `TRACKED_TICKERS` and `TRACKED_MF_SCHEMES` are added to the `load_settings` fixture's cleared variables, so a developer's own `.env` can't change what the tests seed. **Cost if wrong:** none.
 
 ## Notes
 

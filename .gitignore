@@ -38,6 +38,9 @@ build/
 # Delta Lake warehouse data (large binary files)
 delta_warehouse/
 
+# The .venv's config store (NEW_PLAN_06; /data/config in Docker)
+config_store/
+
 # Trained model artifacts
 artifacts/
 

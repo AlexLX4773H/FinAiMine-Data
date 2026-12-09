@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "backfill_years": 5,
+  "overlap_days": 5,
+  "sources": {
+    "prices": {
+      "enabled": true
+    },
+    "bhavcopy": {
+      "enabled": true,
+      "backfill_sessions": 15,
+      "max_sessions_per_run": 30
+    },
+    "news": {
+      "enabled": true,
+      "google_news_rss": true,
+      "lookback_days": 7
+    },
+    "fundamentals": {
+      "enabled": true
+    },
+    "mutual_funds": {
+      "enabled": true,
+      "backfill_history": true
+    }
+  }
+}

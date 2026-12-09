@@ -1,0 +1,296 @@
+{
+  "schema_version": 1,
+  "stocks": [
+    {
+      "ticker": "ADANIENT.NS",
+      "enabled": true,
+      "name": "Adani Enterprises"
+    },
+    {
+      "ticker": "ADANIPORTS.NS",
+      "enabled": true,
+      "name": "Adani Ports and SEZ"
+    },
+    {
+      "ticker": "APOLLOHOSP.NS",
+      "enabled": true,
+      "name": "Apollo Hospitals"
+    },
+    {
+      "ticker": "ASIANPAINT.NS",
+      "enabled": true,
+      "name": "Asian Paints"
+    },
+    {
+      "ticker": "AXISBANK.NS",
+      "enabled": true,
+      "name": "Axis Bank"
+    },
+    {
+      "ticker": "BAJAJ-AUTO.NS",
+      "enabled": true,
+      "name": "Bajaj Auto"
+    },
+    {
+      "ticker": "BAJFINANCE.NS",
+      "enabled": true,
+      "name": "Bajaj Finance"
+    },
+    {
+      "ticker": "BAJAJFINSV.NS",
+      "enabled": true,
+      "name": "Bajaj Finserv"
+    },
+    {
+      "ticker": "BEL.NS",
+      "enabled": true,
+      "name": "Bharat Electronics"
+    },
+    {
+      "ticker": "BHARTIARTL.NS",
+      "enabled": true,
+      "name": "Bharti Airtel"
+    },
+    {
+      "ticker": "BPCL.NS",
+      "enabled": true,
+      "name": "Bharat Petroleum"
+    },
+    {
+      "ticker": "BRITANNIA.NS",
+      "enabled": true,
+      "name": "Britannia Industries"
+    },
+    {
+      "ticker": "CIPLA.NS",
+      "enabled": true,
+      "name": "Cipla"
+    },
+    {
+      "ticker": "COALINDIA.NS",
+      "enabled": true,
+      "name": "Coal India"
+    },
+    {
+      "ticker": "DRREDDY.NS",
+      "enabled": true,
+      "name": "Dr. Reddy's Laboratories"
+    },
+    {
+      "ticker": "EICHERMOT.NS",
+      "enabled": true,
+      "name": "Eicher Motors"
+    },
+    {
+      "ticker": "GRASIM.NS",
+      "enabled": true,
+      "name": "Grasim Industries"
+    },
+    {
+      "ticker": "HCLTECH.NS",
+      "enabled": true,
+      "name": "HCL Technologies"
+    },
+    {
+      "ticker": "HDFCBANK.NS",
+      "enabled": true,
+      "name": "HDFC Bank"
+    },
+    {
+      "ticker": "HDFCLIFE.NS",
+      "enabled": true,
+      "name": "HDFC Life Insurance"
+    },
+    {
+      "ticker": "HEROMOTOCO.NS",
+      "enabled": true,
+      "name": "Hero MotoCorp"
+    },
+    {
+      "ticker": "HINDALCO.NS",
+      "enabled": true,
+      "name": "Hindalco Industries"
+    },
+    {
+      "ticker": "HINDUNILVR.NS",
+      "enabled": true,
+      "name": "Hindustan Unilever"
+    },
+    {
+      "ticker": "ICICIBANK.NS",
+      "enabled": true,
+      "name": "ICICI Bank"
+    },
+    {
+      "ticker": "INDUSINDBK.NS",
+      "enabled": true,
+      "name": "IndusInd Bank"
+    },
+    {
+      "ticker": "INFY.NS",
+      "enabled": true,
+      "name": "Infosys"
+    },
+    {
+      "ticker": "ITC.NS",
+      "enabled": true,
+      "name": "ITC"
+    },
+    {
+      "ticker": "JSWSTEEL.NS",
+      "enabled": true,
+      "name": "JSW Steel"
+    },
+    {
+      "ticker": "KOTAKBANK.NS",
+      "enabled": true,
+      "name": "Kotak Mahindra Bank"
+    },
+    {
+      "ticker": "LT.NS",
+      "enabled": true,
+      "name": "Larsen & Toubro"
+    },
+    {
+      "ticker": "M&M.NS",
+      "enabled": true,
+      "name": "Mahindra & Mahindra"
+    },
+    {
+      "ticker": "MARUTI.NS",
+      "enabled": true,
+      "name": "Maruti Suzuki"
+    },
+    {
+      "ticker": "NESTLEIND.NS",
+      "enabled": true,
+      "name": "Nestle India"
+    },
+    {
+      "ticker": "NTPC.NS",
+      "enabled": true,
+      "name": "NTPC"
+    },
+    {
+      "ticker": "ONGC.NS",
+      "enabled": true,
+      "name": "Oil and Natural Gas Corporation"
+    },
+    {
+      "ticker": "POWERGRID.NS",
+      "enabled": true,
+      "name": "Power Grid Corporation"
+    },
+    {
+      "ticker": "RELIANCE.NS",
+      "enabled": true,
+      "name": "Reliance Industries"
+    },
+    {
+      "ticker": "SBILIFE.NS",
+      "enabled": true,
+      "name": "SBI Life Insurance"
+    },
+    {
+      "ticker": "SBIN.NS",
+      "enabled": true,
+      "name": "State Bank of India"
+    },
+    {
+      "ticker": "SHRIRAMFIN.NS",
+      "enabled": true,
+      "name": "Shriram Finance"
+    },
+    {
+      "ticker": "SUNPHARMA.NS",
+      "enabled": true,
+      "name": "Sun Pharmaceutical"
+    },
+    {
+      "ticker": "TATACONSUM.NS",
+      "enabled": true,
+      "name": "Tata Consumer Products"
+    },
+    {
+      "ticker": "TATAMOTORS.NS",
+      "enabled": true,
+      "name": "Tata Motors"
+    },
+    {
+      "ticker": "TATASTEEL.NS",
+      "enabled": true,
+      "name": "Tata Steel"
+    },
+    {
+      "ticker": "TCS.NS",
+      "enabled": true,
+      "name": "Tata Consultancy Services"
+    },
+    {
+      "ticker": "TECHM.NS",
+      "enabled": true,
+      "name": "Tech Mahindra"
+    },
+    {
+      "ticker": "TITAN.NS",
+      "enabled": true,
+      "name": "Titan Company"
+    },
+    {
+      "ticker": "TRENT.NS",
+      "enabled": true,
+      "name": "Trent"
+    },
+    {
+      "ticker": "ULTRACEMCO.NS",
+      "enabled": true,
+      "name": "UltraTech Cement"
+    },
+    {
+      "ticker": "WIPRO.NS",
+      "enabled": true,
+      "name": "Wipro"
+    }
+  ],
+  "indices": [
+    {
+      "ticker": "^NSEI",
+      "enabled": true,
+      "name": "Nifty 50"
+    }
+  ],
+  "mutual_funds": [
+    {
+      "scheme_code": "120716",
+      "enabled": true
+    },
+    {
+      "scheme_code": "119551",
+      "enabled": true
+    },
+    {
+      "scheme_code": "102885",
+      "enabled": true
+    },
+    {
+      "scheme_code": "122639",
+      "enabled": true
+    },
+    {
+      "scheme_code": "118989",
+      "enabled": true
+    },
+    {
+      "scheme_code": "125497",
+      "enabled": true
+    },
+    {
+      "scheme_code": "120503",
+      "enabled": true
+    },
+    {
+      "scheme_code": "107578",
+      "enabled": true
+    }
+  ]
+}
