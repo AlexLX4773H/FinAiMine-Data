@@ -19,7 +19,7 @@ Status: ✅ done · 🔄 in progress · ⏳ pending
 | # | Task | Status | Commit | Tests at the end of the task |
 |---|------|--------|--------|------------------------------|
 | 1 | The store: models, load, save, seeding | ✅ done | `feat(config): JSON config store…` | full suite: 803 passed, 14 skipped |
-| 2 | Run state: windows, results, bootstrap | ⏳ pending | | |
+| 2 | Run state: windows, results, bootstrap | ✅ done | `feat(etl): plan fetch windows from run state…` | full suite (see ledger) |
 | 3 | Ingests and the pipeline use the store | ⏳ pending | | |
 | 4 | Jobs: reset and rebuild the run state; backfill from config | ⏳ pending | | |
 | 5 | The config folder in every container | ⏳ pending | | |
@@ -41,6 +41,7 @@ Decisions made during the build where the plan was silent or wrong. Each one say
 - **Task 1, failed runs:** `last_attempt` also carries an optional `job_run_id`, so a failed run links to its log. **Cost if wrong:** one extra optional field.
 - **Task 1, fund names:** the default `universe.json` has no names for the 8 funds. I can't confirm which fund each code is, so names stay missing rather than guessed. **Cost if wrong:** you add the names by hand.
 - **Task 1, test isolation:** `TRACKED_TICKERS` and `TRACKED_MF_SCHEMES` are added to the `load_settings` fixture's cleared variables, so a developer's own `.env` can't change what the tests seed. **Cost if wrong:** none.
+- **Task 2, resetting every key:** a state file that exists but has no keys is *not* rebuilt from the tables. Only a missing file is. `store.has_state(source)` was added for this. **Why:** otherwise resetting every key would quietly undo itself on the next run. **Cost if wrong:** after deleting every key by hand you run **Rebuild run state** yourself.
 
 ## Notes
 

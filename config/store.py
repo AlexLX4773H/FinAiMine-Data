@@ -483,6 +483,11 @@ def tracked_schemes(universe: Optional[Universe] = None) -> List[str]:
 
 
 # ------------------------------------------------------------------ run state
+def has_state(source: str) -> bool:
+    """Whether a source has a state file (an empty one still counts: every key was reset)."""
+    return _state_path(source).exists()
+
+
 def load_state(source: str) -> SourceState:
     """A source's run state; empty when there is none yet."""
     path = _state_path(source)
