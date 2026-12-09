@@ -24,7 +24,7 @@ Status: ✅ done · 🔄 in progress · ⏳ pending
 | 4 | Jobs: reset and rebuild the run state; backfill from config | ✅ done | `feat(jobs): reset and rebuild run state…` | full suite: 872 passed, 15 skipped (runner test is Linux-only) |
 | 5 | The config folder in every container | ✅ done | `feat(deploy): mount the shared config folder…` | full suite: 878 passed, 15 skipped |
 | 6 | Config page | ✅ done | `feat(config): Config page to view and edit…` | full suite: 901 passed, 15 skipped |
-| 7 | API tokens and the config API | ⏳ pending | | |
+| 7 | API tokens and the config API | ✅ done | `feat(api): config and run-state API with admin-issued API tokens` | full suite: 946 passed, 15 skipped |
 | 8 | Docs | ⏳ pending | | |
 | 9 | End-to-end check in Docker (needs the Docker stack; done by hand or in a session with Docker) | ⏳ pending | | |
 | — | Final whole-branch review | ⏳ pending | | |
@@ -56,6 +56,12 @@ Decisions made during the build where the plan was silent or wrong. Each one say
 - **Task 6, line endings:** browsers send a textarea's lines with CRLF; the page turns them back into LF before checking and saving. **Why:** otherwise every save from Windows-style browsers would rewrite the whole file with CRLF. **Cost if wrong:** none.
 - **Task 6, "weekdays behind":** counts weekdays after `last_date` up to today; market holidays aren't known, so they count too. **Cost if wrong:** after a holiday a key shows one day more than it really is behind.
 - **Task 6, not checked in a browser:** the page is covered by tests of its HTML, but I haven't looked at it in a browser on Windows (the job app's queue needs Linux). Task 9's Docker check covers it. **Cost if wrong:** layout issues show up only then.
+- **Task 7, reissuing a token:** a revoked token's name can be used again. Creating it removes the revoked row first, because names are unique. **Why:** rotating `finaimine-ai` keeps the same name, so the history still says `token-finaimine-ai`. **Cost if wrong:** the old row's created and last-used times are gone.
+- **Task 7, how an API save is written:** `PUT` stores the body re-indented with 2 spaces, keeping the caller's key order, so the file stays easy to read and hand-edit. **Cost if wrong:** a caller's own formatting isn't kept.
+- **Task 7, order of `PUT` checks:** size (413) comes before `If-Match` (428), then JSON and schema (422), then stale (412). **Cost if wrong:** none.
+- **Task 7, other `Authorization` schemes:** only `Bearer` counts as a token. Anything else (for example `Basic`) is treated as no token, so an API call without a session gets 401 "login required". **Cost if wrong:** none.
+- **Task 7, the CSRF route test:** `test_every_route_goes_through_need` now also covers `PUT`, and allows the token-aware CSRF check only on routes that take tokens. **Cost if wrong:** none.
+- **Task 7, showing the token:** the page that shows a new token is sent with `Cache-Control: no-store`. **Cost if wrong:** none.
 
 ## Notes
 

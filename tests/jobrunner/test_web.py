@@ -7,7 +7,7 @@ from fastapi.responses import PlainTextResponse
 from fastapi.routing import APIRoute
 from itsdangerous import TimestampSigner
 
-from jobrunner.auth import make_need, require_csrf
+from jobrunner.auth import make_need, require_csrf, require_csrf_unless_token
 from jobrunner.db import RunRow, StepRow
 from jobrunner.users import ROLES
 
@@ -203,8 +203,10 @@ def test_every_route_goes_through_need(app):
             assert not any(roles), route.path
         else:
             assert roles[0] in ROLES, route.path
-        if "POST" in route.methods:
-            assert require_csrf in deps, route.path
+        if route.methods & {"POST", "PUT", "PATCH", "DELETE"}:
+            # Only the API routes that take tokens may skip CSRF, and only for a token request.
+            token_route = getattr(deps[0], "allows_token", False)
+            assert (require_csrf_unless_token if token_route else require_csrf) in deps, route.path
 
 
 READER_NEEDS_WRITER = "Your role (Reader) can't do this. Ask the admin for Writer access."

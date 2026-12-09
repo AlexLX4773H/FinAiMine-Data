@@ -8,6 +8,7 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from markupsafe import Markup
 
+from jobrunner import tokens
 from jobrunner.config import normalize_username
 from jobrunner.db import UserRecord
 from jobrunner.pages import Web
@@ -26,12 +27,18 @@ def _shown(message: str) -> Markup:
 def register(app: FastAPI, web: Web) -> None:
     users, settings = web.users, web.settings
     role_options = [(role, CONTRIBUTOR_OPTION if role == "contributor" else ROLE_LABELS[role]) for role in DB_ROLES]
+    token_role_options = [(role, ROLE_LABELS[role]) for role in DB_ROLES]
 
-    def users_page(request: Request, status_code: int = 200, error: Optional[str] = None, **form):
+    def users_page(request: Request, status_code: int = 200, error: Optional[str] = None,
+                   new_token: Optional[tuple] = None, token_form: Optional[dict] = None, **form):
         jupyter = request.query_params.get("jupyter", "")
-        return web.render(request, "users.html", status_code, active="/users", rows=users.list(),
-                          admin_name=settings.username, role_options=role_options, jupyter=jupyter,
-                          error=_shown(error) if error else None, form=form)
+        response = web.render(request, "users.html", status_code, active="/users", rows=users.list(),
+                              admin_name=settings.username, role_options=role_options, jupyter=jupyter,
+                              error=_shown(error) if error else None, form=form, api_tokens=tokens.list_tokens(web.db),
+                              token_role_options=token_role_options, new_token=new_token, token_form=token_form or {})
+        if new_token:  # the one page that shows a token: keep it out of every cache
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     def account_page(request: Request, status_code: int = 200, error: Optional[str] = None):
         return web.render(request, "account.html", status_code, error=_shown(error) if error else None,
@@ -130,6 +137,23 @@ def register(app: FastAPI, web: Web) -> None:
         except ValueError as e:
             return after(request, str(e))
         return after(request, None, username, cuts_off)
+
+    # ------------------------------------------------------------ API tokens (admin)
+    @app.post("/users/tokens", dependencies=web.need("admin", csrf=True))
+    def add_token(request: Request, name: str = Form(""), role: str = Form("")):
+        try:
+            raw = tokens.create(web.db, name, role)
+        except ValueError as e:
+            return users_page(request, 400, str(e), token_form={"name": name, "role": role})
+        return users_page(request, new_token=(normalize_username(name), raw))
+
+    @app.post("/users/tokens/{name}/revoke", dependencies=web.need("admin", csrf=True))
+    def revoke_token(request: Request, name: str):
+        try:
+            tokens.revoke(web.db, name)
+        except ValueError as e:
+            return users_page(request, 400, str(e))
+        return RedirectResponse("/users", status_code=303)
 
     # ------------------------------------------------------------ account (everyone)
     @app.get("/account", dependencies=web.need("reader"))

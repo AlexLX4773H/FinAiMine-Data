@@ -77,4 +77,51 @@
   </form>
   <p class="muted small">Usernames are 3–32 characters: a–z, 0–9, dot, underscore, hyphen. Passwords are 12 to 256 characters.</p>
 </details>
+
+<h2 class="section-title" id="api-tokens">API tokens</h2>
+<p class="muted">For other apps, such as FinAiMine-AI's backend. A token works only on the config and run-state API (<span class="mono">/api/config</span>, <span class="mono">/api/state</span>), with its role. Keep it in that app's git-ignored <span class="mono">.env</span>; it is shown once.</p>
+{% if new_token %}
+<div class="notice" role="status">Copy the token for <strong>{{ new_token[0] }}</strong> now. It isn't shown again:
+  <code class="mono token-once">{{ new_token[1] }}</code></div>
+{% endif %}
+{% if api_tokens %}
+<div class="card">
+  <div class="table-scroll">
+  <table class="table">
+    <thead><tr><th>Name</th><th>Role</th><th>Status</th><th>Created</th><th>Last used</th><th class="actions-col">Actions</th></tr></thead>
+    <tbody>
+    {% for t in api_tokens %}
+      <tr>
+        <td class="mono">{{ t.name }}</td>
+        <td>{{ role_label(t.role) }}</td>
+        <td>{% if t.revoked %}<span class="status st-cancelled">○ Revoked</span>{% else %}<span class="status st-ok">● Active</span>{% endif %}</td>
+        <td class="nowrap">{{ t.created_at|time }}</td>
+        <td class="nowrap">{{ t.last_used_at|when }}</td>
+        <td class="actions-col">
+          {% if not t.revoked %}
+          <form method="post" action="/users/tokens/{{ t.name }}/revoke" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf }}">
+            <button class="btn btn-danger btn-sm" aria-label="Revoke the token {{ t.name }}">Revoke</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endif %}
+<details class="card add-schedule"{{ ' open' if token_form }}>
+  <summary class="btn btn-ghost">+ Add API token</summary>
+  <form method="post" action="/users/tokens" class="options-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label>Name <input name="name" value="{{ token_form.name or '' }}" placeholder="finaimine-ai" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+    <label>Role <select name="role" aria-label="Token role">
+      {% for value, label in token_role_options %}<option value="{{ value }}"{{ ' selected' if value == (token_form.role or 'reader') }}>{{ label }}</option>{% endfor %}
+    </select></label>
+    <button class="btn btn-primary btn-sm">Create token</button>
+  </form>
+  <p class="muted small">Names follow the username rule. Reader reads the config and run state, Writer also resets run state, Contributor also saves and restores the config files. Revoking applies to the next request.</p>
+</details>
 {% endblock %}

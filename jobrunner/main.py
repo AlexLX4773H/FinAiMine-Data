@@ -31,10 +31,10 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from config import settings as cfg
 from config import store
-from jobrunner.auth import (WRONG_LOGIN_MSG, LoginRateLimiter, LoginRequired, RoleRequired, csrf_token,
-                            forbidden_message, make_need, require_csrf)
+from jobrunner.auth import (WRONG_LOGIN_MSG, InvalidToken, LoginRateLimiter, LoginRequired, RoleRequired,
+                            csrf_token, forbidden_message, make_need, require_csrf)
 from jobrunner.config import Settings, load_settings
-from jobrunner import targets
+from jobrunner import targets, tokens
 from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
 from jobrunner.hardening import make_non_dumpable, pid1_owned_by_root
 from jobrunner.jobs import JOBS, VIEWS, available_jobs, groups_for_view, validate_params
@@ -45,6 +45,7 @@ from jobrunner.pipelines import run_steps as pipeline_steps
 from jobrunner.pages import Web
 from jobrunner.pages import catalog as catalog_pages
 from jobrunner.pages import config as config_pages
+from jobrunner.pages import config_api as config_api_pages
 from jobrunner.pages import job_notebooks as job_notebook_pages
 from jobrunner.pages import notebooks as notebook_pages
 from jobrunner.pages import pipelines as pipelines_pages
@@ -252,7 +253,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                                  role_label=lambda role: ROLE_LABELS[role], windowed_sources=store.WINDOWED_SOURCES)
     limiter = LoginRateLimiter()
     users = app.state.users = Users(db, settings)
-    need = make_need(users)
+    need = make_need(users, lambda raw: tokens.resolve(db, raw))
 
     csp = csp_header(settings.jupyter_url)
 
@@ -263,6 +264,10 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "same-origin")
         return response
+
+    @app.exception_handler(InvalidToken)
+    async def _invalid_token(request: Request, exc: InvalidToken):
+        return JSONResponse({"detail": "invalid token"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
 
     @app.exception_handler(LoginRequired)
     async def _login_required(request: Request, exc: LoginRequired):
@@ -516,6 +521,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
               users=users, need=need, sql_engine=sql_engine)
     catalog_pages.register(app, web)
     config_pages.register(app, web)
+    config_api_pages.register(app, web)
     notebook_pages.register(app, web)
     pipelines_pages.register(app, web)
     sql_pages.register(app, web)

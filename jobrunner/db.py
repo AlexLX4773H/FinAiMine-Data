@@ -111,7 +111,20 @@ ALTER TABLE runs ADD COLUMN started_by TEXT;
 ALTER TABLE query_history ADD COLUMN username TEXT;
 """
 
-MIGRATIONS = {1: _V1, 2: _V2}
+# v3 (NEW_PLAN_06): API tokens for other apps. Only the sha256 of each token is kept; the admin issues them.
+_V3 = """
+CREATE TABLE api_tokens (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  name         TEXT NOT NULL UNIQUE,
+  role         TEXT NOT NULL CHECK (role IN ('reader','writer','contributor')),
+  token_hash   TEXT NOT NULL UNIQUE,
+  created_at   TEXT NOT NULL,
+  last_used_at TEXT,
+  revoked      INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+MIGRATIONS = {1: _V1, 2: _V2, 3: _V3}
 SCHEMA_VERSION = max(MIGRATIONS)
 QUERY_HISTORY_KEEP = 500
 
@@ -188,6 +201,17 @@ class UserRecord:
 
 
 @dataclass
+class ApiTokenRow:
+    id: int
+    name: str
+    role: str  # reader, writer or contributor
+    token_hash: str  # sha256 hex of the token; the token itself is never stored
+    created_at: str
+    last_used_at: Optional[str]
+    revoked: bool
+
+
+@dataclass
 class ScheduleRow:
     id: int
     name: str
@@ -231,6 +255,11 @@ def _schedule_from(row: sqlite3.Row) -> ScheduleRow:
         id=row["id"], name=row["name"], job_id=row["job_id"], cron=row["cron"],
         params=json.loads(row["params_json"] or "{}"), enabled=bool(row["enabled"]),
     )
+
+
+def _token_from(row: sqlite3.Row) -> ApiTokenRow:
+    return ApiTokenRow(id=row["id"], name=row["name"], role=row["role"], token_hash=row["token_hash"],
+                       created_at=row["created_at"], last_used_at=row["last_used_at"], revoked=bool(row["revoked"]))
 
 
 def _user_from(row: sqlite3.Row) -> UserRecord:
@@ -466,3 +495,34 @@ class Db:
     def delete_user(self, username: str) -> None:
         with self._conn() as conn:
             conn.execute("DELETE FROM users WHERE username = ?", (username,))
+
+    # ---------------------------------------------------------------- API tokens
+    def insert_token(self, name: str, role: str, token_hash: str, created_at: str) -> None:
+        """Raises sqlite3.IntegrityError if the name or hash exists, or the role isn't a DB role."""
+        with self._conn() as conn:
+            conn.execute("INSERT INTO api_tokens (name, role, token_hash, created_at) VALUES (?, ?, ?, ?)",
+                         (name, role, token_hash, created_at))
+
+    def list_tokens(self) -> List[ApiTokenRow]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT * FROM api_tokens ORDER BY name").fetchall()
+        return [_token_from(r) for r in rows]
+
+    def get_token_by_hash(self, token_hash: str) -> Optional[ApiTokenRow]:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM api_tokens WHERE token_hash = ?", (token_hash,)).fetchone()
+        return _token_from(row) if row else None
+
+    def revoke_token(self, name: str) -> bool:
+        """True if an active token had that name."""
+        with self._conn() as conn:
+            cur = conn.execute("UPDATE api_tokens SET revoked = 1 WHERE name = ? AND revoked = 0", (name,))
+        return cur.rowcount > 0
+
+    def delete_revoked_token(self, name: str) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM api_tokens WHERE name = ? AND revoked = 1", (name,))
+
+    def touch_token(self, token_id: int, when: str) -> None:
+        with self._conn() as conn:
+            conn.execute("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (when, token_id))

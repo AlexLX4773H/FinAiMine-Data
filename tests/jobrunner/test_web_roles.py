@@ -37,8 +37,12 @@ EXPECTED_ROLES = {
         "/config/{name}/restore/{version}"]},
     ("GET", "/pipelines/new"): C, ("GET", "/notebooks/open"): C,
     ("GET", "/users"): A,
+    **{("GET", p): R for p in ["/api/config", "/api/config/{name}", "/api/config/{name}/history", "/api/state",
+        "/api/state/{source}"]},
+    ("PUT", "/api/config/{name}"): C, ("POST", "/api/config/{name}/restore/{version}"): C,
+    ("POST", "/api/state/{source}/reset"): W,
     **{("POST", p): A for p in ["/users", "/users/{username}/role", "/users/{username}/password",
-        "/users/{username}/disable", "/users/{username}/delete"]},
+        "/users/{username}/disable", "/users/{username}/delete", "/users/tokens", "/users/tokens/{name}/revoke"]},
 }
 
 
@@ -56,6 +60,15 @@ def test_every_route_declares_the_expected_role(app):
     declared = declared_roles(app)
     assert {k: v for k, v in declared.items() if k not in PUBLIC} == EXPECTED_ROLES
     assert all(declared[k] is None for k in PUBLIC)
+
+
+def test_api_tokens_work_only_on_the_config_and_state_api(app):
+    token_routes = set()
+    for route in app.routes:
+        if isinstance(route, APIRoute) and any(getattr(d.dependency, "allows_token", False) for d in route.dependencies):
+            token_routes.add(route.path)
+    assert token_routes and all(p.startswith(("/api/config", "/api/state")) for p in token_routes)
+    assert {p for (_, p) in EXPECTED_ROLES if p.startswith(("/api/config", "/api/state"))} == token_routes
 
 
 def test_reader_cannot_run_a_job(client_as, fake_queue):

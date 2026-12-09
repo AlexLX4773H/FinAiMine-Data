@@ -157,7 +157,7 @@ def test_migrates_v0_database_without_losing_rows(tmp_path):
     assert (run.parent_run_id, run.step_index, run.output_path, run.spec) == (None, None, None, None)
     assert db.get_schedule(1).name == "s"
     with sqlite3.connect(tmp_path / "old.db") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION
         indexes = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
     assert {"idx_runs_job_queued", "idx_runs_parent"} <= indexes
     db.update_run("r1", status="SKIPPED")  # the new CHECK accepts it
@@ -176,13 +176,48 @@ def test_v1_database_migrates_to_v2_and_keeps_runs(tmp_path):
     db = Db(path)
     db.init()
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION
         assert conn.execute("SELECT started_by FROM runs").fetchone() == (None,)
         assert conn.execute("SELECT username FROM query_history").fetchone() == (None,)
     assert db.get_run("r1").job_id == "qa_checks"
     assert db.list_users() == []
     db.init()  # running init again changes nothing
     assert db.get_run("r1").job_id == "qa_checks"
+
+
+def test_v2_database_migrates_to_v3_and_keeps_users_runs_and_pipelines(tmp_path):
+    path = tmp_path / "v2.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(SCHEMA + MIGRATIONS[1] + MIGRATIONS[2])
+        conn.execute("PRAGMA user_version = 2")
+        conn.execute("INSERT INTO runs (id, job_id, status, \"trigger\", queued_at, log_path, started_by) "
+                     "VALUES ('r1', 'qa_checks', 'SUCCEEDED', 'manual', '2026-12-01T13:30:00+00:00', '/x/r1.log', 'ann')")
+        conn.execute("INSERT INTO users (username, role, password_hash, session_epoch, created_at, updated_at) "
+                     "VALUES ('ann', 'writer', 'h', 1, '2026-12-07T00:00:00+00:00', '2026-12-07T00:00:00+00:00')")
+        conn.execute("INSERT INTO pipelines (name, description, created_at, updated_at) "
+                     "VALUES ('Nightly', '', '2026-12-07T00:00:00+00:00', '2026-12-07T00:00:00+00:00')")
+    db = Db(path)
+    db.init()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("SELECT COUNT(*) FROM api_tokens").fetchone() == (0,)
+    assert db.get_run("r1").started_by == "ann"
+    assert [u.username for u in db.list_users()] == ["ann"]
+    assert [p.name for p in db.list_pipelines()] == ["Nightly"]
+    db.init()  # running init again changes nothing
+    assert db.list_tokens() == []
+
+
+def test_api_token_table_rules(db):
+    db.insert_token("finaimine-ai", "reader", "a" * 64, "2026-12-09T00:00:00+00:00")
+    with pytest.raises(sqlite3.IntegrityError):
+        db.insert_token("finaimine-ai", "reader", "b" * 64, "2026-12-09T00:00:00+00:00")  # the name is unique
+    with pytest.raises(sqlite3.IntegrityError):
+        db.insert_token("other", "admin", "c" * 64, "2026-12-09T00:00:00+00:00")  # never admin
+    row = db.get_token_by_hash("a" * 64)
+    assert (row.name, row.role, row.revoked, row.last_used_at) == ("finaimine-ai", "reader", False, None)
+    assert db.revoke_token("finaimine-ai") is True and db.get_token_by_hash("a" * 64).revoked is True
+    assert db.revoke_token("missing") is False
 
 
 def _user(name, **over):

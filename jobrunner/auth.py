@@ -19,6 +19,10 @@ class LoginRequired(Exception):
     """Raised by need(); main.py turns it into a redirect (pages), HX-Redirect (HTMX) or 401 (/api)."""
 
 
+class InvalidToken(Exception):
+    """A Bearer token that is unknown or revoked; main.py answers 401 {"detail": "invalid token"}."""
+
+
 class RoleRequired(Exception):
     """Raised by need() when the user's role is below the route's; main.py answers 403 with forbidden_message()."""
 
@@ -75,23 +79,51 @@ async def require_csrf(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Missing or wrong CSRF token")
 
 
-def make_need(users: Users) -> Callable[..., List[Any]]:
-    """need(role, csrf=False): a route's dependencies, letting in `role` and the roles above it."""
+async def require_csrf_unless_token(request: Request) -> None:
+    """A request made with an API token carries no cookie for a forged page to borrow, so it needs no CSRF token."""
+    if getattr(request.state, "auth", None) == "token":
+        return
+    await require_csrf(request)
 
-    def need(role: str, csrf: bool = False) -> List[Any]:
+
+def bearer_token(request: Request) -> Optional[str]:
+    """The token of an `Authorization: Bearer <token>` header ("" if it is empty), or None without one."""
+    scheme, _, value = (request.headers.get("Authorization") or "").partition(" ")
+    return value.strip() if scheme.lower() == "bearer" else None
+
+
+def make_need(users: Users,
+              resolve_token: Optional[Callable[[str], Optional[CurrentUser]]] = None) -> Callable[..., List[Any]]:
+    """need(role, csrf=False, token=False): a route's dependencies, letting in `role` and the roles above it.
+
+    token=True also accepts an API token (Authorization: Bearer), resolved by resolve_token. Only the config and
+    run-state API routes ask for it; every other route never reads the header.
+    """
+
+    def need(role: str, csrf: bool = False, token: bool = False) -> List[Any]:
         if role not in ROLES:
             raise ValueError(f"Unknown role: {role}")
 
         def require_role(request: Request) -> None:
-            user = users.resolve(request.session)  # afresh on every request: a role change applies at once
-            if user is None:
-                raise LoginRequired()
+            raw = bearer_token(request) if token else None
+            if raw is not None:
+                user = resolve_token(raw) if resolve_token else None  # afresh each time: revoking applies at once
+                if user is None:
+                    raise InvalidToken()
+                request.state.auth = "token"
+            else:
+                user = users.resolve(request.session)  # afresh on every request: a role change applies at once
+                if user is None:
+                    raise LoginRequired()
+                request.state.auth = "session"
             request.state.user = user
             if not user.can(role):
                 raise RoleRequired(role)
 
         require_role.required_role = role  # type: ignore[attr-defined]  # read by the route-matrix test
+        require_role.allows_token = token  # type: ignore[attr-defined]
         # FastAPI runs a route's dependencies in order, so the CSRF check comes after the login and role checks.
-        return [Depends(require_role)] + ([Depends(require_csrf)] if csrf else [])
+        check_csrf = require_csrf_unless_token if token else require_csrf
+        return [Depends(require_role)] + ([Depends(check_csrf)] if csrf else [])
 
     return need

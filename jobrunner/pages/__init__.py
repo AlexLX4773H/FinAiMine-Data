@@ -24,5 +24,5 @@ class Web:
     render: Callable[..., Any]
     templates: Jinja2Templates
     users: Users
-    need: Callable[..., List[Any]]  # need(role, csrf=False): a route's dependencies (jobrunner.auth.make_need)
+    need: Callable[..., List[Any]]  # need(role, csrf=False, token=False): a route's dependencies (auth.make_need)
     sql_engine: Optional[Any] = None
