@@ -107,8 +107,10 @@
     if (open) ids.push(id);
     saveFolderIds(ids);
   });
+  // htmx fires afterSwap on each swapped-in element; after an outerHTML swap detail.target is the
+  // removed node, so enhance the element the event fired on.
   document.body.addEventListener("htmx:afterSwap", function (event) {
-    var target = event.detail && event.detail.target ? event.detail.target : document;
+    var target = event.target || document;
     initFolders(target);
     initSortables(target);
   });

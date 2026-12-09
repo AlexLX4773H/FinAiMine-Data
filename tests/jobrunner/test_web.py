@@ -92,6 +92,13 @@ def test_main_pages_render_for_a_logged_in_user(logged_in, db, settings):
     assert "FINAIMINE" in logged_in.get("/").text
 
 
+def test_runs_page_shows_start_and_end_times(logged_in, db, settings):
+    _finished_run(db, settings, "r4", "ok\n")
+    page = logged_in.get("/runs").text
+    assert '<th title="IST">Started</th><th title="IST">Ended</th>' in page
+    assert "02 Dec 19:00:01" in page and "02 Dec 19:00:09" in page  # 13:30 UTC in IST
+
+
 def test_unknown_run_is_404(logged_in):
     assert logged_in.get("/runs/nope").status_code == 404
 

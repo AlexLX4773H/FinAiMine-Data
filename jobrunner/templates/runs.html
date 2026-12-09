@@ -27,7 +27,7 @@
 <div class="card">
   <div class="table-scroll">
   <table class="table" data-sortable>
-    <thead><tr><th>Run</th><th>Job</th><th>Trigger</th><th>Queued</th><th>Duration</th><th>Status</th></tr></thead>
+    <thead><tr><th>Run</th><th>Job</th><th>Trigger</th><th>Queued</th><th title="IST">Started</th><th title="IST">Ended</th><th>Duration</th><th>Status</th></tr></thead>
     <tbody>
     {% for r in runs %}
       <tr>
@@ -35,11 +35,13 @@
         <td>{{ titles[r.job_id] }}</td>
         <td class="muted">{{ r.trigger }}{% if r.started_by %} · by {{ r.started_by }}{% endif %}</td>
         <td class="nowrap" data-sort="{{ r.queued_at }}">{{ r.queued_at|when }}</td>
+        <td class="nowrap" data-sort="{{ r.started_at or '' }}">{{ r.started_at|time }}</td>
+        <td class="nowrap" data-sort="{{ r.finished_at or '' }}">{{ r.finished_at|time }}</td>
         <td class="nowrap" data-sort="{{ r|duration_s }}">{{ r|duration }}</td>
         <td class="nowrap">{{ status_label(r.status) }}</td>
       </tr>
     {% else %}
-      <tr><td colspan="6" class="muted">No runs yet.</td></tr>
+      <tr><td colspan="8" class="muted">No runs yet.</td></tr>
     {% endfor %}
     </tbody>
   </table>
