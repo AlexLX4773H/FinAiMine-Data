@@ -1,0 +1,52 @@
+{% set s = file.summary %}
+<div class="card pad config-summary">
+  {% if file.file_errors %}
+  <div class="alert" role="alert">{{ file.name }}.json has a problem, so jobs that read it stop until it's fixed. Fix it in the editor below.
+    <ul class="config-errors">{% for e in file.file_errors %}<li><span class="mono">{{ e.loc or 'file' }}</span>: {{ e.msg }}</li>{% endfor %}</ul>
+  </div>
+  {% elif file.name == 'universe' %}
+  <p>{% for label, enabled in s.counts %}{{ label }} ({{ enabled }} on){{ ' · ' if not loop.last }}{% endfor %}</p>
+  <div class="table-scroll config-universe">
+  <table class="table small" data-sortable>
+    <thead><tr><th>Type</th><th>Ticker or scheme</th><th>Name</th><th>On</th><th>Loaded from</th><th>Last date</th></tr></thead>
+    <tbody>
+    {% for kind, key, name, enabled, loaded in s.rows %}
+      <tr>
+        <td>{{ kind }}</td>
+        <td class="mono">{{ key }}</td>
+        <td>{{ name or '—' }}</td>
+        <td>{{ 'yes' if enabled else 'no' }}</td>
+        <td class="nowrap">{{ loaded.covered_from if loaded else '—' }}</td>
+        <td class="nowrap">{{ loaded.last_date if loaded else 'not loaded yet' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% elif file.name == 'ingestion' %}
+  <dl class="kv">
+    {% for label, words in s %}<dt>{{ label }}</dt><dd>{{ words }}</dd>{% endfor %}
+  </dl>
+  {% else %}
+  <p>Active profile: <strong>{{ s.active }}</strong>{% if s.description %} — {{ s.description }}{% endif %}{% if s.others %} <span class="muted small">(also: {{ s.others|join(', ') }})</span>{% endif %}</p>
+  <table class="table small config-weights">
+    <thead><tr><th>Factor</th><th class="num">Weight</th><th class="num">Share</th></tr></thead>
+    <tbody>{% for factor, weight, share in s.weights %}<tr><td class="mono">{{ factor }}</td><td class="num">{{ weight }}</td><td class="num">{{ share }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% endif %}
+</div>
+<div class="card pad">
+  <form method="post" action="/config/{{ file.name }}{{ '' if can('contributor') else '/validate' }}" class="config-editor">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <input type="hidden" name="etag" value="{{ file.etag }}">
+    <label for="config-text" class="muted small">{{ file.name }}.json</label>
+    <textarea id="config-text" name="text" class="mono config-text" rows="26" spellcheck="false" autocomplete="off">{{ file.text }}</textarea>
+    <div class="config-actions">
+      <button class="btn btn-ghost btn-sm" formaction="/config/{{ file.name }}/validate">Validate</button>
+      {%- if can('contributor') %}
+      <button class="btn btn-primary btn-sm">Save</button>
+      {%- endif %}
+      <span class="muted small">{% if can('contributor') %}Saving keeps the version it replaces (History tab).{% else %}Saving needs the Contributor role.{% endif %}</span>
+    </div>
+  </form>
+</div>

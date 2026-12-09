@@ -1,0 +1,211 @@
+"""The Config page (NEW_PLAN_06 D8): view and edit the config files, the run state and their history."""
+
+import dataclasses
+import html
+from datetime import date
+
+import pytest
+
+from config import store
+from config.store import Attempt, KeyRange, RunMark, SourceState
+from jobrunner.pages import config as config_page
+
+SAVED = "Saved. Jobs use it from their next run."
+STALE = "Not saved: this file changed since you opened it."
+RANGE = KeyRange(covered_from=date(2021, 12, 9), last_date=date(2026, 12, 8))
+
+
+@pytest.fixture
+def settings(settings):
+    return dataclasses.replace(settings, host_config_dir="/DATA/FinAiMine/config")
+
+
+def _post(client, url, data=None):
+    return client.post(url, data=data or {}, headers={"X-CSRF-Token": client.csrf})
+
+
+def _text(response) -> str:
+    """The page as a person reads it (the editor's JSON is HTML-escaped in the markup)."""
+    return html.unescape(response.text)
+
+
+def _edited(name, old, new):
+    text, tag = store.read_text(name)
+    assert old in text
+    return text.replace(old, new, 1), tag
+
+
+def test_reader_sees_every_tab_but_no_save_or_reset(client_as):
+    store.save_state("prices", SourceState(source="prices", keys={"TCS.NS": RANGE}))
+    c = client_as("reader")
+    page = c.get("/config").text
+    assert 'href="/config"' in page
+    for label in ("Universe", "Ingestion", "Scoring", "Run state", "History"):
+        assert f">{label}</a>" in page
+    for tab in ("universe", "ingestion", "scoring", "state", "history"):
+        r = c.get(f"/config?tab={tab}")
+        assert r.status_code == 200, tab
+        assert ">Save<" not in r.text and "Reset selected" not in r.text, tab
+    assert ">Validate<" in c.get("/config?tab=ingestion").text
+
+
+def test_page_shows_where_the_files_are_on_the_host(client_as):
+    assert "/DATA/FinAiMine/config" in client_as("reader").get("/config").text
+
+
+def test_contributor_saves_a_valid_edit(client_as):
+    c = client_as("contributor")
+    new, tag = _edited("ingestion", '"backfill_years": 5', '"backfill_years": 10')
+    assert f'name="etag" value="{tag}"' in c.get("/config?tab=ingestion").text
+    r = _post(c, "/config/ingestion", {"text": new, "etag": tag})
+    assert r.status_code == 200 and SAVED in r.text
+    assert store.load("ingestion").backfill_years == 10
+    assert store.list_history("ingestion")[0].who == "contributor1"
+
+
+def test_invalid_edit_is_not_saved_and_keeps_the_posted_text(client_as):
+    c = client_as("contributor")
+    before = store.read_text("ingestion")
+    bad, tag = _edited("ingestion", '"backfill_years": 5', '"backfill_years": 99')
+    r = _post(c, "/config/ingestion", {"text": bad, "etag": tag})
+    assert r.status_code == 400
+    page = _text(r)
+    assert "Not saved: 1 problem(s) below." in page and "backfill_years" in page
+    assert '"backfill_years": 99' in page
+    assert store.read_text("ingestion") == before
+
+
+def test_stale_save_keeps_the_posted_text(client_as):
+    c = client_as("contributor")
+    theirs, old_tag = _edited("ingestion", '"overlap_days": 5', '"overlap_days": 6')
+    store.save_text("ingestion", theirs, if_match=old_tag, who="someone")
+    mine = theirs.replace('"overlap_days": 6', '"overlap_days": 5').replace('"backfill_years": 5', '"backfill_years": 7')
+    r = _post(c, "/config/ingestion", {"text": mine, "etag": old_tag})
+    assert r.status_code == 409
+    page = _text(r)
+    assert STALE in page and '"backfill_years": 7' in page
+    assert store.load("ingestion").backfill_years == 5
+
+
+def test_validate_checks_without_saving(client_as):
+    c = client_as("reader")
+    before = store.read_text("scoring")
+    bad, tag = _edited("scoring", '"active_profile": "default"', '"active_profile": "nope"')
+    r = _post(c, "/config/scoring/validate", {"text": bad, "etag": tag})
+    page = _text(r)
+    assert r.status_code == 200 and "1 problem(s)" in page and "nope" in page
+    good, _ = store.read_text("scoring")
+    assert "Valid. Nothing was saved." in _text(_post(c, "/config/scoring/validate", {"text": good, "etag": tag}))
+    assert store.read_text("scoring") == before
+
+
+def test_a_broken_file_still_opens_with_its_error(client_as):
+    (store.root() / "universe.json").write_text('{"schema_version": 1,\n  "stocks": [', encoding="utf-8")
+    r = client_as("reader").get("/config?tab=universe")
+    assert r.status_code == 200
+    page = _text(r)
+    assert '"stocks": [' in page and "line 2 column" in page
+
+
+def test_universe_tab_shows_counts_and_last_dates(client_as):
+    store.save_state("prices", SourceState(source="prices", keys={"TCS.NS": RANGE}))
+    page = client_as("reader").get("/config?tab=universe").text
+    assert "TCS.NS" in page and "2026-12-08" in page
+    assert "50 stocks" in page
+
+
+def test_ingestion_and_scoring_summaries(client_as):
+    c = client_as("reader")
+    assert "5 years" in c.get("/config?tab=ingestion").text
+    scoring = c.get("/config?tab=scoring").text
+    assert "momentum" in scoring and "25%" in scoring
+
+
+def test_writer_resets_selected_keys(client_as, fake_queue):
+    store.save_state("prices", SourceState(source="prices", keys={"TCS.NS": RANGE, "INFY.NS": RANGE}))
+    w = client_as("writer")
+    assert "Reset selected" in w.get("/config?tab=state").text
+    r = _post(w, "/config/state/prices/reset", {"keys": ["TCS.NS", "INFY.NS"]})
+    assert r.status_code == 200 and "Queued" in r.text
+    assert fake_queue.enqueued == [("reset_state", {"source": "prices", "keys": "TCS.NS,INFY.NS"}, "manual")]
+    assert fake_queue.started_by == ["writer1"]
+
+
+def test_reader_cannot_reset(client_as, fake_queue):
+    r = _post(client_as("reader"), "/config/state/prices/reset", {"keys": ["TCS.NS"]})
+    assert r.status_code == 403 and fake_queue.enqueued == []
+
+
+def test_reset_needs_a_windowed_source_and_a_key(client_as, fake_queue):
+    w = client_as("writer")
+    assert _post(w, "/config/state/news/reset", {"keys": ["TCS.NS"]}).status_code == 404
+    r = _post(w, "/config/state/prices/reset", {})
+    assert r.status_code == 400 and "Pick at least one" in r.text
+    assert fake_queue.enqueued == []
+
+
+def test_restore_puts_an_old_version_back(client_as):
+    c = client_as("contributor")
+    newer, tag = _edited("ingestion", '"backfill_years": 5', '"backfill_years": 8')
+    store.save_text("ingestion", newer, if_match=tag, who="someone")
+    version = store.list_history("ingestion")[0].version
+    view = c.get(f"/config/ingestion/history/{version}")
+    assert view.status_code == 200 and '"backfill_years": 5' in _text(view)
+    r = _post(c, f"/config/ingestion/restore/{version}")
+    assert r.status_code == 200 and "Restored" in r.text
+    assert store.load("ingestion").backfill_years == 5
+    assert store.list_history("ingestion")[0].who == "restore-contributor1"
+
+
+def test_history_tab_says_who_replaced_each_version(client_as):
+    newer, tag = _edited("scoring", '"momentum": 0.25', '"momentum": 0.3')
+    store.save_text("scoring", newer, if_match=tag, who="someone")
+    page = client_as("reader").get("/config?tab=history").text
+    assert "replaced by" in page and "someone" in page
+
+
+def test_unknown_names_and_versions_are_404(client_as):
+    c = client_as("contributor")
+    assert c.get("/config/universe/history/..%2Funiverse.json").status_code == 404
+    assert c.get("/config/universe/history/universe.json").status_code == 404
+    assert c.get("/config/universe/history/scoring.20261209T000000000000Z.x.json").status_code == 404
+    assert _post(c, "/config/universe/restore/..%2Funiverse.json").status_code == 404
+    assert c.get("/config/secrets/history/x.json").status_code == 404
+    assert _post(c, "/config/secrets", {"text": "{}", "etag": ""}).status_code == 404
+
+
+def test_state_tab_links_the_run_and_shows_the_last_attempt(client_as):
+    st = SourceState(
+        source="prices",
+        last_success=RunMark(run_id="r1", job_run_id="run000000042", finished_at="2026-12-09T13:00:00+00:00", rows=12),
+        last_attempt=Attempt(run_id="r2", finished_at="2026-12-09T14:00:00+00:00", status="failed",
+                             error="HTTPError: 503 from Yahoo", no_data=["OLD.NS"]),
+        keys={"TCS.NS": RANGE},
+    )
+    store.save_state("prices", st)
+    page = client_as("reader").get("/config?tab=state").text
+    assert 'href="/runs/run000000042"' in page
+    assert "HTTPError: 503 from Yahoo" in page and "OLD.NS" in page
+    assert "2021-12-09" in page
+
+
+@pytest.mark.parametrize("last,today,behind", [
+    (date(2026, 12, 9), date(2026, 12, 9), 0),     # loaded today
+    (date(2026, 12, 4), date(2026, 12, 9), 3),     # Fri -> Wed: Mon, Tue, Wed
+    (date(2026, 12, 4), date(2026, 12, 6), 0),     # Fri -> Sun: only the weekend
+    (date(2026, 11, 25), date(2026, 12, 9), 10),   # two whole weeks
+    (date(2026, 12, 10), date(2026, 12, 9), 0),    # a date ahead of today
+])
+def test_weekdays_behind(last, today, behind):
+    assert config_page._weekdays_behind(last, today) == behind
+
+
+def test_app_start_creates_the_config_files(app):
+    assert all((store.root() / f"{name}.json").exists() for name in store.CONFIG_NAMES)
+
+
+def test_saved_text_keeps_lf_line_endings(client_as):
+    c = client_as("contributor")
+    new, tag = _edited("ingestion", '"backfill_years": 5', '"backfill_years": 6')
+    assert _post(c, "/config/ingestion", {"text": new.replace("\n", "\r\n"), "etag": tag}).status_code == 200
+    assert b"\r\n" not in (store.root() / "ingestion.json").read_bytes()

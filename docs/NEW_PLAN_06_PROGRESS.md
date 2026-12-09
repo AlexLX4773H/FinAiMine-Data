@@ -23,7 +23,7 @@ Status: ✅ done · 🔄 in progress · ⏳ pending
 | 3 | Ingests and the pipeline use the store | ✅ done | `feat(etl): ingests fetch from each key's last loaded date…` | full suite: 850 passed, 14 skipped; two real runs (2nd fetched prices 2026-12-04 → 12-09, 4 bhavcopy sessions) |
 | 4 | Jobs: reset and rebuild the run state; backfill from config | ✅ done | `feat(jobs): reset and rebuild run state…` | full suite: 872 passed, 15 skipped (runner test is Linux-only) |
 | 5 | The config folder in every container | ✅ done | `feat(deploy): mount the shared config folder…` | full suite: 878 passed, 15 skipped |
-| 6 | Config page | ⏳ pending | | |
+| 6 | Config page | ✅ done | `feat(config): Config page to view and edit…` | full suite: 901 passed, 15 skipped |
 | 7 | API tokens and the config API | ⏳ pending | | |
 | 8 | Docs | ⏳ pending | | |
 | 9 | End-to-end check in Docker (needs the Docker stack; done by hand or in a session with Docker) | ⏳ pending | | |
@@ -52,6 +52,10 @@ Decisions made during the build where the plan was silent or wrong. Each one say
 - **Task 4, resetting a source that has no state file yet:** `reset` first builds the state from the Bronze table, then removes the keys. **Why:** otherwise it would write a near-empty file, and every other stock would refetch the full backfill on the next run. **Cost if wrong:** a reset reads one Bronze table.
 - **Task 5, the old Google News switch:** `GOOGLE_NEWS_RSS_ENABLED` is removed from `casaos-app.yml` and both deploy `.env` templates, and a test keeps it out. The templates now point to `ingestion.json`. **Cost if wrong:** none; the app has ignored it since Task 3.
 - **Task 5, folder ownership:** no entrypoint change. A new Docker volume takes the image folder's `app` owner, and on the server the README's `chown -R 1000:1000 /DATA/FinAiMine` already covers `config`. **Cost if wrong:** if someone creates the folder as root and skips the `chown`, the first save fails with "Permission denied"; the README's troubleshooting row already shows the fix.
+- **Task 6, after a save or a reset:** a successful save or restore sends the browser back to the page (`?saved=1` / `?restored=1`), and a reset to `?tab=state&queued=<run id>` with a link to the run, so reloading never posts twice. A failed save answers 400 (problems listed) or 409 (stale), keeping the posted text. **Cost if wrong:** none.
+- **Task 6, line endings:** browsers send a textarea's lines with CRLF; the page turns them back into LF before checking and saving. **Why:** otherwise every save from Windows-style browsers would rewrite the whole file with CRLF. **Cost if wrong:** none.
+- **Task 6, "weekdays behind":** counts weekdays after `last_date` up to today; market holidays aren't known, so they count too. **Cost if wrong:** after a holiday a key shows one day more than it really is behind.
+- **Task 6, not checked in a browser:** the page is covered by tests of its HTML, but I haven't looked at it in a browser on Windows (the job app's queue needs Linux). Task 9's Docker check covers it. **Cost if wrong:** layout issues show up only then.
 
 ## Notes
 

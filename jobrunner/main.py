@@ -44,6 +44,7 @@ from jobrunner.notebooks import EXAMPLE_NOTEBOOK, seed
 from jobrunner.pipelines import run_steps as pipeline_steps
 from jobrunner.pages import Web
 from jobrunner.pages import catalog as catalog_pages
+from jobrunner.pages import config as config_pages
 from jobrunner.pages import job_notebooks as job_notebook_pages
 from jobrunner.pages import notebooks as notebook_pages
 from jobrunner.pages import pipelines as pipelines_pages
@@ -70,7 +71,7 @@ def nav_sections(settings: Settings) -> list:
         ("Workspace", [("/notebooks", "Notebooks", False, "reader"),
                        ("/storage/notebooks", "Notebook files", False, "reader")]),
         ("Data", [("/tables", "Tables", False, "reader"), ("/sql", "SQL editor", False, "reader"),
-                  ("/storage/warehouse", "Warehouse files", False, "reader")]),
+                  ("/storage/warehouse", "Warehouse files", False, "reader"), ("/config", "Config", False, "reader")]),
         ("Workflows", [("/pipelines", "Pipelines", False, "reader"), ("/", "Jobs", False, "reader"),
                        ("/runs", "Runs", False, "reader"), ("/schedules", "Schedules", False, "reader")]),
         ("Compute", [(settings.link_master, "Cluster ↗", True, "reader"),
@@ -198,6 +199,12 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     settings = settings or load_settings()
     db = db or Db(settings.db_path)
     db.init()
+    try:  # the config files exist before the first page or job reads them
+        created = store.ensure_seeded()
+        if created:
+            logger.info("Created %s in %s from the defaults.", ", ".join(f"{n}.json" for n in created), store.root())
+    except (OSError, store.ConfigError):
+        logger.warning("Could not create the config files in %s", store.root(), exc_info=True)
     if queue is None:
         queue = RunQueue(db, settings)
     if scheduler is None:
@@ -508,6 +515,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     web = Web(settings=settings, db=db, queue=queue, scheduler=scheduler, render=render, templates=templates,
               users=users, need=need, sql_engine=sql_engine)
     catalog_pages.register(app, web)
+    config_pages.register(app, web)
     notebook_pages.register(app, web)
     pipelines_pages.register(app, web)
     sql_pages.register(app, web)

@@ -401,3 +401,15 @@ textarea:focus { border-color: var(--gold); outline: none; box-shadow: 0 0 0 2px
 .nb-folder-head { display: flex; align-items: center; gap: 8px; }
 .nb-folder-zip { margin-left: auto; }
 input[type="file"] { padding: 4px 8px; font-size: 12.5px; max-width: 260px; }
+
+/* Config page */
+.config-body { display: flex; flex-direction: column; gap: 16px; }
+.config-body > .alert, .config-body > .notice { margin: 0; }
+.config-errors { margin: 6px 0 0; padding-left: 18px; }
+.config-text { width: 100%; min-height: 420px; font-size: 12.5px; line-height: 1.45; tab-size: 2; }
+.config-old { max-height: 520px; overflow: auto; white-space: pre; padding: 10px 12px; background: var(--surface-2); border-radius: 8px; }
+.config-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.config-universe { max-height: 420px; overflow: auto; margin-top: 10px; }
+.config-weights { max-width: 420px; }
+.config-source .kv { margin-bottom: 12px; }
+.config-keys .table-scroll { max-height: 360px; overflow: auto; }

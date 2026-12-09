@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Config{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Config</h1>
+  <p class="muted">What data to collect and how. The files are in <span class="mono">{{ host_path }}</span>; jobs read them when they start. Times are India time (IST).</p>
+</div>
+<nav class="tabs" aria-label="Config views">
+  {%- for id, label in tabs %}
+  <a class="tab{{ ' active' if tab == id }}" href="/config?tab={{ id }}"{% if tab == id %} aria-current="page"{% endif %}>{{ label }}</a>
+  {%- endfor %}
+</nav>
+<div class="config-body">
+{% if problem %}
+<div class="alert" role="alert">{{ problem }}
+  {% if errors %}<ul class="config-errors">{% for e in errors %}<li><span class="mono">{{ e.loc or 'file' }}</span>: {{ e.msg }}</li>{% endfor %}</ul>{% endif %}
+</div>
+{% endif %}
+{% if notice %}<div class="notice" role="status">{{ notice }}{% if queued_run %} <a href="/runs/{{ queued_run }}">Open the run</a>{% endif %}</div>{% endif %}
+{% if tab in ('universe', 'ingestion', 'scoring') %}{% include "partials/config_editor.html" %}
+{% elif tab == 'state' %}{% include "partials/config_state.html" %}
+{% else %}{% include "partials/config_history.html" %}{% endif %}
+</div>
+{% endblock %}

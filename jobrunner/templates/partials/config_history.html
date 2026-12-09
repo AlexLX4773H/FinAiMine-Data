@@ -1,0 +1,49 @@
+{% if shown %}
+<section class="card pad">
+  <h2>{{ shown.name }}.json, kept version</h2>
+  <p class="muted small">{% if shown.entry %}Replaced {{ shown.entry.saved_at|time }}, replaced by {{ shown.entry.who }}. {% endif %}<span class="mono">{{ shown.version }}</span></p>
+  <pre class="mono config-text config-old">{{ shown.text }}</pre>
+  <div class="config-actions">
+    {% if can('contributor') %}
+    <form method="post" action="/config/{{ shown.name }}/restore/{{ shown.version }}" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="btn btn-primary btn-sm">Restore this version</button>
+    </form>
+    {% endif %}
+    <a class="btn btn-ghost btn-sm" href="/config?tab=history">Back to the history</a>
+  </div>
+</section>
+{% endif %}
+<p class="muted small">Each save through this page or the API keeps the version it replaced (the newest 20 per file). Hand edits over the share aren't kept.</p>
+{% for name, entries in history %}
+<section class="card pad">
+  <h2>{{ name }}.json</h2>
+  {% if entries %}
+  <div class="table-scroll">
+  <table class="table small">
+    <thead><tr><th>Kept version</th><th>Replaced</th><th>By</th><th class="actions-col">Actions</th></tr></thead>
+    <tbody>
+    {% for e in entries %}
+      <tr>
+        <td class="mono">{{ e.version }}</td>
+        <td class="nowrap">{{ e.saved_at|time }}</td>
+        <td>replaced by {{ e.who }}</td>
+        <td class="actions-col">
+          <a class="btn btn-ghost btn-sm" href="/config/{{ name }}/history/{{ e.version }}">View</a>
+          {% if can('contributor') %}
+          <form method="post" action="/config/{{ name }}/restore/{{ e.version }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf }}">
+            <button class="btn btn-ghost btn-sm" aria-label="Restore {{ e.version }}">Restore</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">No kept versions yet.</p>
+  {% endif %}
+</section>
+{% endfor %}

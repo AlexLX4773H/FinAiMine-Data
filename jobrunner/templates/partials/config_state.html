@@ -1,0 +1,52 @@
+{% for s in sources %}
+{% set st = s.state %}
+<section class="card pad config-source">
+  <h2>{{ s.source }}</h2>
+  {% if s.error %}
+  <div class="alert" role="alert">state/{{ s.source }}.json has a problem: {{ s.error }}</div>
+  {% elif st is none %}
+  <p class="muted">No runs recorded yet.</p>
+  {% else %}
+  <dl class="kv">
+    <dt>Last success</dt>
+    <dd>{% if st.last_success %}{{ st.last_success.finished_at|time }}
+      {%- if st.last_success.rows is not none %} · {{ st.last_success.rows }} rows{% endif %}
+      {%- if st.last_success.job_run_id %} · <a href="/runs/{{ st.last_success.job_run_id }}">run {{ st.last_success.job_run_id }}</a>{% endif %}
+      {%- else %}never{% endif %}</dd>
+    <dt>Last attempt</dt>
+    <dd>{% if st.last_attempt %}{{ st.last_attempt.finished_at|time }} · {{ st.last_attempt.status }}
+      {%- if st.last_attempt.job_run_id %} · <a href="/runs/{{ st.last_attempt.job_run_id }}">run {{ st.last_attempt.job_run_id }}</a>{% endif %}
+      {%- else %}none{% endif %}</dd>
+    {% if st.last_attempt and st.last_attempt.error %}<dt>Error</dt><dd class="mono">{{ st.last_attempt.error }}</dd>{% endif %}
+    {% if st.last_attempt and st.last_attempt.no_data %}<dt>No rows for</dt><dd class="mono">{{ st.last_attempt.no_data|join(', ') }}</dd>{% endif %}
+  </dl>
+  {% if s.windowed and s.key_rows %}
+  <form method="post" action="/config/state/{{ s.source }}/reset" class="config-keys">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <div class="table-scroll">
+    <table class="table small" data-sortable>
+      <thead><tr>{% if can('writer') %}<th data-nosort><span class="sr-only">Pick</span></th>{% endif %}<th>Key</th><th>Loaded from</th><th>Last date</th><th class="num">Weekdays behind</th></tr></thead>
+      <tbody>
+      {% for key, kr, behind in s.key_rows %}
+        <tr>
+          {% if can('writer') %}<td><input type="checkbox" name="keys" value="{{ key }}" aria-label="Pick {{ key }}"></td>{% endif %}
+          <td class="mono">{{ key }}</td>
+          <td class="nowrap">{{ kr.covered_from }}</td>
+          <td class="nowrap">{{ kr.last_date }}</td>
+          <td class="num">{{ behind }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% if can('writer') %}
+    <div class="config-actions">
+      <button class="btn btn-ghost btn-sm">Reset selected</button>
+      <span class="muted small">Forgets their loaded dates; the next run fetches them from the configured start.</span>
+    </div>
+    {% endif %}
+  </form>
+  {% endif %}
+  {% endif %}
+</section>
+{% endfor %}
