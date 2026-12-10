@@ -1,10 +1,12 @@
 """Where /login may send a signed-in user next: the platform UI's origins, from JOBRUNNER_RETURN_ORIGINS."""
 
+import re
 from typing import Optional
 from urllib.parse import urlsplit
 
 MAX_RETURN_URL = 2048
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+_HOST_RE = re.compile(r"[a-z0-9.-]+|[0-9a-f:.]+")  # a DNS name or IPv4, or the inside of a bracketed IPv6 address
 
 
 def _origin(scheme: str, host: str, port: Optional[int]) -> str:
@@ -21,9 +23,14 @@ def _origin_of(url: str) -> Optional[str]:
         port = parts.port
     except ValueError:
         return None
-    if parts.scheme not in _DEFAULT_PORTS or not parts.hostname or "@" in parts.netloc:
+    host = parts.hostname
+    if parts.scheme not in _DEFAULT_PORTS or not host or "@" in parts.netloc or not _HOST_RE.fullmatch(host):
         return None
-    return _origin(parts.scheme, parts.hostname, port)
+    return _origin(parts.scheme, host, port)
+
+
+def _has_control_or_space(text: str) -> bool:
+    return any(ord(char) <= 0x20 or ord(char) == 0x7F for char in text)
 
 
 def parse_origins(raw: str) -> tuple[str, ...]:
@@ -32,7 +39,8 @@ def parse_origins(raw: str) -> tuple[str, ...]:
     for entry in (item.strip() for item in raw.split(",")):
         if not entry:
             continue
-        origin = _origin_of(entry)
+        # The origin goes into the CSP header, so nothing odd may pass; urlsplit would drop tabs and newlines.
+        origin = None if _has_control_or_space(entry) else _origin_of(entry)
         if origin is None or urlsplit(entry).path not in ("", "/") or any(char in entry for char in "?#\\"):
             raise ValueError(f"JOBRUNNER_RETURN_ORIGINS: '{entry}' isn't an origin like http://casaos.local:5173")
         origins.append(origin)
@@ -43,6 +51,6 @@ def safe_return_url(raw: Optional[str], origins: tuple[str, ...]) -> Optional[st
     """`raw` unchanged when it is an absolute URL on one of `origins`; otherwise None."""
     if not raw or not origins or len(raw) > MAX_RETURN_URL or raw != raw.strip():
         return None
-    if "\\" in raw or any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw):
+    if "\\" in raw or _has_control_or_space(raw):
         return None
     return raw if _origin_of(raw) in origins else None

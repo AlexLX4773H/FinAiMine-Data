@@ -48,6 +48,18 @@ def test_parse_origins_rejects_other_malformed_entries(entry):
         parse_origins(entry)
 
 
+@pytest.mark.parametrize("entry", ["http://*", "http://*.x", "http://a b", "http://x;y", "http://a\nb", "http://a\tb",
+                                   "http://x;script-src *", "http://a'b", "http://a<b>"])
+def test_parse_origins_rejects_malformed_hosts(entry):
+    with pytest.raises(ValueError) as exc:
+        parse_origins(entry)
+    assert str(exc.value) == BAD_ENTRY_MSG.format(entry)
+
+
+def test_parse_origins_accepts_ipv6_and_ip_hosts():
+    assert parse_origins("http://[::1]:5173, http://192.168.1.5:5173") == ("http://[::1]:5173", "http://192.168.1.5:5173")
+
+
 def test_load_settings_parses_and_rejects_return_origins():
     env = {"JOBRUNNER_PASSWORD": "p" * 12, "JOBRUNNER_SECRET_KEY": "k" * 40}
     assert load_settings(env).return_origins == ()
@@ -87,6 +99,11 @@ def test_rejects_lookalikes(url):
     assert safe_return_url(url, O) is None
 
 
+@pytest.mark.parametrize("url", ["http://casaos.local/", "http://casaos.local:5174/", "http://casaos.local:80/"])
+def test_rejects_port_mismatch_on_right_scheme_and_host(url):
+    assert safe_return_url(url, O) is None
+
+
 def test_accepts_url_of_exactly_2048_characters():
     url = "http://casaos.local:5173/" + "a" * (2048 - len("http://casaos.local:5173/"))
     assert len(url) == 2048 and safe_return_url(url, O) == url
@@ -103,6 +120,13 @@ def test_login_with_next_redirects_there(client):
     assert f'name="next" value="{target}"' in page.text
     assert response.status_code == 303
     assert response.headers["location"] == target
+
+
+def test_next_is_html_escaped_in_the_hidden_field(client):
+    target = 'http://casaos.local:5173/a"><b>?q=<x>'
+    page = client.get("/login", params={"next": target})
+    assert 'name="next" value="http://casaos.local:5173/a&#34;&gt;&lt;b&gt;?q=&lt;x&gt;"' in page.text
+    assert '"><b>' not in page.text
 
 
 def test_login_with_bad_next_goes_home(client):
