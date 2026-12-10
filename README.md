@@ -376,6 +376,8 @@ Each role includes everything the roles above it in this table can do:
 
 **A password with special characters.** In `.env`, wrap a `JOBRUNNER_PASSWORD` that contains `#`, `$` or quotes in single quotes (`JOBRUNNER_PASSWORD='your#password'`), and don't use a single quote (`'`) inside it.
 
+**Signing in to the platform UI.** Set `JOBRUNNER_RETURN_ORIGINS` in `.env` to the address of the platform UI, for example `JOBRUNNER_RETURN_ORIGINS=http://casaos.local:5173` (several addresses are separated by commas). The UI then sends people to this app's login page with `?next=` and, after they sign in, the login page sends them back to the UI. Only an address in the list is accepted; any other `next` is ignored and people land on the home page as before. Leave it empty to turn the return off. The UI, FinAiMine-AI and this app must be reached at the same host name (`casaos.local` in the example, not a mix of that and an IP address) for the shared login to work. A mistyped entry stops the job app at start-up with a message naming it.
+
 **Give Contributor only to people you'd trust as admin.** A contributor's notebooks, pipelines and JupyterLab code run as the app's own user, so they can get around every other role. Readers and writers can't run code of their own (writers run existing jobs and notebooks; the SQL editor is locked down for them).
 
 **Known limits:**
@@ -583,6 +585,7 @@ The main settings are below. The full lists are in [`.env.example`](.env.example
 | `NEWSAPI_KEY`, `FMP_KEY` | empty | Optional API keys |
 | `JOBRUNNER_USERNAME` | `admin` | The admin's user name for the job app (Docker only) |
 | `JOBRUNNER_PASSWORD`, `JOBRUNNER_SECRET_KEY` | — | The admin's password and the key that signs sessions (Docker only; required there) |
+| `JOBRUNNER_RETURN_ORIGINS` | empty | Docker: platform UI addresses the login page may send people back to ([Users and roles](#users-and-roles)) |
 | `FINAIMINE_PROFILE` | `auto` | Docker: Spark sizes for this machine: `server-12g`, `laptop-32g` or `auto` ([Resources and sizing](#resources-and-sizing)) |
 | `FINAIMINE_CPUS`, `FINAIMINE_MEMORY` | measured | Docker, `auto` only: how much FinAiMine may use in total |
 | `FINAIMINE_WAREHOUSE_DIR`, `FINAIMINE_STATE_DIR` | Docker volumes | Docker: host folders for the tables and the job state |

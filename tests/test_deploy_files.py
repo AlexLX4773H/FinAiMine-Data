@@ -87,6 +87,18 @@ def test_casaos_lists_login_settings_on_finaimine_jobs_only():
             assert not set(SECRETS) & set(env), name
 
 
+def test_return_origins_on_finaimine_jobs_only():
+    # Not a secret, but only the job app's login page reads it, so only that service gets it.
+    for name, svc in MAIN["services"].items():
+        assert ("JOBRUNNER_RETURN_ORIGINS" in svc.get("environment", {})) == (name == "finaimine-jobs"), name
+    for name, svc in CASA["services"].items():
+        assert ("JOBRUNNER_RETURN_ORIGINS" in svc["environment"]) == (name == "finaimine-jobs"), name
+    assert MAIN["services"]["finaimine-jobs"]["environment"]["JOBRUNNER_RETURN_ORIGINS"] == "${JOBRUNNER_RETURN_ORIGINS:-}"
+    assert CASA["services"]["finaimine-jobs"]["environment"]["JOBRUNNER_RETURN_ORIGINS"] == ""
+    for template in (".env.example", ".env.windows.example"):
+        assert _dotenv(ROOT / "deploy/casaos" / template)["JOBRUNNER_RETURN_ORIGINS"] == "", template
+
+
 def test_jobs_container_starts_as_root_in_both_files():
     # PID 1 (tini) runs as root so the app user can't read its environment; the entrypoint drops to app.
     for compose in (MAIN, CASA):
