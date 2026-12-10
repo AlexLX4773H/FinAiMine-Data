@@ -32,6 +32,7 @@ def settings(tmp_path):
         spark_master_ui_url="http://spark-master:9080",
         server_host="localhost",
         username="admin",
+        return_origins=("http://casaos.local:5173",),
     )
 
 

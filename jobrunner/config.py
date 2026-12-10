@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlparse
 
+from jobrunner.returnto import parse_origins
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -29,6 +31,7 @@ class Settings:
     host_config_dir: str = ""  # FINAIMINE_CONFIG_DIR: where /data/config lives on the host (shown on the Config page)
     warehouse_files_url: str = ""
     notebooks_files_url: str = ""
+    return_origins: tuple[str, ...] = ()  # JOBRUNNER_RETURN_ORIGINS: platform UI origins /login may return to
 
     @property
     def db_path(self) -> Path:
@@ -127,4 +130,5 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         host_config_dir=(env.get("FINAIMINE_CONFIG_DIR") or "").strip(),
         warehouse_files_url=_http_url(env.get("JOBRUNNER_WAREHOUSE_FILES_URL") or "", "JOBRUNNER_WAREHOUSE_FILES_URL"),
         notebooks_files_url=_http_url(env.get("JOBRUNNER_NOTEBOOKS_FILES_URL") or "", "JOBRUNNER_NOTEBOOKS_FILES_URL"),
+        return_origins=parse_origins(env.get("JOBRUNNER_RETURN_ORIGINS") or ""),
     )

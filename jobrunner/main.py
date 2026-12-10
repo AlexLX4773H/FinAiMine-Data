@@ -42,6 +42,7 @@ from jobrunner.labels import STATUS_LABELS
 from jobrunner.notebook_view import inspect_job
 from jobrunner.notebooks import EXAMPLE_NOTEBOOK, seed
 from jobrunner.pipelines import run_steps as pipeline_steps
+from jobrunner.returnto import safe_return_url
 from jobrunner.pages import Web
 from jobrunner.pages import catalog as catalog_pages
 from jobrunner.pages import config as config_pages
@@ -89,12 +90,15 @@ CRON_PRESETS = [
 ]
 
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
-       "connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+       "connect-src 'self'; frame-ancestors 'none'; {form_action}; base-uri 'none'")
 
 
-def csp_header(jupyter_url: str) -> str:
-    """The app's CSP; the only page it may show in a frame is JupyterLab (the Notebooks page)."""
-    return f"{CSP}; frame-src {jupyter_url}"
+def csp_header(jupyter_url: str, return_origins: tuple[str, ...] = ()) -> str:
+    """The app's CSP; the only page it may show in a frame is JupyterLab (the Notebooks page).
+
+    `form-action` also lists the platform UI origins: Chrome applies it to the redirect after the login post."""
+    form_action = " ".join(("form-action", "'self'", *return_origins))
+    return f"{CSP.format(form_action=form_action)}; frame-src {jupyter_url}"
 
 
 # ---------------------------------------------------------------- template helpers
@@ -255,7 +259,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     users = app.state.users = Users(db, settings)
     need = make_need(users, lambda raw: tokens.resolve(db, raw))
 
-    csp = csp_header(settings.jupyter_url)
+    csp = csp_header(settings.jupyter_url, settings.return_origins)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -338,26 +342,30 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     @app.get("/login")
     def login_page(request: Request):
+        next_url = safe_return_url(request.query_params.get("next"), settings.return_origins)
         if users.resolve(request.session):
-            return RedirectResponse("/", status_code=303)
-        return render(request, "login.html")
+            return RedirectResponse(next_url or "/", status_code=303)
+        return render(request, "login.html", next=next_url)
 
     @app.post("/login", dependencies=[Depends(require_csrf)])
     async def login_submit(request: Request):
         ip = request.client.host if request.client else "unknown"
-        if limiter.blocked(ip):
-            return render(request, "login.html", 429, error="Too many attempts. Try again in a few minutes.")
         form = await request.form()
+        # The hidden field is user input: check it again.
+        next_url = safe_return_url(str(form.get("next", "")), settings.return_origins)
+        if limiter.blocked(ip):
+            return render(request, "login.html", 429, next=next_url,
+                          error="Too many attempts. Try again in a few minutes.")
         username = str(form.get("username", ""))
         # scrypt takes a moment: off the event loop, so live logs and polls keep flowing.
         user = await run_in_threadpool(users.authenticate, username, str(form.get("password", "")))
         if user is None:
             limiter.record_failure(ip)
-            return render(request, "login.html", 401, username=username, error=WRONG_LOGIN_MSG)
+            return render(request, "login.html", 401, username=username, next=next_url, error=WRONG_LOGIN_MSG)
         limiter.reset(ip)
         request.session.clear()  # a new session: no CSRF token or other value from before the login
         request.session.update(users.session_for(user))
-        return RedirectResponse("/", status_code=303)
+        return RedirectResponse(next_url or "/", status_code=303)
 
     @app.post("/logout", dependencies=need("reader", csrf=True))
     def logout(request: Request):
