@@ -88,7 +88,7 @@ def test_casaos_lists_login_settings_on_finaimine_jobs_only():
 
 
 def test_return_origins_on_finaimine_jobs_only():
-    # Not a secret, but only the job app's login page reads it, so only that service gets it.
+    # Not a secret, but only the job app's login page reads it, so only finaimine-jobs declares it (env_file hands every variable to every service).
     for name, svc in MAIN["services"].items():
         assert ("JOBRUNNER_RETURN_ORIGINS" in svc.get("environment", {})) == (name == "finaimine-jobs"), name
     for name, svc in CASA["services"].items():

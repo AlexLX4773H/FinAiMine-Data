@@ -1,11 +1,14 @@
 """Login with ?next=: return to an allowlisted platform UI address (NEW_PLAN_08)."""
 
+import dataclasses
+import html
 import re
 
 import pytest
+from fastapi.testclient import TestClient
 
 from jobrunner.config import load_settings
-from jobrunner.main import csp_header
+from jobrunner.main import create_app, csp_header
 from jobrunner.returnto import parse_origins, safe_return_url
 
 TEST_PASSWORD = "test-password-123"  # as in conftest
@@ -21,7 +24,7 @@ def _form_login(client, next_url=None, password=TEST_PASSWORD):
     data = {"username": "admin", "password": password, "csrf_token": CSRF_RE.search(page.text).group(1)}
     hidden = re.search(r'name="next" value="([^"]*)"', page.text)
     if hidden:
-        data["next"] = hidden.group(1).replace("&amp;", "&")
+        data["next"] = html.unescape(hidden.group(1))
     return page, client.post("/login", data=data, follow_redirects=False)
 
 
@@ -51,6 +54,13 @@ def test_parse_origins_rejects_other_malformed_entries(entry):
 @pytest.mark.parametrize("entry", ["http://*", "http://*.x", "http://a b", "http://x;y", "http://a\nb", "http://a\tb",
                                    "http://x;script-src *", "http://a'b", "http://a<b>"])
 def test_parse_origins_rejects_malformed_hosts(entry):
+    with pytest.raises(ValueError) as exc:
+        parse_origins(entry)
+    assert str(exc.value) == BAD_ENTRY_MSG.format(entry)
+
+
+@pytest.mark.parametrize("entry", ["http://[v1.example]:5173", "http://evil[::1]:5173", "http://[::1]x:5173"])
+def test_parse_origins_rejects_odd_bracketed_hosts(entry):
     with pytest.raises(ValueError) as exc:
         parse_origins(entry)
     assert str(exc.value) == BAD_ENTRY_MSG.format(entry)
@@ -108,6 +118,11 @@ def test_accepts_url_of_exactly_2048_characters():
     url = "http://casaos.local:5173/" + "a" * (2048 - len("http://casaos.local:5173/"))
     assert len(url) == 2048 and safe_return_url(url, O) == url
     assert safe_return_url(url + "a", O) is None
+
+
+def test_rejects_text_before_a_bracketed_host():
+    assert safe_return_url("http://evil[::1]:5173/", ("http://[::1]:5173",)) is None
+    assert safe_return_url("http://[::1]:5173/x", ("http://[::1]:5173",)) == "http://[::1]:5173/x"
 
 
 def test_none_when_no_origins_configured():
@@ -180,3 +195,25 @@ def test_csp_header_adds_origins_to_form_action_only():
     widened = csp_header("http://j:8888", ("http://a:1", "https://b"))
     assert "form-action 'self';" in plain
     assert widened == plain.replace("form-action 'self';", "form-action 'self' http://a:1 https://b;")
+
+
+@pytest.fixture
+def empty_client(settings, fake_queue, fake_scheduler, db, fake_sql):
+    """An app with JOBRUNNER_RETURN_ORIGINS empty: the setting every existing deployment starts with."""
+    unset = dataclasses.replace(settings, return_origins=())
+    return TestClient(create_app(unset, queue=fake_queue, scheduler=fake_scheduler, db=db, sql_engine=fake_sql,
+                                 start_background=False))
+
+
+def test_empty_setting_ignores_next_everywhere(empty_client):
+    target = "http://casaos.local:5173/x"
+    page = empty_client.get("/login", params={"next": target})
+    assert 'name="next"' not in page.text
+    csp = page.headers["Content-Security-Policy"]
+    assert "form-action 'self';" in csp and "casaos" not in csp
+    response = empty_client.post("/login", data={"username": "admin", "password": TEST_PASSWORD, "next": target,
+                                                 "csrf_token": CSRF_RE.search(page.text).group(1)},
+                                 follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == "/"
+    response = empty_client.get("/login", params={"next": target}, follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == "/"

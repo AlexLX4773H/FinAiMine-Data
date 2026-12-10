@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 MAX_RETURN_URL = 2048
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _HOST_RE = re.compile(r"[a-z0-9.-]+|[0-9a-f:.]+")  # a DNS name or IPv4, or the inside of a bracketed IPv6 address
+# The whole netloc: urlsplit ignores text before "[" and between "]" and ":", so check its shape ourselves.
+_NETLOC_RE = re.compile(r"(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(:[0-9]*)?", re.IGNORECASE)
 
 
 def _origin(scheme: str, host: str, port: Optional[int]) -> str:
@@ -25,6 +27,8 @@ def _origin_of(url: str) -> Optional[str]:
         return None
     host = parts.hostname
     if parts.scheme not in _DEFAULT_PORTS or not host or "@" in parts.netloc or not _HOST_RE.fullmatch(host):
+        return None
+    if not _NETLOC_RE.fullmatch(parts.netloc):
         return None
     return _origin(parts.scheme, host, port)
 

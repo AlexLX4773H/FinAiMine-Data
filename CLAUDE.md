@@ -63,6 +63,6 @@ What to collect lives in JSON files under `CONFIG_STORE_PATH` (`./config_store` 
 
 - **Missing data stays missing:** never zero-fill. `etl/qa.py` flags zero-filled values.
 - **The model target** is the next-session return from `adj_close`, not the price. Report the zero-return baseline and `beats_baseline`, and never a made-up "confidence %".
-- **Design docs:** `docs/GROK_PLAN.md` and `docs/NEW_PLAN_01`–`06` are current. `docs/plan.md`, `INDIAN_STOCKS_DELTA_PLAN.md` and `PYSPARK_JUPYTERLAB_SETUP_PLAN.md` are history; don't take table names, the catalog class or the model target from them.
+- **Design docs:** `docs/GROK_PLAN.md` and `docs/NEW_PLAN_01`–`06` and `NEW_PLAN_08` (login return) are current. `docs/plan.md`, `INDIAN_STOCKS_DELTA_PLAN.md` and `PYSPARK_JUPYTERLAB_SETUP_PLAN.md` are history; don't take table names, the catalog class or the model target from them.
 - **Secrets:** the repo is public, so docs, plans and tests use placeholder passwords (as in `tests/jobrunner/conftest.py`), and real values live only in git-ignored `.env` files.
 - **Commit messages** follow `type(scope): summary`, for example `fix(users): …` or `feat(workspace): …`.

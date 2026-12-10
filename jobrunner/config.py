@@ -99,7 +99,7 @@ def _http_url(raw: str, name: str) -> str:
 
 
 def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
-    """Read the job runner settings. Errors name the variable, never its value."""
+    """Read the job runner settings. Errors name the variable, never a secret's value."""
     password = env.get("JOBRUNNER_PASSWORD") or ""
     if len(password) < 12:
         raise ValueError("JOBRUNNER_PASSWORD must be set and at least 12 characters")

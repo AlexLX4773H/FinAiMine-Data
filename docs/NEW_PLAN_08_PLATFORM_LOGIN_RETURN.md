@@ -1,6 +1,6 @@
 # Return to the Platform UI After Login — Implementation Plan
 
-> 🆕 **NEW PLAN** · Status: **planned** (2026-12-10) · Order: 01 → 03 → 04 → 05 → 06 → 07 → **08** (independent of 07: it touches only the login page)
+> 🆕 **NEW PLAN** · Status: **implemented** (2026-12-10) on `feat/platform-login-return` · Order: 01 → 03 → 04 → 05 → 06 → 07 → **08** (independent of 07: it touches only the login page)
 >
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax for tracking. Every task ends with a test run and a commit.
 

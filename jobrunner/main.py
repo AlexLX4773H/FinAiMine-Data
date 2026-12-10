@@ -89,7 +89,7 @@ CRON_PRESETS = [
     ("0 8 * * sun", "Sundays 08:00"),
 ]
 
-CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+_CSP_TEMPLATE = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
        "connect-src 'self'; frame-ancestors 'none'; {form_action}; base-uri 'none'")
 
 
@@ -98,7 +98,7 @@ def csp_header(jupyter_url: str, return_origins: tuple[str, ...] = ()) -> str:
 
     `form-action` also lists the platform UI origins: Chrome applies it to the redirect after the login post."""
     form_action = " ".join(("form-action", "'self'", *return_origins))
-    return f"{CSP.format(form_action=form_action)}; frame-src {jupyter_url}"
+    return f"{_CSP_TEMPLATE.format(form_action=form_action)}; frame-src {jupyter_url}"
 
 
 # ---------------------------------------------------------------- template helpers
