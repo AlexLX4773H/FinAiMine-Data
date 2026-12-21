@@ -43,7 +43,7 @@
 
 ```python
 def test_network_has_a_fixed_name_in_both_files():
-    for doc in (compose(), casaos_app()):   # the file's existing loaders
+    for doc in (MAIN, CASA):   # the file's existing module-level loads
         assert doc["networks"]["finaimine"] == {"name": "finaimine-net"}
         assert all(s.get("networks") == ["finaimine"] for name, s in doc["services"].items())
 ```
