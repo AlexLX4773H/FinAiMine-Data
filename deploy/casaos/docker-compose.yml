@@ -195,8 +195,9 @@ services:
       timeout: 5s
       retries: 5
 
+# Fixed network name so sibling platform stacks (FinAiMine-AI, FinAiMine-UI) can join as external: true.
 networks:
-  finaimine: {}
+  finaimine: { name: finaimine-net }
 
 # Used when FINAIMINE_WAREHOUSE_DIR / FINAIMINE_STATE_DIR / FINAIMINE_CONFIG_DIR are empty
 # (Windows keeps its job state here).
