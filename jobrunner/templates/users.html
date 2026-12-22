@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Users{% endblock %}
-{% macro role_select(selected="") %}
-<select name="role" aria-label="Role">
+{% macro role_select(selected="", username="") %}
+<select name="role" aria-label="{{ 'Role for ' ~ username if username else 'Role' }}">
   {% for value, label in role_options %}<option value="{{ value }}"{{ ' selected' if value == selected }}>{{ label }}</option>{% endfor %}
 </select>
 {% endmacro %}
@@ -15,7 +15,7 @@
 <div class="notice" role="status">{{ jupyter }} may still have JupyterLab open. To cut them off now, restart JupyterLab: docker compose restart finaimine-workspace (CasaOS: stop and start the app).</div>
 {% endif %}
 <div class="card">
-  <div class="table-scroll">
+  <div class="table-scroll" tabindex="0" role="region" aria-label="Users table">
   <table class="table" data-sortable>
     <thead><tr><th>Username</th><th>Role</th><th>Status</th><th>Created</th><th>Last login</th><th class="actions-col" data-nosort>Actions</th></tr></thead>
     <tbody>
@@ -38,7 +38,7 @@
           <div class="user-actions">
             <form method="post" action="/users/{{ u.username }}/role" class="inline-form">
               <input type="hidden" name="csrf_token" value="{{ csrf }}">
-              {{ role_select(u.role) }}
+              {{ role_select(u.role, u.username) }}
               <button class="btn btn-ghost btn-sm" aria-label="Change role of {{ u.username }}">Change role</button>
             </form>
             <form method="post" action="/users/{{ u.username }}/disable" class="inline-form">
@@ -46,18 +46,18 @@
               <input type="hidden" name="disabled" value="{{ '0' if u.disabled else '1' }}">
               <button class="btn btn-ghost btn-sm" aria-label="{{ 'Enable' if u.disabled else 'Disable' }} {{ u.username }}">{{ 'Enable' if u.disabled else 'Disable' }}</button>
             </form>
-            <button class="btn btn-danger btn-sm" hx-post="/users/{{ u.username }}/delete" hx-swap="none"
+            <details class="options">
+              <summary class="btn btn-ghost btn-sm" aria-label="Reset password for {{ u.username }}">Reset password</summary>
+              <form method="post" action="/users/{{ u.username }}/password" class="options-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf }}">
+                <label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+                <label>Confirm <input name="confirm" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+                <button class="btn btn-primary btn-sm">Reset</button>
+              </form>
+            </details>
+            <button type="button" class="btn btn-danger btn-sm" hx-post="/users/{{ u.username }}/delete" hx-swap="none"
                     hx-confirm="Delete the user {{ u.username }}? They are logged out at once." aria-label="Delete {{ u.username }}">✕</button>
           </div>
-          <details class="options">
-            <summary class="btn btn-ghost btn-sm">Reset password</summary>
-            <form method="post" action="/users/{{ u.username }}/password" class="options-form">
-              <input type="hidden" name="csrf_token" value="{{ csrf }}">
-              <label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
-              <label>Confirm <input name="confirm" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
-              <button class="btn btn-primary btn-sm">Reset</button>
-            </form>
-          </details>
         </td>
       </tr>
     {% endfor %}
