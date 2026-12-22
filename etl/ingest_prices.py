@@ -4,11 +4,15 @@ MERGE on (ticker, date, source). Each ticker is fetched from its last loaded dat
 with no run state yet gets backfill_years of history (ingestion.json, NEW_PLAN_06).
 """
 
+import csv
 import datetime
+import io
+import math
 import logging
 from typing import List, Optional
 
 import pandas as pd
+import requests
 import yfinance as yf
 
 from config import store
@@ -25,6 +29,23 @@ def _to_date_str(value) -> str:
     if hasattr(value, "strftime"):
         return value.strftime("%Y-%m-%d")
     return str(value)[:10]
+
+
+def _nifty_close(day: datetime.date) -> Optional[float]:
+    """Use only the exact session and index in the official NSE end-of-day file."""
+    url = f"https://archives.nseindia.com/content/indices/ind_close_all_{day:%d%m%Y}.csv"
+    try:
+        response = requests.get(url, timeout=10)
+        response.raise_for_status()
+        for row in csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))):
+            if (row["Index Name"].strip() == "Nifty 50"
+                    and row["Index Date"].strip() == day.strftime("%d-%m-%Y")):
+                close = float(row["Closing Index Value"])
+                if math.isfinite(close) and close > 0:
+                    return close
+    except (requests.RequestException, KeyError, ValueError, TypeError, AttributeError, csv.Error) as exc:
+        logger.warning("NSE index close unavailable for %s (%s)", day, type(exc).__name__)
+    return None
 
 
 def fetch_yfinance_prices(
@@ -97,6 +118,16 @@ def fetch_yfinance_prices(
     for col in ["open", "high", "low", "close", "adj_close", "volume", "dividends", "stock_splits"]:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
+    df["close_source"] = "yfinance"
+    df.loc[df["close"].isna(), "close_source"] = None
+    missing = df.loc[(df["ticker"] == "^NSEI") & df["close"].isna()]
+    # Bound requests even if a provider outage affects an entire multi-year backfill.
+    for idx, row in missing.sort_values("date").tail(5).iterrows():
+        close = _nifty_close(datetime.date.fromisoformat(row["date"]))
+        if close is not None and row["low"] <= close <= row["high"]:
+            df.at[idx, "close"] = close
+            df.at[idx, "close_source"] = "nse_indices"
+            logger.info("Recovered Nifty 50 close from NSE for %s", row["date"])
     return df
 
 
