@@ -5,6 +5,7 @@ from typing import List, Optional
 
 import pandas as pd
 
+from config import store
 from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import read_delta_table
 from etl import run_state
@@ -17,6 +18,12 @@ def _issues_prices(df: pd.DataFrame, layer: str) -> List[str]:
     if df.empty:
         issues.append(f"{layer}: empty")
         return issues
+    if "close" in df:
+        missing = df["close"].isna()
+        if missing.any():
+            latest = df["date"].max()
+            count = int((missing & df["date"].eq(latest)).sum())
+            issues.append(f"{layer}: {missing.sum()} missing closes ({count} on latest session {latest})")
     key_dups = df.duplicated(subset=["ticker", "date"]).sum()
     if key_dups:
         issues.append(f"{layer}: {key_dups} duplicate (ticker, date)")
@@ -53,6 +60,14 @@ def _run_qa() -> List[str]:
 
     gold = read_delta_table(TABLE_PATHS["gold_stock_features"])
     issues.extend(_issues_prices(gold, "gold_stock_features"))
+
+    if not gold.empty:
+        latest = gold["date"].max()
+        present = set(gold.loc[gold["date"] == latest, "ticker"])
+        absent = sorted(set(store.tracked_tickers()) - present)
+        if absent:
+            issues.append(f"gold_stock_features: {len(absent)} tracked tickers without a row on {latest}: "
+                          + ", ".join(absent))
 
     preds = read_delta_table(TABLE_PATHS["gold_predictions"])
     if not preds.empty and not gold.empty and "as_of_date" in preds.columns:

@@ -65,9 +65,9 @@ def transform_silver_prices():
     df = df.sort_values(by=sort_cols)
     df = df.drop_duplicates(subset=["ticker", "date"], keep="last")
 
-    px = df["adj_close"].where(df["adj_close"].notna(), df["close"])
-    df["daily_return"] = df.assign(_px=px).groupby("ticker")["_px"].pct_change()
-    df["price_change"] = df.assign(_px=px).groupby("ticker")["_px"].diff()
+    if "close_source" not in df:
+        df["close_source"] = None
+    df["close_source"] = df["close_source"].fillna(df["source"]).where(df["close"].notna())
 
     bhav = read_delta_table(TABLE_PATHS["bronze_bhavcopy"])
     if not bhav.empty:
@@ -76,7 +76,10 @@ def transform_silver_prices():
         bhav["bhav_date"] = pd.to_datetime(bhav["bhav_date"], errors="coerce").dt.strftime("%Y-%m-%d")
         if "series" in bhav.columns:
             bhav = bhav[bhav["series"].fillna("EQ").isin(["EQ", "BE"])]
-        keep = [c for c in ["symbol", "bhav_date", "delivery_qty", "delivery_pct"] if c in bhav.columns]
+        if "close" in bhav and "series" in bhav:
+            bhav["eq_close"] = pd.to_numeric(bhav["close"], errors="coerce").where(bhav["series"] == "EQ")
+            bhav = bhav.sort_values("series", kind="stable")
+        keep = [c for c in ["symbol", "bhav_date", "delivery_qty", "delivery_pct", "eq_close"] if c in bhav.columns]
         bhav = bhav[keep].drop_duplicates(subset=["symbol", "bhav_date"], keep="last")
         df["symbol"] = df["ticker"].map(ticker_to_nse_symbol)
         df = df.merge(
@@ -86,7 +89,23 @@ def transform_silver_prices():
             how="left",
             suffixes=("", "_bhav"),
         )
+        if "eq_close" in df:
+            # An exchange close is unadjusted. Never substitute a BSE price or a previous day.
+            close = df.pop("eq_close")
+            recover = (df["ticker"].str.endswith(".NS") & df["close"].isna()
+                       & close.gt(0) & close.between(df["low"].round(2), df["high"].round(2)))
+            # Yahoo floats can be a fraction of a paisa below an exact NSE high (or above a low).
+            df.loc[recover, "high"] = np.maximum(df.loc[recover, "high"], close[recover])
+            df.loc[recover, "low"] = np.minimum(df.loc[recover, "low"], close[recover])
+            df.loc[recover, "close"] = close[recover]
+            df.loc[recover, "close_source"] = "nse_bhavcopy"
+            logger.info("Recovered %d equity closes from NSE bhavcopy", recover.sum())
         df = df.drop(columns=["bhav_date"], errors="ignore")
+
+    px = df["adj_close"].where(df["adj_close"].notna(), df["close"])
+    grouped = px.groupby(df["ticker"])
+    df["daily_return"] = grouped.pct_change(fill_method=None)
+    df["price_change"] = grouped.diff()
 
     df["_transformed_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     logger.info("Writing %d rows to silver_prices.", len(df))
