@@ -53,6 +53,12 @@ def test_casaos_app_matches_the_main_compose_file():
         assert casa["volumes"] == VOLUMES, f"{name}.volumes"
 
 
+def test_network_has_a_fixed_name_in_both_files():
+    for doc in (MAIN, CASA):
+        assert doc["networks"]["finaimine"] == {"name": "finaimine-net"}
+        assert all(s.get("networks") == ["finaimine"] for name, s in doc["services"].items())
+
+
 def test_casaos_app_opens_the_job_app():
     meta = CASA["x-casaos"]
     assert (meta["main"], meta["port_map"], meta["scheme"]) == ("finaimine-jobs", "8090", "http")

@@ -305,6 +305,33 @@ In `.env`, set:
 
 ---
 
+## Running the whole platform
+
+The full platform runs three containerised parts on one shared Docker network (`finaimine-net`), plus Ollama on the host for the local model:
+
+| Part | Compose file | Service(s) | Port(s) | Notes |
+|------|--------------|------------|---------|-------|
+| **Data stack** | [`deploy/casaos/docker-compose.yml`](deploy/casaos/docker-compose.yml) (or [`deploy/casaos/casaos-app.yml`](deploy/casaos/casaos-app.yml)) | `finaimine-jobs`, `finaimine-workspace`, `spark-master`, `spark-worker`, `spark-history` | **8090** (workspace & login), 8888, 9080, 9081, 9180, 9040 | Creates `finaimine-net`; this stack stays the only writer |
+| **Platform API** | `FinAiMine-AI/deploy/docker-compose.yml` | `finaimine-ai` | **8000** | Joins external `finaimine-net`; mounts the warehouse and config store **read-only** (`:ro`); reaches Ollama on the host at `http://host.docker.internal:11434` |
+| **Platform UI** | `FinAiMine-UI/deploy/docker-compose.yml` | `finaimine-ui` | **5173** (host) → **8080** (nginx) | Joins external `finaimine-net`; serves the web app |
+| **Ollama** | Host machine (not in a container) | — | **11434** | Local LLM on the host GPU |
+
+**Start order.** Bring up this stack first so `finaimine-net` and the named volumes exist, then start the API, then the UI (each from its deploy folder):
+
+1. **Data stack** (`FinAiMine-Data/deploy/casaos`): `docker compose up -d --build` (or build the image over SSH and start the FinAiMine app in CasaOS for Route A).
+2. **FinAiMine-AI** (`FinAiMine-AI/deploy`): `docker compose up -d --build`.
+3. **FinAiMine-UI** (`FinAiMine-UI/deploy`): `docker compose up -d --build`.
+
+**One host name and shared login.** Set `JOBRUNNER_RETURN_ORIGINS` in `deploy/casaos/.env` (or in the CasaOS app settings for Route A) to the platform UI's address:
+- Windows: `JOBRUNNER_RETURN_ORIGINS=http://localhost:5173`
+- CasaOS server: `JOBRUNNER_RETURN_ORIGINS=http://casaos.local:5173`
+
+Reach all three services — the UI (`:5173`), FinAiMine-AI (`:8000`) and the workspace (`:8090`) — at **one host name** (for example `localhost` on Windows or `casaos.local` on the server; never mix `localhost` with `127.0.0.1` or a LAN IP). The workspace's `finaimine_session` cookie is scoped to that host name, and `/login?next=` refuses any origin not in `JOBRUNNER_RETURN_ORIGINS`.
+
+See [`FinAiMine-AI/README.md`](../FinAiMine-AI/README.md) and [`FinAiMine-UI/README.md`](../FinAiMine-UI/README.md) for their own settings and deploy instructions, and [`docs/NEW_PLAN_09_PLATFORM_CONTAINERS.md`](docs/NEW_PLAN_09_PLATFORM_CONTAINERS.md) for the plan.
+
+---
+
 ## Workspace: notebooks, SQL editor and pipelines
 
 The job app is also a small personal Databricks. Its sidebar has the sections **Workspace**, **Data**, **Workflows** and **Compute**.
@@ -607,4 +634,5 @@ The main settings are below. The full lists are in [`.env.example`](.env.example
 | [`docs/NEW_PLAN_05_USERS_AND_ROLES.md`](docs/NEW_PLAN_05_USERS_AND_ROLES.md) | Usernames, an admin from `.env`, admin-managed users with roles (implemented) |
 | [`docs/NEW_PLAN_06_CONFIG_STORE.md`](docs/NEW_PLAN_06_CONFIG_STORE.md) | Stocks, funds, backfill years and scoring weights as JSON files in a shared folder; each ingest continues from its last loaded date; Config page and config API (implemented) |
 | [`docs/NEW_PLAN_08_PLATFORM_LOGIN_RETURN.md`](docs/NEW_PLAN_08_PLATFORM_LOGIN_RETURN.md) | After login, return to an allowlisted platform UI address (`?next=`, `JOBRUNNER_RETURN_ORIGINS`) (implemented) |
+| [`docs/NEW_PLAN_09_PLATFORM_CONTAINERS.md`](docs/NEW_PLAN_09_PLATFORM_CONTAINERS.md) | Fixed Docker network `finaimine-net` and running the platform containers together (in progress) |
 | `docs/plan.md`, `docs/INDIAN_STOCKS_DELTA_PLAN.md`, `docs/PYSPARK_JUPYTERLAB_SETUP_PLAN.md` | Older plans, kept for history; don't follow them for table names, the Spark catalog class or the model target |

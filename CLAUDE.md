@@ -57,12 +57,12 @@ What to collect lives in JSON files under `CONFIG_STORE_PATH` (`./config_store` 
 - **JupyterLab** (`workspace/jupyter_auth.py`) has no login of its own. It forwards the app's session cookie to `GET /api/whoami` and admits contributors and the admin only. When in doubt, it denies access.
 
 ### Deployment files that must stay in step
-`deploy/casaos/docker-compose.yml` (Route B, CLI) and `deploy/casaos/casaos-app.yml` (Route A, CasaOS UI) describe the same five containers, each mounting `/data/config`. `tests/test_deploy_files.py` fails when they drift, so a change to one goes into the other. Login secrets belong only in `finaimine-jobs`, and that container starts as root (`user: "0:0"`) so its PID 1 environment stays root-only. The entrypoint then drops to `app`.
+`deploy/casaos/docker-compose.yml` (Route B, CLI) and `deploy/casaos/casaos-app.yml` (Route A, CasaOS UI) describe the same five containers, each mounting `/data/config` and joining the `finaimine` network with the fixed Docker name `finaimine-net` (`networks.finaimine.name`). The two platform containers — `finaimine-ai` (FinAiMine-AI) and `finaimine-ui` (FinAiMine-UI) — join `finaimine-net` as an external network. `tests/test_deploy_files.py` fails when the deploy files drift, so a change to one goes into the other. Login secrets belong only in `finaimine-jobs`, and that container starts as root (`user: "0:0"`) so its PID 1 environment stays root-only. The entrypoint then drops to `app`.
 
 ## Rules that aren't obvious from the code
 
 - **Missing data stays missing:** never zero-fill. `etl/qa.py` flags zero-filled values.
 - **The model target** is the next-session return from `adj_close`, not the price. Report the zero-return baseline and `beats_baseline`, and never a made-up "confidence %".
-- **Design docs:** `docs/GROK_PLAN.md` and `docs/NEW_PLAN_01`–`06` and `NEW_PLAN_08` (login return) are current. `docs/plan.md`, `INDIAN_STOCKS_DELTA_PLAN.md` and `PYSPARK_JUPYTERLAB_SETUP_PLAN.md` are history; don't take table names, the catalog class or the model target from them.
+- **Design docs:** `docs/GROK_PLAN.md`, `docs/NEW_PLAN_01`–`06`, `NEW_PLAN_08` (login return) and `NEW_PLAN_09` (platform containers) are current. `docs/plan.md`, `INDIAN_STOCKS_DELTA_PLAN.md` and `PYSPARK_JUPYTERLAB_SETUP_PLAN.md` are history; don't take table names, the catalog class or the model target from them.
 - **Secrets:** the repo is public, so docs, plans and tests use placeholder passwords (as in `tests/jobrunner/conftest.py`), and real values live only in git-ignored `.env` files.
 - **Commit messages** follow `type(scope): summary`, for example `fix(users): …` or `feat(workspace): …`.

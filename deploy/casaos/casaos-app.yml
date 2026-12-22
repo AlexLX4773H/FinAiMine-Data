@@ -203,8 +203,9 @@ services:
       timeout: 5s
       retries: 5
 
+# Fixed network name so sibling platform stacks (FinAiMine-AI, FinAiMine-UI) can join as external: true.
 networks:
-  finaimine: {}
+  finaimine: { name: finaimine-net }
 
 x-casaos:
   architectures: [amd64, arm64]
