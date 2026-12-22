@@ -104,3 +104,19 @@ secrets/
 # AI assistant / workflow scratch (local settings, locks, plans)
 .superpowers/
 .claude/
+
+# Generated test and review output
+reports/
+test-reports/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+coverage/
+junit.xml
+junit-*.xml
+.vitest/
+
+# Local agent settings and design-review files
+.impeccable/
+.codex/
