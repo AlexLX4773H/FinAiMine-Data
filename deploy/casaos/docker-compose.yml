@@ -5,7 +5,7 @@
 #   docker compose build && docker compose up -d
 # Spark sizes come from .env, else the image's build args, else FINAIMINE_PROFILE (auto = measured from
 # the machine when each container starts; see config/resources.py and the README's "Resources and sizing").
-name: finaimine
+name: finaimin-data
 
 x-finaimine: &finaimine
   image: finaimine-data
@@ -203,10 +203,11 @@ networks:
 
 # Used when FINAIMINE_WAREHOUSE_DIR / FINAIMINE_STATE_DIR / FINAIMINE_CONFIG_DIR are empty
 # (Windows keeps its job state here).
+# Keep the original storage names across the project rename and AI shared mounts.
 volumes:
-  finaimine-warehouse: {}
-  finaimine-state: {}
-  finaimine-config: {}
+  finaimine-warehouse: { name: finaimine_finaimine-warehouse }
+  finaimine-state: { name: finaimine_finaimine-state }
+  finaimine-config: { name: finaimine_finaimine-config }
 
 x-casaos:
   architectures: [amd64, arm64]

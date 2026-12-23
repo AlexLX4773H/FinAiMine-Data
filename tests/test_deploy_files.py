@@ -27,6 +27,12 @@ def test_casaos_app_runs_the_always_on_services_only():
     assert sorted(CASA["services"]) == sorted(ALWAYS_ON)
 
 
+def test_data_group_rename_preserves_storage_names():
+    assert MAIN["name"] == CASA["name"] == "finaimin-data"
+    for volume in ("finaimine-warehouse", "finaimine-state", "finaimine-config"):
+        assert MAIN["volumes"][volume]["name"] == f"finaimine_{volume}"
+
+
 def test_every_service_uses_the_finaimine_data_image():
     for compose in (MAIN, CASA):
         for name, svc in compose["services"].items():

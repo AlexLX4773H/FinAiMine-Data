@@ -17,6 +17,12 @@ $bytes = New-Object byte[] 48
 # Use the Data host IP for SERVER_HOST and the browser's UI origin for JOBRUNNER_RETURN_ORIGINS.
 Start-Process notepad.exe -ArgumentList deploy/casaos/.env -Wait
 docker compose -f deploy/casaos/docker-compose.yml config --quiet
+# One-time upgrade from the old "finaimine" group. Finish active jobs and save notebooks first.
+# Remove only the old Data containers, preserving their volumes and the shared network.
+if (docker compose -p finaimine -f deploy/casaos/docker-compose.yml ps -aq) {
+    docker compose -p finaimine -f deploy/casaos/docker-compose.yml rm --stop --force
+    if ($LASTEXITCODE -ne 0) { throw 'Could not retire the old Data containers' }
+}
 docker compose -f deploy/casaos/docker-compose.yml up -d --build --wait
 docker compose -f deploy/casaos/docker-compose.yml ps
 docker exec -u app $(docker compose -f deploy/casaos/docker-compose.yml ps -q finaimine-jobs) curl -fsS http://localhost:8090/api/health

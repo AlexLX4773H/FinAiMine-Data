@@ -21,7 +21,7 @@
 # empty to take it from FINAIMINE_PROFILE ("auto" = measured from the server at start-up). To bake other
 # defaults into the image instead: docker build --build-arg FINAIMINE_PROFILE=auto -f docker/Dockerfile ...
 # Keep in step with docker-compose.yml (tests/test_deploy_files.py checks it).
-name: finaimine
+name: finaimin-data
 
 services:
   spark-master:
