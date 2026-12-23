@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 RUN_STATUSES = ("QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "TIMED_OUT", "SKIPPED")
 ACTIVE_STATUSES = ("QUEUED", "RUNNING")
@@ -124,7 +124,25 @@ CREATE TABLE api_tokens (
 );
 """
 
-MIGRATIONS = {1: _V1, 2: _V2, 3: _V3}
+# v4: per-user tracking requests (never auto-enrolled into universe.json).
+_V4 = """
+CREATE TABLE tracking_requests (
+  username        TEXT NOT NULL,
+  symbol          TEXT NOT NULL,
+  name            TEXT NOT NULL,
+  exchange        TEXT NOT NULL,
+  type            TEXT NOT NULL CHECK (type IN ('EQUITY','ETF','MUTUALFUND')),
+  requested_at    TEXT NOT NULL,
+  configured      INTEGER NOT NULL DEFAULT 0 CHECK (configured IN (0, 1)),
+  configured_at   TEXT,
+  last_checked_at TEXT,
+  PRIMARY KEY (username, symbol)
+);
+CREATE INDEX idx_tracking_requests_user_time ON tracking_requests(username, requested_at DESC, symbol ASC);
+CREATE INDEX idx_tracking_requests_symbol ON tracking_requests(symbol);
+"""
+
+MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4}
 SCHEMA_VERSION = max(MIGRATIONS)
 QUERY_HISTORY_KEEP = 500
 
@@ -221,10 +239,23 @@ class ScheduleRow:
     enabled: bool
 
 
+@dataclass
+class TrackingRequestRow:
+    username: str
+    symbol: str
+    name: str
+    exchange: str
+    type: str  # EQUITY, ETF or MUTUALFUND
+    requested_at: str
+    configured: bool
+    configured_at: Optional[str] = None
+    last_checked_at: Optional[str] = None
+
+
 def _value(field: str, value):
     if field == "params":
         return json.dumps(dict(value or {}), sort_keys=True)
-    if field in ("enabled", "disabled"):
+    if field in ("enabled", "disabled", "configured"):
         return int(bool(value))
     if field == "spec":
         return None if value is None else json.dumps(value, sort_keys=True)
@@ -267,6 +298,14 @@ def _user_from(row: sqlite3.Row) -> UserRecord:
         username=row["username"], role=row["role"], password_hash=row["password_hash"],
         disabled=bool(row["disabled"]), session_epoch=row["session_epoch"], created_at=row["created_at"],
         updated_at=row["updated_at"], last_login_at=row["last_login_at"],
+    )
+
+
+def _tracking_request_from(row: sqlite3.Row) -> TrackingRequestRow:
+    return TrackingRequestRow(
+        username=row["username"], symbol=row["symbol"], name=row["name"], exchange=row["exchange"],
+        type=row["type"], requested_at=row["requested_at"], configured=bool(row["configured"]),
+        configured_at=row["configured_at"], last_checked_at=row["last_checked_at"],
     )
 
 
@@ -526,3 +565,101 @@ class Db:
     def touch_token(self, token_id: int, when: str) -> None:
         with self._conn() as conn:
             conn.execute("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (when, token_id))
+
+    # ---------------------------------------------------------------- tracking requests
+    def upsert_tracking_request(
+        self,
+        username: str,
+        symbol: str,
+        name: str,
+        exchange: str,
+        instrument_type: str,
+        requested_at: str,
+        configured: bool,
+        configured_at: Optional[str],
+        last_checked_at: Optional[str],
+    ) -> Tuple[TrackingRequestRow, bool]:
+        """Insert a tracking request idempotently on (username, symbol).
+
+        Preserves the original requested_at on duplicates. When last_checked_at is given,
+        propagates the observed global config membership fields to all rows for that symbol.
+        Returns (row, created).
+        """
+        with self._conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO tracking_requests "
+                "(username, symbol, name, exchange, type, requested_at, configured, configured_at, last_checked_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(username, symbol) DO NOTHING",
+                (username, symbol, name, exchange, instrument_type, requested_at,
+                 _value("configured", configured), configured_at, last_checked_at),
+            )
+            created = cur.rowcount == 1
+            if not created:
+                conn.execute(
+                    "UPDATE tracking_requests SET name = ?, exchange = ?, type = ? "
+                    "WHERE username = ? AND symbol = ?",
+                    (name, exchange, instrument_type, username, symbol),
+                )
+            if last_checked_at is not None:
+                conn.execute(
+                    "UPDATE tracking_requests SET configured = ?, configured_at = ?, last_checked_at = ? "
+                    "WHERE symbol = ?",
+                    (_value("configured", configured), configured_at, last_checked_at, symbol),
+                )
+            row = conn.execute(
+                "SELECT * FROM tracking_requests WHERE username = ? AND symbol = ?",
+                (username, symbol),
+            ).fetchone()
+        return _tracking_request_from(row), created
+
+    def get_tracking_request(self, username: str, symbol: str) -> Optional[TrackingRequestRow]:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM tracking_requests WHERE username = ? AND symbol = ?",
+                (username, symbol),
+            ).fetchone()
+        return _tracking_request_from(row) if row else None
+
+    def list_tracking_requests(self, username: str) -> List[TrackingRequestRow]:
+        """Newest requested_at first, tie-broken by symbol ascending."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM tracking_requests WHERE username = ? ORDER BY requested_at DESC, symbol ASC",
+                (username,),
+            ).fetchall()
+        return [_tracking_request_from(r) for r in rows]
+
+    def get_symbol_tracking_states(
+        self, symbols: Sequence[str]
+    ) -> Dict[str, Tuple[bool, Optional[str], Optional[str]]]:
+        """Latest observed (configured, configured_at, last_checked_at) per symbol across all requests."""
+        unique = list(dict.fromkeys(symbols))
+        if not unique:
+            return {}
+        marks = ", ".join("?" for _ in unique)
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"SELECT symbol, configured, configured_at, last_checked_at "
+                f"FROM tracking_requests WHERE symbol IN ({marks}) AND last_checked_at IS NOT NULL "
+                f"ORDER BY last_checked_at ASC",
+                unique,
+            ).fetchall()
+        out: Dict[str, Tuple[bool, Optional[str], Optional[str]]] = {}
+        for r in rows:
+            out[r["symbol"]] = (bool(r["configured"]), r["configured_at"], r["last_checked_at"])
+        return out
+
+    def update_tracking_membership(
+        self, updates: Sequence[Tuple[str, bool, Optional[str], str]]
+    ) -> None:
+        """Persist observed (configured, configured_at, last_checked_at) for each symbol."""
+        if not updates:
+            return
+        with self._conn() as conn:
+            conn.executemany(
+                "UPDATE tracking_requests SET configured = ?, configured_at = ?, last_checked_at = ? "
+                "WHERE symbol = ?",
+                [(_value("configured", cfg), cfg_at, checked_at, symbol)
+                 for symbol, cfg, cfg_at, checked_at in updates],
+            )

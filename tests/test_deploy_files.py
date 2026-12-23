@@ -105,6 +105,23 @@ def test_return_origins_on_finaimine_jobs_only():
         assert _dotenv(ROOT / "deploy/casaos" / template)["JOBRUNNER_RETURN_ORIGINS"] == "", template
 
 
+def test_proxy_headers_and_spike_ratio_on_finaimine_jobs_only():
+    for compose in (MAIN, CASA):
+        assert "--proxy-headers" in compose["services"]["finaimine-jobs"]["command"]
+        for name, svc in compose["services"].items():
+            env = svc.get("environment", {})
+            assert ("FORWARDED_ALLOW_IPS" in env) == (name == "finaimine-jobs"), name
+            assert ("DELIVERY_SPIKE_RATIO" in env) == (name == "finaimine-jobs"), name
+    assert MAIN["services"]["finaimine-jobs"]["environment"]["FORWARDED_ALLOW_IPS"] == "${FORWARDED_ALLOW_IPS:-127.0.0.1}"
+    assert CASA["services"]["finaimine-jobs"]["environment"]["FORWARDED_ALLOW_IPS"] == "127.0.0.1"
+    assert MAIN["services"]["finaimine-jobs"]["environment"]["DELIVERY_SPIKE_RATIO"] == "${DELIVERY_SPIKE_RATIO:-1.5}"
+    assert CASA["services"]["finaimine-jobs"]["environment"]["DELIVERY_SPIKE_RATIO"] == "1.5"
+    for template in (".env.example", ".env.windows.example"):
+        env = _dotenv(ROOT / "deploy/casaos" / template)
+        assert env["FORWARDED_ALLOW_IPS"] == "127.0.0.1", template
+        assert env["DELIVERY_SPIKE_RATIO"] == "1.5", template
+
+
 def test_jobs_container_starts_as_root_in_both_files():
     # PID 1 (tini) runs as root so the app user can't read its environment; the entrypoint drops to app.
     for compose in (MAIN, CASA):

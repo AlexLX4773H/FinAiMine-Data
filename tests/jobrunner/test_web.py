@@ -9,6 +9,8 @@ from itsdangerous import TimestampSigner
 
 from jobrunner.auth import make_need, require_csrf, require_csrf_unless_token
 from jobrunner.db import RunRow, StepRow
+from jobrunner.platform.routes import require_json_write
+from jobrunner.tracking import _require_tracking_write
 from jobrunner.users import ROLES
 
 TEST_PASSWORD = "test-password-123"
@@ -194,9 +196,19 @@ def test_login_page_sends_a_logged_in_user_home(logged_in):
     assert logged_in.get("/login", follow_redirects=False).headers["location"] == "/"
 
 
+def _api_routes(routes):
+    """Yield every APIRoute, recursing into FastAPI's lazy _IncludedRouter wrappers."""
+    for route in routes:
+        inner = getattr(route, "original_router", None)
+        if inner is not None:
+            yield from _api_routes(inner.routes)
+        elif isinstance(route, APIRoute):
+            yield route
+
+
 def test_every_route_goes_through_need(app):
     public = {"/api/health", "/login", "/api/whoami"}
-    for route in (r for r in app.routes if isinstance(r, APIRoute)):
+    for route in _api_routes(app.routes):
         deps = [d.dependency for d in route.dependencies]
         roles = [getattr(d, "required_role", None) for d in deps]
         if route.path in public:
@@ -205,8 +217,14 @@ def test_every_route_goes_through_need(app):
             assert roles[0] in ROLES, route.path
         if route.methods & {"POST", "PUT", "PATCH", "DELETE"}:
             # Only the API routes that take tokens may skip CSRF, and only for a token request.
-            token_route = getattr(deps[0], "allows_token", False)
-            assert (require_csrf_unless_token if token_route else require_csrf) in deps, route.path
+            # JSON platform/tracking writes enforce explicit JSON + Origin (and custom header for tracking).
+            if route.path == "/api/me/state/{key:path}" and "PUT" in route.methods:
+                assert require_json_write in deps, route.path
+            elif route.path == "/api/tracking/requests" and "POST" in route.methods:
+                assert _require_tracking_write in deps, route.path
+            else:
+                token_route = getattr(deps[0], "allows_token", False)
+                assert (require_csrf_unless_token if token_route else require_csrf) in deps, route.path
 
 
 READER_NEEDS_WRITER = "Your role (Reader) can't do this. Ask the admin for Writer access."
