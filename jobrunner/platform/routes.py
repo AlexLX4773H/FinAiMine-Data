@@ -1,0 +1,339 @@
+"""Non-chat platform API routes mounted directly on the job runner app (port 8090).
+
+Serves /api/me, /api/me/state/{key}, /api/market/overview, /api/search, /api/stocks*,
+/api/index/nifty50/history, /api/news, and /api/funds* using jobrunner's local session
+cookie (no whoami hop, no API tokens), local Delta warehouse, local config store, and
+per-user SQLite state under settings.state_dir.
+"""
+
+import json
+from datetime import date, datetime
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, Response
+from pydantic import ValidationError
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from config import store as config_store
+from jobrunner.config import Settings
+from jobrunner.pages import Web
+from jobrunner.platform.funds import build_fund_detail, build_fund_nav, build_funds_response
+from jobrunner.platform.market import build_market_overview
+from jobrunner.platform.news import BadCursor, query_news
+from jobrunner.platform.schemas import (
+    FundDetail,
+    FundNav,
+    FundsResponse,
+    IndexHistory,
+    MarketOverview,
+    Me,
+    NewsResponse,
+    SearchResponse,
+    Sentiment,
+    StateOut,
+    StatePutIn,
+    StatePutOut,
+    StockDetail,
+    StockHistory,
+    StocksResponse,
+)
+from jobrunner.platform.search import search
+from jobrunner.platform.state_store import (
+    KEY_RE,
+    MAX_VALUE_BYTES,
+    MAX_VALUE_DEPTH,
+    StateStore,
+    VersionConflict,
+    nesting_depth,
+    serialise,
+)
+from jobrunner.platform.stock_rows import build_detail, build_nifty_history, build_stock_history, build_stocks_response, normalise_symbol
+from jobrunner.platform.universe import Universe, load_universe
+from jobrunner.platform.warehouse import Warehouse
+
+PRIVATE_PATH = "/api/me"
+MAX_BODY_BYTES = 512 * 1024
+TOO_LARGE = "Saved state is too large."
+BAD_BODY = "Send {value, version} with an integer version."
+TOO_DEEP = "Saved state is nested too deeply."
+
+
+class PrivateNoStore:
+    """Keep user preferences and tracking requests out of shared caches, including errors."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = scope.get("path", "")
+        if scope["type"] != "http" or not (path == PRIVATE_PATH or path.startswith((PRIVATE_PATH + "/", "/api/tracking/"))):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_private(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Cache-Control"] = "private, no-store"
+            await send(message)
+
+        await self.app(scope, receive, send_private)
+
+
+def get_settings(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+def get_warehouse(request: Request) -> Warehouse:
+    return request.app.state.warehouse
+
+
+def get_state_store(request: Request) -> StateStore:
+    return request.app.state.state_store
+
+
+def get_universe(request: Request) -> Universe:
+    root = request.app.state.config_store_path
+    if root is None:
+        root = config_store.root()
+    return load_universe(root, get_warehouse(request))
+
+
+def today_ist() -> date:
+    """Today's date in India (a dependency so tests can pin it)."""
+    return datetime.now(ZoneInfo("Asia/Kolkata")).date()
+
+
+def own_origin(request: Request) -> str:
+    """The origin this request was made to (scheme honors X-Forwarded-Proto when trusted by uvicorn)."""
+    return f"{request.url.scheme}://{request.url.netloc}"
+
+
+def origin_allowed(request: Request) -> bool:
+    """True when the ``Origin`` header is absent, this service's own, or one of ``settings.return_origins``."""
+    origin = request.headers.get("origin")
+    return origin is None or origin == own_origin(request) or origin in get_settings(request).return_origins
+
+
+def require_json_write(request: Request) -> None:
+    """Refuse cross-site writes before the endpoint touches the body.
+
+    Other apps on the same host count as same-site, so SameSite cookies don't stop them, and a
+    ``text/plain`` request skips the CORS preflight. Requiring JSON and a known Origin closes both.
+    Declare it after ``web.need("reader")``, so signing in is checked first.
+    """
+    media_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    if media_type != "application/json":
+        raise HTTPException(415, "Send JSON.")
+    if not origin_allowed(request):
+        raise HTTPException(403, "Origin not allowed.")
+
+
+def _check_key(key: str) -> None:
+    if not KEY_RE.fullmatch(key):
+        raise HTTPException(400, "Unknown state key.")
+
+
+def _declared_length(request: Request) -> int:
+    try:
+        return int(request.headers.get("content-length", "0"))
+    except ValueError:
+        raise HTTPException(400, "Bad Content-Length.") from None
+
+
+def _not_tracked_stock(symbol: str) -> HTTPException:
+    return HTTPException(404, f"FinAiMine doesn't track {normalise_symbol(symbol)}.")
+
+
+def _not_tracked_fund(code: str) -> HTTPException:
+    return HTTPException(404, f"FinAiMine doesn't track {code}.")
+
+
+def register(app: FastAPI, web: Web) -> None:
+    signed_in = web.need("reader")
+    json_write = [*web.need("reader"), Depends(require_json_write)]
+
+    # ------------------------------------------------------------ /api/me and saved UI state
+    @app.get("/api/me", response_model=Me, dependencies=signed_in)
+    def me(request: Request) -> Me:
+        user = request.state.user
+        return Me(username=user.name, role=user.role)
+
+    @app.get("/api/me/state/{key:path}", responses={200: {"model": StateOut}}, dependencies=signed_in)
+    def get_state(
+        key: str,
+        request: Request,
+        store: StateStore = Depends(get_state_store),
+    ) -> Response:
+        _check_key(key)
+        value_json, version = store.get_json(request.state.user.name, key)
+        # The stored text goes out as it is: pydantic would re-serialise the value and give up on deep nesting.
+        body = f'{{"key":{json.dumps(key)},"value":{value_json},"version":{version}}}'
+        return Response(body, media_type="application/json")
+
+    @app.put(
+        "/api/me/state/{key:path}",
+        response_model=StatePutOut,
+        responses={409: {"model": StateOut}},
+        dependencies=json_write,
+    )
+    async def put_state(
+        key: str,
+        request: Request,
+        store: StateStore = Depends(get_state_store),
+    ):
+        _check_key(key)
+        if _declared_length(request) > MAX_BODY_BYTES:
+            raise HTTPException(413, TOO_LARGE)
+        chunks: list[bytes] = []
+        received = 0
+        async for chunk in request.stream():  # no Content-Length, e.g. a chunked upload: stop at the limit
+            received += len(chunk)
+            if received > MAX_BODY_BYTES:
+                raise HTTPException(413, TOO_LARGE)
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+
+        try:
+            body = StatePutIn.model_validate(json.loads(raw), strict=True)
+        except RecursionError:  # the JSON parser's own nesting limit
+            raise HTTPException(422, TOO_DEEP) from None
+        except (ValueError, ValidationError):
+            raise HTTPException(422, BAD_BODY) from None
+        if body.version < 0:
+            raise HTTPException(422, BAD_BODY)
+        if nesting_depth(body.value) > MAX_VALUE_DEPTH:
+            raise HTTPException(422, TOO_DEEP)
+        try:
+            serialised = serialise(body.value)
+        except ValueError:  # NaN or infinity
+            raise HTTPException(422, BAD_BODY) from None
+        if len(serialised) > MAX_VALUE_BYTES:
+            raise HTTPException(413, TOO_LARGE)
+
+        username = request.state.user.name
+        try:
+            version = await run_in_threadpool(store.put, username, key, body.value, body.version)
+        except VersionConflict as conflict:
+            return JSONResponse({"key": key, "value": conflict.value, "version": conflict.version}, status_code=409)
+        return StatePutOut(key=key, version=version)
+
+    # ------------------------------------------------------------ /api/market
+    @app.get("/api/market/overview", response_model=MarketOverview, dependencies=signed_in)
+    def market_overview(
+        wh: Warehouse = Depends(get_warehouse),
+        uni: Universe = Depends(get_universe),
+        settings: Settings = Depends(get_settings),
+    ) -> MarketOverview:
+        return build_market_overview(wh, uni, settings)
+
+    # ------------------------------------------------------------ /api/search
+    @app.get("/api/search", response_model=SearchResponse, dependencies=signed_in)
+    def search_all(
+        q: str | None = Query(None, max_length=100),
+        wh: Warehouse = Depends(get_warehouse),
+        uni: Universe = Depends(get_universe),
+        settings: Settings = Depends(get_settings),
+    ) -> SearchResponse:
+        return search(wh, uni, settings, q)
+
+    # ------------------------------------------------------------ /api/stocks
+    @app.get("/api/stocks", response_model=StocksResponse, dependencies=signed_in)
+    def list_stocks(
+        wh: Warehouse = Depends(get_warehouse),
+        uni: Universe = Depends(get_universe),
+        settings: Settings = Depends(get_settings),
+    ) -> StocksResponse:
+        return build_stocks_response(wh, uni, settings)
+
+    @app.get("/api/stocks/{symbol}", response_model=StockDetail, dependencies=signed_in)
+    def stock_detail(
+        symbol: str,
+        wh: Warehouse = Depends(get_warehouse),
+        uni: Universe = Depends(get_universe),
+        settings: Settings = Depends(get_settings),
+    ) -> StockDetail:
+        detail = build_detail(wh, uni, settings, symbol)
+        if detail is None:
+            raise _not_tracked_stock(symbol)
+        return detail
+
+    @app.get("/api/stocks/{symbol}/history", response_model=StockHistory, dependencies=signed_in)
+    def stock_history(
+        symbol: str,
+        start: date | None = Query(None, alias="from"),
+        end: date | None = Query(None, alias="to"),
+        wh: Warehouse = Depends(get_warehouse),
+        uni: Universe = Depends(get_universe),
+        settings: Settings = Depends(get_settings),
+    ) -> StockHistory:
+        history = build_stock_history(wh, uni, settings, symbol, start, end)
+        if history is None:
+            raise _not_tracked_stock(symbol)
+        return history
+
+    # ------------------------------------------------------------ /api/index
+    @app.get("/api/index/nifty50/history", response_model=IndexHistory, dependencies=signed_in)
+    def nifty_history(
+        start: date | None = Query(None, alias="from"),
+        end: date | None = Query(None, alias="to"),
+        wh: Warehouse = Depends(get_warehouse),
+    ) -> IndexHistory:
+        return build_nifty_history(wh, start, end)
+
+    # ------------------------------------------------------------ /api/news
+    @app.get("/api/news", response_model=NewsResponse, dependencies=signed_in)
+    def news(
+        symbols: str | None = None,
+        sentiment: Sentiment | Literal[""] | None = None,
+        source: str | None = None,
+        start: date | None = Query(None, alias="from"),
+        end: date | None = Query(None, alias="to"),
+        cursor: str | None = None,
+        limit: int = Query(30, ge=1, le=100),
+        wh: Warehouse = Depends(get_warehouse),
+        uni: Universe = Depends(get_universe),
+        today: date = Depends(today_ist),
+    ) -> NewsResponse:
+        try:
+            return query_news(
+                wh, uni,
+                symbols=(symbols or "").split(","), sentiment=sentiment, source=source,
+                start=start, end=end, cursor=cursor, limit=limit, today=today,
+            )
+        except BadCursor:
+            raise HTTPException(400, "Bad cursor.") from None
+
+    # ------------------------------------------------------------ /api/funds
+    @app.get("/api/funds", response_model=FundsResponse, dependencies=signed_in)
+    def list_funds(
+        wh: Warehouse = Depends(get_warehouse),
+        uni: Universe = Depends(get_universe),
+    ) -> FundsResponse:
+        return build_funds_response(wh, uni)
+
+    @app.get("/api/funds/{code}", response_model=FundDetail, dependencies=signed_in)
+    def fund_detail(
+        code: str,
+        wh: Warehouse = Depends(get_warehouse),
+        uni: Universe = Depends(get_universe),
+    ) -> FundDetail:
+        detail = build_fund_detail(wh, uni, code)
+        if detail is None:
+            raise _not_tracked_fund(code)
+        return detail
+
+    @app.get("/api/funds/{code}/nav", response_model=FundNav, dependencies=signed_in)
+    def fund_nav(
+        code: str,
+        start: date | None = Query(None, alias="from"),
+        end: date | None = Query(None, alias="to"),
+        wh: Warehouse = Depends(get_warehouse),
+        uni: Universe = Depends(get_universe),
+    ) -> FundNav:
+        nav = build_fund_nav(wh, uni, code, start, end)
+        if nav is None:
+            raise _not_tracked_fund(code)
+        return nav

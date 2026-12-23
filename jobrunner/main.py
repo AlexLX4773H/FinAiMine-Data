@@ -22,6 +22,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -53,6 +54,9 @@ from jobrunner.pages import pipelines as pipelines_pages
 from jobrunner.pages import sql as sql_pages
 from jobrunner.pages import storage as storage_pages
 from jobrunner.pages import users as users_pages
+from jobrunner.platform import routes as platform_routes
+from jobrunner.platform.state_store import StateStore
+from jobrunner.platform.warehouse import Warehouse
 from jobrunner.runner import RunQueue
 from jobrunner.scheduler import JobScheduler, format_ist
 from jobrunner.spark_status import fetch_cluster_status
@@ -200,7 +204,9 @@ def _version(package: str) -> str:
 # ---------------------------------------------------------------- app factory
 
 def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=None, db: Optional[Db] = None,
-               sql_engine=None, start_background: bool = True) -> FastAPI:
+               sql_engine=None, warehouse: Optional[Warehouse] = None,
+               state_store: Optional[StateStore] = None, config_store_path: Optional[Path] = None,
+               start_background: bool = True) -> FastAPI:
     settings = settings or load_settings()
     db = db or Db(settings.db_path)
     db.init()
@@ -256,7 +262,12 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                                         "live": settings.link_live},
                                  role_label=lambda role: ROLE_LABELS[role], windowed_sources=store.WINDOWED_SOURCES)
     limiter = LoginRateLimiter()
+    app.state.settings = settings
+    app.state.db = db
     users = app.state.users = Users(db, settings)
+    app.state.warehouse = warehouse if warehouse is not None else Warehouse(Path(cfg.DELTA_WAREHOUSE_PATH))
+    app.state.state_store = state_store if state_store is not None else StateStore(settings.user_state_db_path)
+    app.state.config_store_path = Path(config_store_path) if config_store_path is not None else None
     need = make_need(users, lambda raw: tokens.resolve(db, raw))
 
     csp = csp_header(settings.jupyter_url, settings.return_origins)
@@ -268,6 +279,15 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "same-origin")
         return response
+
+    app.add_middleware(platform_routes.PrivateNoStore)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.return_origins),
+        allow_credentials=True,
+        allow_methods=["GET", "PUT", "POST", "PATCH", "DELETE"],
+        allow_headers=["Content-Type", "X-Requested-With", "X-CSRF-Token"],
+    )
 
     @app.exception_handler(InvalidToken)
     async def _invalid_token(request: Request, exc: InvalidToken):
@@ -536,4 +556,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     storage_pages.register(app, web)
     job_notebook_pages.register(app, web)
     users_pages.register(app, web)
+    platform_routes.register(app, web)
+    from jobrunner.tracking import router as tracking_router
+    app.include_router(tracking_router)
     return app

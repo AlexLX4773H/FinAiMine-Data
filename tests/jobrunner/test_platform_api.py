@@ -1,0 +1,679 @@
+"""Tests for the ported non-chat platform APIs, auth/state/CORS, and proxy login behavior."""
+
+import ast
+import asyncio
+import base64
+import dataclasses
+import hashlib
+import html
+import json
+import re
+import sqlite3
+import threading
+from datetime import date, timedelta
+from pathlib import Path
+from urllib.parse import quote
+
+import httpx
+import pandas as pd
+import pyarrow as pa
+import pytest
+from deltalake import write_deltalake
+from fastapi.testclient import TestClient
+from pydantic import BaseModel
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+from jobrunner import tokens
+from jobrunner.config import Settings, load_settings
+from jobrunner.db import Db
+from jobrunner.main import create_app
+from jobrunner.platform import funds, news, schemas, stock_rows
+from jobrunner.platform.calc import cagr_pct, dated, excess_pts, iso_dates, num, pct, snippet, spark, window_return_pct
+from jobrunner.platform.routes import today_ist
+from jobrunner.platform.state_store import KEY_RE, MAX_VALUE_BYTES, StateStore, VersionConflict
+from jobrunner.platform.universe import load_universe, symbol_of
+from jobrunner.platform.warehouse import TABLES, Warehouse
+from tests.jobrunner.platform_factories import (
+    FUNDAMENTALS_SCHEMA,
+    MUTUAL_FUNDS_SCHEMA,
+    NEWS_SCHEMA,
+    PREDICTIONS_SCHEMA,
+    SENTIMENT_AGG_SCHEMA,
+    STOCK_FEATURES_SCHEMA,
+    make_config_store,
+    make_warehouse,
+    write_table,
+)
+
+TEST_PASSWORD = "test-password-123"
+LAN_ORIGIN = "http://192.168.1.50:5173"
+ALT_ORIGIN = "https://ui.example.test"
+TODAY = date(2026, 12, 9)
+JSON_HDR = {"Content-Type": "application/json"}
+CSRF_RE = re.compile(r'name="csrf-token" content="([^"]+)"')
+A, B, C, D = (f"https://news.example/{x}" for x in "abcd")
+
+
+def _state_url(key: str) -> str:
+    return f"/api/me/state/{quote(key, safe='')}"
+
+
+def _b64(text: str) -> str:
+    return base64.urlsafe_b64encode(text.encode()).decode()
+
+
+def _string_of_serialised_size(size: int, char: str = "a") -> str:
+    n = (size - 2) // len(char.encode("utf-8"))
+    value = char * n
+    assert len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) == size
+    return value
+
+
+def _login_client(app, username="admin", password=TEST_PASSWORD) -> TestClient:
+    c = TestClient(app)
+    page = c.get("/login")
+    token = CSRF_RE.search(page.text).group(1)
+    r = c.post("/login", data={"username": username, "password": password, "csrf_token": token}, follow_redirects=False)
+    assert r.status_code == 303
+    return c
+
+
+@pytest.fixture
+def wh_root(tmp_path) -> Path:
+    root = tmp_path / "warehouse"
+    make_warehouse(root)
+    return root
+
+
+@pytest.fixture
+def config_root(tmp_path) -> Path:
+    root = tmp_path / "config_store"
+    make_config_store(root)
+    return root
+
+
+@pytest.fixture
+def platform_settings(tmp_path) -> Settings:
+    return Settings(
+        password=TEST_PASSWORD,
+        secret_key="s" * 40,
+        state_dir=tmp_path / "state",
+        repo_dir=Path(__file__).resolve().parents[2],
+        log_retention_days=90,
+        lock_wait_s=600,
+        spark_master_ui_url="http://spark-master:9080",
+        server_host="192.168.1.50",
+        username="admin",
+        return_origins=(LAN_ORIGIN, ALT_ORIGIN),
+    )
+
+
+@pytest.fixture
+def platform_app(platform_settings, fake_queue, fake_scheduler, fake_sql, wh_root, config_root):
+    database = Db(platform_settings.db_path)
+    database.init()
+    return create_app(
+        platform_settings,
+        queue=fake_queue,
+        scheduler=fake_scheduler,
+        db=database,
+        sql_engine=fake_sql,
+        warehouse=Warehouse(wh_root),
+        config_store_path=config_root,
+        start_background=False,
+    )
+
+
+@pytest.fixture
+def anon_client(platform_app) -> TestClient:
+    return TestClient(platform_app)
+
+
+@pytest.fixture
+def api_client(platform_app) -> TestClient:
+    c = _login_client(platform_app)
+    c.app.dependency_overrides[today_ist] = lambda: TODAY
+    return c
+
+
+# ---- self-containment & schemas --------------------------------------------------------
+
+
+def test_platform_modules_have_no_chat_or_sibling_imports():
+    forbidden = ("langchain", "langgraph", "ollama", "routes_chat", "chat_store", "chat_wire", "FinAiMine-AI")
+    platform_dir = Path(__file__).resolve().parents[2] / "jobrunner" / "platform"
+    for path in list(platform_dir.glob("*.py")) + [platform_dir.parent / "main.py"]:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        docstring_node = (
+            tree.body[0].value
+            if tree.body and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Constant)
+            else None
+        )
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    for token in forbidden:
+                        assert token not in alias.name, f"{path.name} imports {alias.name!r}"
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                for token in forbidden:
+                    assert token not in node.module, f"{path.name} imports from {node.module!r}"
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and node is not docstring_node:
+                for token in forbidden:
+                    assert token not in node.value, f"{path.name} references {token!r}"
+
+
+def test_every_contract_model_forbids_extra_fields():
+    models = [
+        obj
+        for obj in vars(schemas).values()
+        if isinstance(obj, type) and issubclass(obj, BaseModel) and obj.__module__ == schemas.__name__
+    ]
+    assert models
+    assert all(m.model_config.get("extra") == "forbid" for m in models)
+
+
+def test_app_state_exposes_shared_dependencies(platform_app):
+    assert isinstance(platform_app.state.db, Db)
+    assert isinstance(platform_app.state.settings, Settings)
+    assert platform_app.state.users is not None
+    assert isinstance(platform_app.state.warehouse, Warehouse)
+    assert isinstance(platform_app.state.state_store, StateStore)
+
+
+def test_delivery_spike_ratio_setting_validation():
+    env = {"JOBRUNNER_PASSWORD": "p" * 12, "JOBRUNNER_SECRET_KEY": "k" * 40}
+    assert load_settings(env).delivery_spike_ratio == 1.5
+    assert load_settings({**env, "DELIVERY_SPIKE_RATIO": "2.25"}).delivery_spike_ratio == 2.25
+    for bad in ("0", "-1", "nan", "inf", "abc"):
+        with pytest.raises(ValueError, match="DELIVERY_SPIKE_RATIO"):
+            load_settings({**env, "DELIVERY_SPIKE_RATIO": bad})
+
+
+# ---- auth, session, tokens, no-store, CORS ---------------------------------------------
+
+
+PLATFORM_GETS = [
+    "/api/me",
+    "/api/me/state/prefs",
+    "/api/market/overview",
+    "/api/search?q=rel",
+    "/api/stocks",
+    "/api/stocks/RELIANCE",
+    "/api/stocks/RELIANCE/history",
+    "/api/index/nifty50/history",
+    "/api/news",
+    "/api/funds",
+    "/api/funds/120716",
+    "/api/funds/120716/nav",
+]
+
+
+@pytest.mark.parametrize("path", PLATFORM_GETS)
+def test_every_platform_get_requires_local_session(anon_client, path):
+    r = anon_client.get(path)
+    assert r.status_code == 401
+    assert r.json() == {"detail": "login required"}
+    if path.startswith("/api/me"):
+        assert r.headers.get("cache-control") == "private, no-store"
+
+
+def test_put_state_requires_local_session_before_write_checks(anon_client):
+    r = anon_client.put(
+        _state_url("prefs"),
+        content=b"plain",
+        headers={"Content-Type": "text/plain", "Origin": "http://evil.example"},
+    )
+    assert r.status_code == 401
+    assert r.json() == {"detail": "login required"}
+    assert r.headers.get("cache-control") == "private, no-store"
+
+
+def test_api_tokens_are_rejected_on_platform_routes(anon_client, platform_app):
+    raw = tokens.create(platform_app.state.db, "external-bot", "reader")
+    headers = {"Authorization": f"Bearer {raw}"}
+    for path in ("/api/me", "/api/market/overview", "/api/stocks", "/api/funds", "/api/news", "/api/search"):
+        r = anon_client.get(path, headers=headers)
+        assert r.status_code == 401, path
+    r = anon_client.put(_state_url("prefs"), json={"value": [1], "version": 0}, headers=headers)
+    assert r.status_code == 401
+
+
+def test_me_returns_local_user_and_role_with_no_store(platform_app):
+    platform_app.state.users.create("alice", "reader", "alice-password-1")
+    alice = _login_client(platform_app, "alice", "alice-password-1")
+    r = alice.get("/api/me")
+    assert r.status_code == 200
+    assert r.json() == {"username": "alice", "role": "reader"}
+    assert r.headers.get("cache-control") == "private, no-store"
+
+    admin = _login_client(platform_app)
+    assert admin.get("/api/me").json() == {"username": "admin", "role": "admin"}
+
+
+def test_cors_and_lan_return_origin_on_login_and_api(anon_client, api_client):
+    preflight = anon_client.options(
+        "/api/me/state/watchlist",
+        headers={
+            "Origin": LAN_ORIGIN,
+            "Access-Control-Request-Method": "PUT",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == LAN_ORIGIN
+    assert preflight.headers["access-control-allow-credentials"] == "true"
+
+    # Tracking custom header must also pass preflight for cross-origin LAN requests.
+    tracking_preflight = anon_client.options(
+        "/api/tracking/requests",
+        headers={
+            "Origin": LAN_ORIGIN,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type, x-requested-with",
+        },
+    )
+    assert tracking_preflight.status_code == 200
+    assert "x-requested-with" in tracking_preflight.headers["access-control-allow-headers"].lower()
+
+    unauth = anon_client.get("/api/me", headers={"Origin": LAN_ORIGIN})
+    assert unauth.status_code == 401
+    assert unauth.headers["access-control-allow-origin"] == LAN_ORIGIN
+    assert unauth.headers["access-control-allow-credentials"] == "true"
+
+    foreign = api_client.get("/api/me", headers={"Origin": "http://evil.example"})
+    assert foreign.status_code == 200
+    assert "access-control-allow-origin" not in foreign.headers
+
+    target = f"{LAN_ORIGIN}/markets?tab=overview"
+    page = anon_client.get("/login", params={"next": target})
+    assert f"form-action 'self' {LAN_ORIGIN} {ALT_ORIGIN}" in page.headers["Content-Security-Policy"]
+    token = CSRF_RE.search(page.text).group(1)
+    hidden = html.unescape(re.search(r'name="next" value="([^"]*)"', page.text).group(1))
+    assert hidden == target
+    post = anon_client.post(
+        "/login",
+        data={"username": "admin", "password": TEST_PASSWORD, "csrf_token": token, "next": hidden},
+        follow_redirects=False,
+    )
+    assert post.status_code == 303
+    assert post.headers["location"] == target
+
+
+def test_proxy_headers_preserve_scheme_and_scope_login_rate_limit(platform_app):
+    proxied = ProxyHeadersMiddleware(platform_app, trusted_hosts=["127.0.0.1"])
+
+    async def run():
+        transport = httpx.ASGITransport(app=proxied, client=("127.0.0.1", 12345))
+        async with httpx.AsyncClient(transport=transport, base_url="http://192.168.1.50:5173") as c:
+            # Trailing-slash redirect honors X-Forwarded-Proto: https.
+            redir = await c.get(
+                "/api/stocks/",
+                headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.168.1.20"},
+                follow_redirects=False,
+            )
+            assert redir.status_code == 307
+            assert redir.headers["location"] == "https://192.168.1.50:5173/api/stocks"
+
+            # Rate limiting tracks the forwarded client IP, not the proxy loopback IP.
+            page = await c.get("/login", headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.168.1.20"})
+            csrf = CSRF_RE.search(page.text).group(1)
+            for _ in range(5):
+                bad = await c.post(
+                    "/login",
+                    data={"username": "admin", "password": "wrong-password-1", "csrf_token": csrf},
+                    headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.168.1.20"},
+                    follow_redirects=False,
+                )
+                assert bad.status_code == 401
+            blocked = await c.post(
+                "/login",
+                data={"username": "admin", "password": "wrong-password-1", "csrf_token": csrf},
+                headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.168.1.20"},
+                follow_redirects=False,
+            )
+            assert blocked.status_code == 429
+
+            other = await c.post(
+                "/login",
+                data={"username": "admin", "password": TEST_PASSWORD, "csrf_token": csrf},
+                headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.168.1.21"},
+                follow_redirects=False,
+            )
+            assert other.status_code == 303
+            assert other.headers["location"] == "/"
+
+    asyncio.run(run())
+
+
+# ---- saved UI state (/api/me/state/{key}) ----------------------------------------------
+
+
+def test_state_store_persists_across_app_restart(platform_settings, fake_queue, fake_scheduler, fake_sql, wh_root, config_root):
+    def make():
+        db = Db(platform_settings.db_path)
+        db.init()
+        return create_app(
+            platform_settings,
+            queue=fake_queue,
+            scheduler=fake_scheduler,
+            db=db,
+            sql_engine=fake_sql,
+            warehouse=Warehouse(wh_root),
+            config_store_path=config_root,
+            start_background=False,
+        )
+
+    c1 = _login_client(make())
+    put = c1.put(_state_url("watchlist"), json={"value": ["RELIANCE"], "version": 0}, headers={"Origin": LAN_ORIGIN})
+    assert put.status_code == 200 and put.json() == {"key": "watchlist", "version": 1}
+    assert put.headers["cache-control"] == "private, no-store"
+
+    # Fresh app instance pointing at the same state_dir reads persisted state.
+    c2 = _login_client(make())
+    got = c2.get(_state_url("watchlist"))
+    assert got.status_code == 200
+    assert got.json() == {"key": "watchlist", "value": ["RELIANCE"], "version": 1}
+    assert got.headers["cache-control"] == "private, no-store"
+
+
+def test_state_concurrent_first_puts_and_conflicts(tmp_path):
+    state_path = tmp_path / "nested" / "user_state.db"
+    threads = 8
+    stores = [StateStore(state_path) for _ in range(threads)]
+    barrier = threading.Barrier(threads)
+    outcomes: list[object] = [None] * threads
+
+    def worker(i: int) -> None:
+        barrier.wait()
+        try:
+            outcomes[i] = stores[i].put("alice", "watchlist", [f"T{i}"], 0)
+        except VersionConflict as conflict:
+            outcomes[i] = conflict
+
+    workers = [threading.Thread(target=worker, args=(i,)) for i in range(threads)]
+    for t in workers:
+        t.start()
+    for t in workers:
+        t.join()
+
+    wins = [o for o in outcomes if o == 1]
+    conflicts = [o for o in outcomes if isinstance(o, VersionConflict)]
+    assert len(wins) == 1 and len(conflicts) == threads - 1
+
+
+def test_state_contract_edge_cases(api_client, platform_app):
+    assert api_client.get(_state_url("prefs")).json() == {"key": "prefs", "value": None, "version": 0}
+    assert api_client.put(_state_url("prefs"), json={"value": None, "version": 0}).json() == {"key": "prefs", "version": 1}
+    assert api_client.get(_state_url("prefs")).json() == {"key": "prefs", "value": None, "version": 1}
+
+    for key in ("drawings:M&M", "drawings:BAJAJ-AUTO"):
+        assert api_client.put(_state_url(key), json={"value": {"lines": [1]}, "version": 0}).status_code == 200
+        assert api_client.get(_state_url(key)).json() == {"key": key, "value": {"lines": [1]}, "version": 1}
+
+    stale = api_client.put(_state_url("prefs"), json={"value": [1], "version": 0})
+    assert stale.status_code == 409
+    assert stale.json() == {"key": "prefs", "value": None, "version": 1}
+
+    # User isolation
+    platform_app.state.users.create("bob", "reader", "bob-password-12")
+    bob = _login_client(platform_app, "bob", "bob-password-12")
+    assert bob.get(_state_url("prefs")).json() == {"key": "prefs", "value": None, "version": 0}
+
+    # Bad keys
+    for bad in ("drawings:../x", "drawings:a/b", "nope", "drawings:", "drawings:" + "A" * 21):
+        assert not KEY_RE.fullmatch(bad)
+        assert api_client.get(_state_url(bad)).status_code == 400
+        assert api_client.put(_state_url(bad), json={"value": [], "version": 0}).status_code == 400
+
+    # Size limit in UTF-8 bytes
+    assert api_client.put(_state_url("layouts"), json={"value": _string_of_serialised_size(MAX_VALUE_BYTES, "é"), "version": 0}).status_code == 200
+    over = api_client.put(_state_url("formulas"), json={"value": _string_of_serialised_size(MAX_VALUE_BYTES + 1), "version": 0})
+    assert over.status_code == 413 and over.json() == {"detail": "Saved state is too large."}
+    assert api_client.put(_state_url("watchlist"), content=b"{" + b" " * (512 * 1024 + 1), headers=JSON_HDR).status_code == 413
+
+    # Content-Type & Origin guards
+    for ct in ("text/plain", "application/x-www-form-urlencoded", "text/json"):
+        assert api_client.put(_state_url("watchlist"), content=b'{"value":1,"version":0}', headers={"Content-Type": ct}).status_code == 415
+    assert api_client.put(_state_url("watchlist"), json={"value": 1, "version": 0}, headers={"Origin": "http://evil.example"}).status_code == 403
+    assert api_client.put(_state_url("watchlist"), json={"value": 1, "version": 0}, headers={"Origin": "null"}).status_code == 403
+    assert api_client.put(_state_url("watchlist"), json={"value": 1, "version": 0}, headers={"Origin": "http://testserver"}).status_code == 200
+
+    # Version validation & depth limit
+    for bad_ver in (-1, "1", 1.5, True, None):
+        assert api_client.put(_state_url("watchlist"), json={"value": [1], "version": bad_ver}).status_code == 422
+    assert api_client.put(_state_url("watchlist"), content=b'{"value": NaN, "version": 0}', headers=JSON_HDR).status_code == 422
+    assert api_client.put(_state_url("watchlist"), content=b'{"value":' + b"[" * 100_000 + b"]" * 100_000 + b',"version":0}', headers=JSON_HDR).status_code == 422
+
+    # Stored deep row survives GET without re-serialising
+    with sqlite3.connect(platform_app.state.settings.user_state_db_path) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO user_state (username, key, value_json, version, updated_at) VALUES (?, ?, ?, ?, ?)",
+            ("admin", "formulas", "[" * 200 + "]" * 200, 3, "2026-12-11T00:00:00+00:00"),
+        )
+        conn.commit()
+    deep = api_client.get(_state_url("formulas"))
+    assert deep.status_code == 200 and deep.json()["version"] == 3
+
+
+# ---- market overview, stocks, history, index -------------------------------------------
+
+
+def test_market_overview_contract(api_client):
+    body = api_client.get("/api/market/overview").json()
+    assert set(body) == {"as_of", "source", "nifty", "breadth", "movers", "map", "sentiment", "model"}
+    assert body["as_of"] == "2026-12-09"
+    assert body["source"] == stock_rows.STOCK_SOURCE
+    assert body["breadth"] == {"up": 1, "down": 0, "unchanged": 1, "missing": 2, "delivery_spikes": 1}
+    assert body["nifty"]["close"] == 20100.0
+    assert body["nifty"]["change"] == 100.0
+    assert body["nifty"]["change_pct"] == 0.5
+    assert [r["symbol"] for r in body["movers"]["gainers"]] == ["RELIANCE"]
+    assert body["movers"]["losers"] == []
+    assert [r["symbol"] for r in body["movers"]["delivery_spikes"]] == ["RELIANCE"]
+    assert [r["symbol"] for r in body["movers"]["most_news"]] == ["RELIANCE", "TCS"]
+    assert len(body["sentiment"]["daily_14"]) == 14
+    assert body["sentiment"]["last_session"] == {"bullish": 3, "bearish": 1, "neutral": 1}
+    assert body["model"]["rows_total"] == 2 and body["model"]["rows_beating"] == 2
+    assert body["model"]["top_up"][0]["symbol"] == "RELIANCE"
+    assert body["model"]["top_down"][0]["symbol"] == "TCS"
+
+
+def test_stocks_list_detail_and_history_contract(api_client, platform_settings, wh_root, config_root):
+    listed = api_client.get("/api/stocks").json()
+    assert listed["as_of"] == "2026-12-09"
+    assert [s["symbol"] for s in listed["stocks"]] == ["HDFCBANK", "INFY", "RELIANCE", "TCS"]
+    assert len(listed["nifty_spark_30"]) == 30
+
+    by_sym = {s["symbol"]: s for s in listed["stocks"]}
+    rel = by_sym["RELIANCE"]
+    assert rel["close"] == 2936.25
+    assert rel["ret_1d_pct"] == 1.25
+    assert rel["ret_1m_pct"] == 46.8125
+    assert rel["excess_1d_pts"] == 0.75
+    assert rel["delivery_spike"] is True
+    assert rel["delivery_avg_20_pct"] == 37.5
+    assert rel["pe"] == 24.1 and rel["market_cap"] == 1.98e13
+    assert rel["above_sma_200"] is True
+
+    # Missing last close stays null, never previous close.
+    infy = by_sym["INFY"]
+    assert infy["close"] is None and infy["date"] is None and infy["spark_30"][-1] is None
+    assert by_sym["HDFCBANK"]["close"] is None and by_sym["HDFCBANK"]["spark_30"] == [None] * 30
+
+    # Detail
+    detail = api_client.get("/api/stocks/reliance").json()
+    assert detail["symbol"] == "RELIANCE"
+    assert detail["quote"]["prev_close"] == 2900.0
+    assert detail["model"]["beats_baseline"] is True
+    assert detail["fundamentals"]["period"] == "FY2026"
+    assert len(detail["sentiment_daily"]) == 7
+
+    # 404s for unknown, disabled, and Nifty index
+    for sym in ("XYZ", "WIPRO", "%5ENSEI"):
+        r = api_client.get(f"/api/stocks/{sym}")
+        assert r.status_code == 404
+        assert r.json()["detail"].startswith("FinAiMine doesn't track")
+
+    # History
+    hist = api_client.get("/api/stocks/RELIANCE/history", params={"from": "2026-12-08", "to": "2026-12-09"}).json()
+    assert [b["date"] for b in hist["bars"]] == ["2026-12-08", "2026-12-09"]
+    assert hist["bars"][-1]["delivery_spike"] is True
+    assert api_client.get("/api/stocks/RELIANCE/history", params={"from": "bad"}).status_code == 422
+
+    nifty = api_client.get("/api/index/nifty50/history", params={"from": "2026-12-08", "to": "2026-12-09"}).json()
+    assert nifty["bars"] == [{"date": "2026-12-08", "close": 20000.0}, {"date": "2026-12-09", "close": 20100.0}]
+
+    # delivery_spike_ratio setting overrides threshold
+    wh = Warehouse(wh_root)
+    uni = load_universe(config_root, wh)
+    lowered = dataclasses.replace(platform_settings, delivery_spike_ratio=1.1)
+    assert next(r for r in stock_rows.build_stocks_response(wh, uni, lowered).stocks if r.symbol == "TCS").delivery_spike is True
+
+
+def test_funds_contract(api_client):
+    body = api_client.get("/api/funds").json()
+    assert body["as_of"] == "2026-12-08"
+    assert body["source"] == funds.FUNDS_SOURCE
+    assert [f["code"] for f in body["funds"]] == ["119551", "120716"]
+
+    uti = next(f for f in body["funds"] if f["code"] == "120716")
+    assert uti["nav"] == 133.1
+    assert uti["cagr_3y_pct"] == pytest.approx(10.0, abs=1e-3)
+
+    short = next(f for f in body["funds"] if f["code"] == "119551")
+    assert short["cagr_3y_pct"] is None and short["ret_1y_pct"] is None
+
+    detail = api_client.get("/api/funds/120716").json()
+    assert detail["history_start"] == "2021-12-10"
+    assert detail["returns"]["cagr_5y_pct"] is None
+    assert detail["returns"]["since_start_pct"] == pytest.approx(33.1)
+
+    nav = api_client.get("/api/funds/120716/nav", params={"from": "2023-12-07", "to": "2023-12-11"}).json()
+    assert nav["points"] == [
+        {"date": "2023-12-07", "nav": 100.0},
+        {"date": "2023-12-08", "nav": 100.0},
+        {"date": "2023-12-11", "nav": 133.1},
+    ]
+    assert api_client.get("/api/funds/100000").status_code == 404
+    assert api_client.get("/api/funds/999999/nav").json() == {"detail": "FinAiMine doesn't track 999999."}
+
+
+def test_news_contract_and_cursor_paging(api_client):
+    first = api_client.get("/api/news", params={"limit": 2}).json()
+    assert first["as_of"] == "2026-12-09"
+    assert first["source"] == news.NEWS_SOURCE
+    assert len(first["items"]) == 2 and first["next_cursor"] is not None
+    assert first["items"][0]["id"] == hashlib.sha1(A.encode()).hexdigest()
+    assert first["items"][0]["symbols"] == ["RELIANCE", "TCS"]
+    assert "<" not in first["items"][0]["snippet"] and first["items"][0]["snippet"].endswith("…")
+    assert first["summary"]["total"] == 4
+    assert first["summary"]["bullish"] == 1
+    assert len(first["summary"]["daily_14"]) == 14
+
+    second = api_client.get("/api/news", params={"limit": 2, "cursor": first["next_cursor"]}).json()
+    assert len(second["items"]) == 2 and second["next_cursor"] is None
+    assert second["items"][1]["sentiment_label"] is None  # "Mixed"
+
+    assert api_client.get("/api/news", params={"symbols": "TCS", "sentiment": "bullish"}).json()["summary"]["total"] == 1
+    assert api_client.get("/api/news", params={"cursor": "bad!!!"}).status_code == 400
+    assert api_client.get("/api/news", params={"cursor": _b64('["0001-01-01T00:00:00+05:30","id"]')}).status_code == 400
+    assert api_client.get("/api/news", params={"limit": 101}).status_code == 422
+    assert api_client.get("/api/news", params={"sentiment": "mixed"}).status_code == 422
+
+
+def test_search_contract(api_client):
+    assert api_client.get("/api/search").json() == {"results": []}
+    assert api_client.get("/api/search", params={"q": "   "}).json() == {"results": []}
+    assert api_client.get("/api/search", params={"q": "a" * 101}).status_code == 422
+    assert api_client.get("/api/search", params={"q": "rel"}).json()["results"] == [
+        {"kind": "stock", "id": "RELIANCE", "name": "Reliance Industries", "last": 2936.25, "ret_1d_pct": 1.25}
+    ]
+    nifty = api_client.get("/api/search", params={"q": "nifty"}).json()["results"]
+    assert [(r["kind"], r["id"]) for r in nifty] == [("index", "nifty50"), ("fund", "120716")]
+    assert api_client.get("/api/search", params={"q": "wipro"}).json() == {"results": []}
+
+
+def test_warehouse_caching_and_fallback(wh_root, tmp_path):
+    class Clock:
+        now = 100.0
+
+        def __call__(self):
+            return self.now
+
+    clock = Clock()
+    wh = Warehouse(wh_root, recheck_s=60.0, clock=clock)
+    first = wh.table("gold_stock_features")
+    rows = len(first)
+    first.loc[first.index[0], "close"] = -999.0
+    assert wh.table("gold_stock_features").loc[0, "close"] != -999.0
+
+    extra = first[first["ticker"] == "RELIANCE.NS"].iloc[[-1]].copy()
+    extra["date"] = "2026-12-10"
+    write_deltalake(str(wh_root / TABLES["gold_stock_features"]), pa.Table.from_pandas(extra, schema=STOCK_FEATURES_SCHEMA, preserve_index=False), mode="append")
+    assert len(wh.table("gold_stock_features")) == rows
+    clock.now += 61.0
+    assert len(wh.table("gold_stock_features")) == rows + 1
+
+    empty_cfg = tmp_path / "empty_cfg"
+    empty_cfg.mkdir()
+    uni = load_universe(empty_cfg, wh)
+    assert [s.symbol for s in uni.stocks] == ["INFY", "RELIANCE", "TCS", "WIPRO"]
+    assert Warehouse(tmp_path / "missing").table("gold_stock_features").empty
+
+
+def test_calc_and_iso_dates_on_current_pandas():
+    assert num(float("nan")) is None and num(float("inf")) is None and num(pd.NA) is None
+    assert pct(0.0125) == pytest.approx(1.25)
+    assert excess_pts(5.5, 2.0) == pytest.approx(3.5)
+    assert symbol_of("M&M.NS") == "M&M"
+    assert snippet("<b>Hello</b> &amp; world") == "Hello & world"
+    frame = pd.DataFrame({"date": ["2026-12-09", "2026-12-08 00:00:00", "2026-12-07T00:00:00", "garbage", None]})
+    out = iso_dates(frame)["date"].tolist()
+    assert out[:3] == ["2026-12-09", "2026-12-08", "2026-12-07"]
+    assert pd.isna(out[3]) and pd.isna(out[4])
+    s = pd.Series([100.0, 110.0, 121.0], index=[date(2023, 1, 1), date(2025, 1, 1), date(2026, 1, 1)])
+    assert cagr_pct(s, 3) == pytest.approx((1.21 ** (1 / 3) - 1) * 100)
+    assert window_return_pct(s, days=1) == pytest.approx(10.0)
+    assert len(spark(s)) == 3
+    assert list(dated(pd.DataFrame({"date": ["2026-01-02", "2026-01-01"], "v": [2.0, 1.0]}), "v").values) == [1.0, 2.0]
+
+
+def test_empty_warehouse_and_symbols_with_ampersand(tmp_path, platform_settings, fake_queue, fake_scheduler, fake_sql):
+    wh_empty = tmp_path / "wh_empty"
+    cfg_dir = tmp_path / "cfg_special"
+    cfg_dir.mkdir()
+    write_table(
+        wh_empty,
+        "gold_stock_features",
+        [
+            {"ticker": "^NSEI", "date": "2026-12-08", "close": 100.0},
+            {"ticker": "^NSEI", "date": "2026-12-09", "close": 101.0},
+            {"ticker": "M&M.NS", "date": "2026-12-08", "close": 50.0},
+            {"ticker": "M&M.NS", "date": "2026-12-09", "close": 51.0},
+        ],
+        STOCK_FEATURES_SCHEMA,
+        ["ticker"],
+    )
+    (cfg_dir / "universe.json").write_text(
+        json.dumps({"stocks": [{"ticker": "M&M.NS", "enabled": True, "name": "Mahindra & Mahindra"}]}),
+        encoding="utf-8",
+    )
+    db = Db(platform_settings.db_path)
+    db.init()
+    app = create_app(
+        platform_settings,
+        queue=fake_queue,
+        scheduler=fake_scheduler,
+        db=db,
+        sql_engine=fake_sql,
+        warehouse=Warehouse(wh_empty),
+        config_store_path=cfg_dir,
+        start_background=False,
+    )
+    c = _login_client(app)
+    assert c.get("/api/stocks/M%26M").json()["ticker"] == "M&M.NS"
+    assert c.get("/api/market/overview").json()["breadth"] == {
+        "up": 1, "down": 0, "unchanged": 0, "missing": 0, "delivery_spikes": 0
+    }
+    assert c.get("/api/funds").json()["funds"] == []
+    assert c.get("/api/news").json()["summary"]["total"] == 0

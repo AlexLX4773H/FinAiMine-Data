@@ -223,9 +223,15 @@ details.options > summary::-webkit-details-marker { display: none; }
 .filters { display: flex; align-items: flex-end; gap: 10px; margin-left: auto; }
 form.inline { display: inline; margin: 0; }
 .notice { border: 1px solid var(--gold); color: var(--gold); background: rgba(212, 175, 55, 0.08); padding: 10px 14px; border-radius: 8px; margin: 0 0 16px; }
-.user-actions { display: flex; justify-content: flex-end; align-items: flex-start; gap: 8px; width: max-content; margin-left: auto; }
-.user-actions .inline-form { flex-wrap: nowrap; align-items: center; }
-.user-actions select { width: 115px; font-size: 12.5px; padding: 3px 6px; }
+/* Keep account controls on one line inside the horizontally scrollable table. */
+.users-table td { padding: 5px 14px; vertical-align: middle; white-space: nowrap; }
+.users-table .user-actions, .users-table .inline-form {
+  display: flex; flex-flow: row nowrap; align-items: center; gap: 6px;
+  width: max-content; margin: 0 0 0 auto;
+}
+.users-table .user-actions:has(details[open]) { align-items: flex-start; }
+.users-table .user-actions select { width: 115px; font-size: 12.5px; padding: 2px 6px; }
+.users-table .user-actions select, .users-table .btn-sm { height: 26px; }
 .user-actions details.options { margin: 0; }
 .user-actions .options-form { width: 200px; text-align: left; }
 .user-actions .options-form label, .user-actions .options-form input { width: 100%; }

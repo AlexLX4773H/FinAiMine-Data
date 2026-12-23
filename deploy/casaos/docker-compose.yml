@@ -5,7 +5,7 @@
 #   docker compose build && docker compose up -d
 # Spark sizes come from .env, else the image's build args, else FINAIMINE_PROFILE (auto = measured from
 # the machine when each container starts; see config/resources.py and the README's "Resources and sizing").
-name: finaimine
+name: finaimine-data
 
 x-finaimine: &finaimine
   image: finaimine-data
@@ -135,7 +135,7 @@ services:
       spark-master: { condition: service_healthy }
       spark-worker: { condition: service_started }
     command: ["uvicorn", "--factory", "jobrunner.main:create_app",
-              "--host", "0.0.0.0", "--port", "8090"]
+              "--host", "0.0.0.0", "--port", "8090", "--proxy-headers"]
     environment:
       <<: *base-env
       DELTA_ENGINE: spark
@@ -156,6 +156,8 @@ services:
       JOBRUNNER_PASSWORD: ${JOBRUNNER_PASSWORD:-}
       JOBRUNNER_SECRET_KEY: ${JOBRUNNER_SECRET_KEY:-}
       JOBRUNNER_RETURN_ORIGINS: ${JOBRUNNER_RETURN_ORIGINS:-}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+      DELIVERY_SPIKE_RATIO: ${DELIVERY_SPIKE_RATIO:-1.5}
       JOBRUNNER_STATE_DIR: /data/state
       JOBRUNNER_REPO_DIR: /app
       FINAIMINE_WAREHOUSE_DIR: ${FINAIMINE_WAREHOUSE_DIR:-}
@@ -201,10 +203,11 @@ networks:
 
 # Used when FINAIMINE_WAREHOUSE_DIR / FINAIMINE_STATE_DIR / FINAIMINE_CONFIG_DIR are empty
 # (Windows keeps its job state here).
+# Keep the original storage names across the project rename and AI shared mounts.
 volumes:
-  finaimine-warehouse: {}
-  finaimine-state: {}
-  finaimine-config: {}
+  finaimine-warehouse: { name: finaimine_finaimine-warehouse }
+  finaimine-state: { name: finaimine_finaimine-state }
+  finaimine-config: { name: finaimine_finaimine-config }
 
 x-casaos:
   architectures: [amd64, arm64]

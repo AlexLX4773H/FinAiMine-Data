@@ -1,5 +1,6 @@
 """Job runner settings from environment variables (validated; secrets are never echoed)."""
 
+import math
 import os
 import re
 from dataclasses import dataclass
@@ -32,10 +33,15 @@ class Settings:
     warehouse_files_url: str = ""
     notebooks_files_url: str = ""
     return_origins: tuple[str, ...] = ()  # JOBRUNNER_RETURN_ORIGINS: platform UI origins /login may return to
+    delivery_spike_ratio: float = 1.5  # DELIVERY_SPIKE_RATIO: platform API delivery spike threshold
 
     @property
     def db_path(self) -> Path:
         return self.state_dir / "jobrunner.db"
+
+    @property
+    def user_state_db_path(self) -> Path:
+        return self.state_dir / "user_state.db"
 
     @property
     def logs_dir(self) -> Path:
@@ -88,6 +94,17 @@ def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
     return value
 
 
+def _positive_float(env: Mapping[str, str], name: str, default: float) -> float:
+    raw = (env.get(name) or "").strip() or str(default)
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number above 0") from None
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a number above 0")
+    return value
+
+
 def _http_url(raw: str, name: str) -> str:
     value = raw.strip()
     if not value:
@@ -131,4 +148,5 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         warehouse_files_url=_http_url(env.get("JOBRUNNER_WAREHOUSE_FILES_URL") or "", "JOBRUNNER_WAREHOUSE_FILES_URL"),
         notebooks_files_url=_http_url(env.get("JOBRUNNER_NOTEBOOKS_FILES_URL") or "", "JOBRUNNER_NOTEBOOKS_FILES_URL"),
         return_origins=parse_origins(env.get("JOBRUNNER_RETURN_ORIGINS") or ""),
+        delivery_spike_ratio=_positive_float(env, "DELIVERY_SPIKE_RATIO", 1.5),
     )

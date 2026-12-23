@@ -41,18 +41,33 @@ EXPECTED_ROLES = {
         "/api/state/{source}"]},
     ("PUT", "/api/config/{name}"): C, ("POST", "/api/config/{name}/restore/{version}"): C,
     ("POST", "/api/state/{source}/reset"): W,
+    **{("GET", p): R for p in ["/api/me", "/api/me/state/{key:path}", "/api/market/overview", "/api/search",
+        "/api/stocks", "/api/stocks/{symbol}", "/api/stocks/{symbol}/history", "/api/index/nifty50/history",
+        "/api/news", "/api/funds", "/api/funds/{code}", "/api/funds/{code}/nav",
+        "/api/tracking/search", "/api/tracking/requests"]},
+    ("PUT", "/api/me/state/{key:path}"): R,
+    ("POST", "/api/tracking/requests"): R,
     **{("POST", p): A for p in ["/users", "/users/{username}/role", "/users/{username}/password",
         "/users/{username}/disable", "/users/{username}/delete", "/users/tokens", "/users/tokens/{name}/revoke"]},
 }
 
 
+def _api_routes(routes):
+    """Yield every APIRoute, recursing into FastAPI's lazy _IncludedRouter wrappers."""
+    for route in routes:
+        inner = getattr(route, "original_router", None)
+        if inner is not None:
+            yield from _api_routes(inner.routes)
+        elif isinstance(route, APIRoute):
+            yield route
+
+
 def declared_roles(app):
     out = {}
-    for route in app.routes:
-        if isinstance(route, APIRoute):
-            roles = [getattr(d.dependency, "required_role", None) for d in route.dependencies]
-            for method in route.methods:
-                out[(method, route.path)] = next((r for r in roles if r), None)
+    for route in _api_routes(app.routes):
+        roles = [getattr(d.dependency, "required_role", None) for d in route.dependencies]
+        for method in route.methods:
+            out[(method, route.path)] = next((r for r in roles if r), None)
     return out
 
 
@@ -64,8 +79,8 @@ def test_every_route_declares_the_expected_role(app):
 
 def test_api_tokens_work_only_on_the_config_and_state_api(app):
     token_routes = set()
-    for route in app.routes:
-        if isinstance(route, APIRoute) and any(getattr(d.dependency, "allows_token", False) for d in route.dependencies):
+    for route in _api_routes(app.routes):
+        if any(getattr(d.dependency, "allows_token", False) for d in route.dependencies):
             token_routes.add(route.path)
     assert token_routes and all(p.startswith(("/api/config", "/api/state")) for p in token_routes)
     assert {p for (_, p) in EXPECTED_ROLES if p.startswith(("/api/config", "/api/state"))} == token_routes

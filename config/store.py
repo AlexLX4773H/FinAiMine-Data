@@ -117,6 +117,10 @@ class Index(_Entry):
 
 class Fund(_Entry):
     scheme_code: str
+    # Yahoo identifies a share class independently of its AMFI ingestion code.
+    yahoo_symbol: Optional[str] = Field(default=None, pattern=r"^[A-Z0-9][A-Z0-9.&-]{0,31}$")
+
+    _clean_symbol = field_validator("yahoo_symbol", mode="before")(_clean_ticker)
 
     @field_validator("scheme_code", mode="before")
     @classmethod
@@ -154,6 +158,7 @@ class Universe(_Versioned):
     @classmethod
     def _unique_schemes(cls, v):
         _no_duplicates([e.scheme_code for e in v], "scheme code")
+        _no_duplicates([e.yahoo_symbol for e in v if e.yahoo_symbol], "Yahoo symbol")
         return v
 
 

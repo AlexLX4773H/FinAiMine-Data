@@ -199,7 +199,7 @@ def test_v2_database_migrates_to_v3_and_keeps_users_runs_and_pipelines(tmp_path)
     db = Db(path)
     db.init()
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION
         assert conn.execute("SELECT COUNT(*) FROM api_tokens").fetchone() == (0,)
     assert db.get_run("r1").started_by == "ann"
     assert [u.username for u in db.list_users()] == ["ann"]

@@ -6,6 +6,8 @@
   </div>
   {% elif file.name == 'universe' %}
   <p>{% for label, enabled in s.counts %}{{ label }} ({{ enabled }} on){{ ' · ' if not loop.last }}{% endfor %}</p>
+  <p>For a mutual fund, keep the AMFI <code>scheme_code</code> and add the optional
+    <code>yahoo_symbol</code> from the tracking request to match the exact share class.</p>
   <div class="table-scroll config-universe">
   <table class="table small" data-sortable>
     <thead><tr><th>Type</th><th>Ticker or scheme</th><th>Name</th><th>On</th><th>Loaded from</th><th>Last date</th></tr></thead>
