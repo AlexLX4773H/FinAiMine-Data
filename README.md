@@ -1,22 +1,30 @@
-# FinAiMine Data · Windows PowerShell
+# finaimine-data - Windows PowerShell
 
-## Start from the repository root with Docker Desktop in Linux containers mode
+## Configure Docker Desktop for Linux containers - run from FinAiMine-Data
 
 ```powershell
 New-Item -ItemType Directory -Force -Path C:\FinAiMine\delta_warehouse,C:\FinAiMine\config,C:\FinAiMine\notebooks
 if (!(Test-Path deploy/casaos/.env)) {
-    Copy-Item deploy/casaos/.env.windows.example deploy/casaos/.env
+    # Generate the signing key once. Keep the current key and paths on upgrades.
+    $bytes = New-Object byte[] 48
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $key = [Convert]::ToBase64String($bytes)
+    $template = Get-Content deploy/casaos/.env.windows.example -Raw -Encoding UTF8
+    $settings = $template.Replace('JOBRUNNER_SECRET_KEY=', "JOBRUNNER_SECRET_KEY=$key")
+    [IO.File]::WriteAllText((Join-Path $PWD 'deploy/casaos/.env'), $settings)
 }
-# Generate a JOBRUNNER_SECRET_KEY for a new installation. Keep existing secrets on upgrades.
-$bytes = New-Object byte[] 48
-[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-[Convert]::ToBase64String($bytes)
-# Set JOBRUNNER_USERNAME, JOBRUNNER_PASSWORD (12+ characters), JOBRUNNER_SECRET_KEY and FINAIMINE_PROFILE=auto.
+# Set JOBRUNNER_USERNAME, JOBRUNNER_PASSWORD (12+ characters) and FINAIMINE_PROFILE=auto.
 # Local settings use SERVER_HOST=localhost and JOBRUNNER_RETURN_ORIGINS=http://localhost:5173
 # LAN example uses SERVER_HOST=192.168.1.10 and JOBRUNNER_RETURN_ORIGINS=http://192.168.1.30:5173
-# Use the Data host IP for SERVER_HOST and the browser's UI origin for JOBRUNNER_RETURN_ORIGINS.
+# For both UI addresses use JOBRUNNER_RETURN_ORIGINS=http://localhost:5173,http://192.168.1.30:5173
+# Optional for a trusted LAN proxy only, set FORWARDED_ALLOW_IPS to the UI proxy source IP.
 Start-Process notepad.exe -ArgumentList deploy/casaos/.env -Wait
 docker compose -f deploy/casaos/docker-compose.yml config --quiet
+```
+
+## Upgrade an older Docker Desktop group once
+
+```powershell
 # One-time upgrade to finaimine-data. Finish active jobs and save notebooks first.
 # Retire only previous Data groups, preserving volumes and the shared network.
 foreach ($oldGroup in 'finaimine','finaimin-data') {
@@ -25,28 +33,42 @@ foreach ($oldGroup in 'finaimine','finaimin-data') {
         if ($LASTEXITCODE -ne 0) { throw "Could not retire $oldGroup" }
     }
 }
+```
+
+## Start or update finaimine-data
+
+```powershell
 docker compose -f deploy/casaos/docker-compose.yml up -d --build --wait
 docker compose -f deploy/casaos/docker-compose.yml ps
 docker exec -u app $(docker compose -f deploy/casaos/docker-compose.yml ps -q finaimine-jobs) curl -fsS http://localhost:8090/api/health
 Start-Process http://localhost:8090
+Start-Process http://localhost:8090/users
+# Run the full pipeline in Jobs to populate a fresh warehouse.
+# In Config, match a fund request with yahoo_symbol alongside its AMFI scheme_code.
 ```
 
 ## Optional upgrade from an earlier AI deployment on this Docker host
 
 ```powershell
-# Only for the same installation and user accounts. Stop the old AI container first.
+# Use only with the same user accounts. Stop the old AI container before copying its settings.
+$oldAI = docker ps -q --filter 'label=com.docker.compose.project=finaimine-ai' --filter 'label=com.docker.compose.service=finaimine-ai'
+if ($oldAI) { docker stop $oldAI }
+if ($LASTEXITCODE -ne 0) { throw 'Stop AI before importing preferences' }
 # Import missing watchlists and preferences once after starting Data. Existing values are preserved.
 docker volume inspect finaimine-ai_finaimine-ai-state
 if ($LASTEXITCODE -ne 0) { throw 'Old AI volume not found' }
 $jobs = docker compose -f deploy/casaos/docker-compose.yml ps -q finaimine-jobs
 if (!$jobs) { throw 'Start Data first' }
 docker run --rm --volumes-from $jobs -v finaimine-ai_finaimine-ai-state:/legacy:ro --entrypoint python finaimine-data scripts/import_ui_state.py
+# Restart AI using the startup commands in FinAiMine-AI.
 ```
 
 ## Optional destructive reset from the repository root
 
 ```powershell
-# Back up first. Stop AI on its host and stop any notebooks or jobs using these files.
+# Back up first. Finish jobs and save notebooks. Bring down any shared AI stack before Data.
+# Run the group upgrade above first if the old containers still exist.
+# This keeps deploy/casaos/.env, including the bootstrap admin login.
 # Deletes Data volumes including accounts, jobs, tracking requests, preferences and stored configuration.
 # Also deletes the Windows template's mounted Delta tables, custom configuration and notebooks.
 # Custom bind paths are left alone. Review the paths below and clear custom data separately.
@@ -54,7 +76,7 @@ $compose = 'deploy/casaos/docker-compose.yml'
 $mounts = (docker compose -f $compose config --format json | ConvertFrom-Json).services.'finaimine-jobs'.volumes
 if ($LASTEXITCODE -ne 0 -or !$mounts) { throw 'Check the Compose settings first' }
 $binds = @($mounts | Where-Object type -eq bind | ForEach-Object { $_.source.Replace('/', '\') })
-$binds
+$mounts | Format-Table type,source,target
 if ((Read-Host 'Type RESET to delete Data storage') -eq 'RESET') {
     docker compose -f $compose down --volumes --remove-orphans
     if ($LASTEXITCODE -ne 0) { throw 'Stop services using Data storage before resetting' }
