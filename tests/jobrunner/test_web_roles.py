@@ -32,7 +32,8 @@ R, W, C, A = "reader", "writer", "contributor", "admin"
 EXPECTED_ROLES = {
     ("GET", "/wiki"): R, ("GET", "/api/wiki"): R,
     ("GET", "/workspace-assistant"): R, ("POST", "/api/assistant/ask"): R,
-    ("GET", "/tracking-requests"): R, ("POST", "/tracking-requests/bulk"): C,
+    ("GET", "/tracking-requests"): R, ("GET", "/partials/tracking-pending"): R,
+    ("POST", "/tracking-requests/bulk"): C,
     ("POST", "/tracking-requests/{symbol}/enable"): C,
     **{("GET", p): R for p in ["/", "/partials/jobs", "/partials/status", "/runs", "/runs/{run_id}",
         "/runs/{run_id}/partials/header", "/runs/{run_id}/stream", "/schedules", "/settings", "/api/status",

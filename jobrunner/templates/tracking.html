@@ -7,6 +7,13 @@
 {% block content %}
 <div class="page-head">
   <h1>Tracking requests</h1>
+  {% if universe_available and status_counts %}
+  <ul class="tracking-counts" aria-label="Tracking request counts by status">
+    {% for item in status_counts %}
+    <li><span class="{{ item.pill_class }}">{{ item.label }} <strong class="tracking-count-num">{{ item.count }}</strong></span></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
   <p class="muted">Symbols requested from the dashboard. Enabled symbols are included the next time the relevant ingestion job runs with the default universe.
     <a href="/sql?q=SELECT%20*%20FROM%20operations.tracking_requests%20ORDER%20BY%20requested_at%20DESC">View operations.tracking_requests in SQL</a>
   </p>

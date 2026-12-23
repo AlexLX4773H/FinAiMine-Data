@@ -236,8 +236,8 @@ def config_root(request: Request) -> Path:
     return getattr(request.app.state, "config_store_path", None) or store.root()
 
 
-def _load_universe_snapshot(root_path=None) -> _UniverseSnapshot:
-    """Read universe.json and its kept .history snapshots without ever writing or seeding files."""
+def _load_universe_snapshot(root_path=None, *, include_history: bool = True) -> _UniverseSnapshot:
+    """Read universe.json (and optionally its kept .history snapshots) without ever writing or seeding files."""
     root = root_path if root_path is not None else store.root()
     path = root / "universe.json"
     if not path.exists():
@@ -252,25 +252,26 @@ def _load_universe_snapshot(root_path=None) -> _UniverseSnapshot:
         return _UniverseSnapshot(exists=True, valid=False, enabled_symbols=frozenset(), file_mtime=None, history=())
 
     history: List[Tuple[datetime, FrozenSet[str], bool]] = []
-    history_dir = root / ".history"
-    dated_files: List[Tuple[datetime, Any]] = []
-    if history_dir.is_dir():
-        try:
-            for child in history_dir.iterdir():
-                replaced_at = _history_stamp(child.name)
-                if replaced_at is not None and child.is_file():
-                    dated_files.append((replaced_at, child))
-        except OSError as exc:
-            logger.warning("Could not list universe.json history: %s", exc)
-    dated_files.sort(key=lambda item: item[0], reverse=True)
-    for replaced_at, child in dated_files:
-        try:
-            hist_text = child.read_bytes().decode("utf-8-sig")
-            hist_universe = store.validate_text("universe", hist_text)
-            history.append((replaced_at, _enabled_symbols_from(hist_universe), True))
-        except (OSError, UnicodeDecodeError, ValueError, ConfigError):
-            history.append((replaced_at, frozenset(), False))
-            break  # cannot reconstruct transitions earlier than an unreadable snapshot
+    if include_history:
+        history_dir = root / ".history"
+        dated_files: List[Tuple[datetime, Any]] = []
+        if history_dir.is_dir():
+            try:
+                for child in history_dir.iterdir():
+                    replaced_at = _history_stamp(child.name)
+                    if replaced_at is not None and child.is_file():
+                        dated_files.append((replaced_at, child))
+            except OSError as exc:
+                logger.warning("Could not list universe.json history: %s", exc)
+        dated_files.sort(key=lambda item: item[0], reverse=True)
+        for replaced_at, child in dated_files:
+            try:
+                hist_text = child.read_bytes().decode("utf-8-sig")
+                hist_universe = store.validate_text("universe", hist_text)
+                history.append((replaced_at, _enabled_symbols_from(hist_universe), True))
+            except (OSError, UnicodeDecodeError, ValueError, ConfigError):
+                history.append((replaced_at, frozenset(), False))
+                break  # cannot reconstruct transitions earlier than an unreadable snapshot
 
     return _UniverseSnapshot(
         exists=True,
@@ -389,6 +390,44 @@ def _refresh_membership(
             updates.append((symbol, cfg_now, cfg_at_now, now_iso))
     db.update_tracking_membership(updates)
     return resolved
+
+
+def classify_request_status(
+    review_status: Optional[str],
+    *,
+    configured: bool,
+    universe_available: bool,
+) -> str:
+    """Classify a requested symbol into unavailable, enabled, on_hold, rejected, or pending."""
+    if not universe_available:
+        return "unavailable"
+    if configured:
+        return "enabled"
+    if review_status == "on_hold":
+        return "on_hold"
+    if review_status == "rejected":
+        return "rejected"
+    return "pending"
+
+
+def pending_requested_count(db: Db, root: Path) -> int:
+    """Count distinct pending requested symbols without writing to Delta or config."""
+    rows = db.list_requested_symbols()
+    if not rows:
+        return 0
+    snapshot = _load_universe_snapshot(root, include_history=False)
+    if not (snapshot.exists and snapshot.valid):
+        return 0
+    return sum(
+        1
+        for row in rows
+        if classify_request_status(
+            row.review_status,
+            configured=row.symbol in snapshot.enabled_symbols,
+            universe_available=True,
+        )
+        == "pending"
+    )
 
 
 def workspace_requests(

@@ -33,7 +33,7 @@
           {% if external %}
         <a class="nav-link" href="{{ href }}" target="_blank" rel="noopener">{{ label }}</a>
           {% else %}
-        <a href="{{ workspace_home if href == '/' else href }}" class="nav-link{{ ' active' if active == href }}"{% if active == href %} aria-current="page"{% endif %}>{{ label }}</a>
+        <a href="{{ workspace_home if href == '/' else href }}" class="nav-link{{ ' active' if active == href }}"{% if active == href %} aria-current="page"{% endif %}>{{ label }}{% if href == '/tracking-requests' %}<span class="nav-count" hx-get="/partials/tracking-pending" hx-trigger="load, every 30s" hx-swap="innerHTML">{% include "partials/tracking_pending.html" %}</span>{% endif %}</a>
           {% endif %}
         {% endfor %}
       {% endfor %}

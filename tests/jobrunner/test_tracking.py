@@ -2,6 +2,7 @@
 
 import hmac
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -1077,3 +1078,200 @@ def test_tracking_page_sort_attributes_for_numeric_date_and_status(client_as, db
     for key in ("0:Pending", "1:On hold", "2:Rejected", "3:Enabled"):
         assert f'data-sort="{key}"' in html
     assert html.count("data-nosort") == 2  # checkbox and Action columns only
+
+
+# ------------------------------------------------------------------ pending badge & page counts
+_NAV_COUNT_RE = re.compile(
+    r'<a href="/tracking-requests" class="nav-link(?: active)?"(?: aria-current="page")?>'
+    r'Tracking requests<span class="nav-count" hx-get="/partials/tracking-pending" '
+    r'hx-trigger="load, every 30s" hx-swap="innerHTML">(.*?)</span></a>',
+    re.DOTALL,
+)
+_COUNTS_LIST_RE = re.compile(
+    r'<ul class="tracking-counts" aria-label="Tracking request counts by status">(.*?)</ul>',
+    re.DOTALL,
+)
+_COUNT_ITEM_RE = re.compile(
+    r'<span class="[^"]+">([^<]+) <strong class="tracking-count-num">(\d+)</strong></span>'
+)
+
+
+def _nav_count_html(html: str) -> str:
+    match = _NAV_COUNT_RE.search(html)
+    assert match is not None, "Tracking requests sidebar link with pending partial not found"
+    assert "aria-live" not in match.group(0)
+    return match.group(1)
+
+
+def _page_status_counts(html: str):
+    match = _COUNTS_LIST_RE.search(html)
+    if match is None:
+        return None
+    return [(label, int(count)) for label, count in _COUNT_ITEM_RE.findall(match.group(1))]
+
+
+def test_tracking_pending_partial_requires_login(client):
+    r = client.get("/partials/tracking-pending", follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (303, "/login")
+    htmx = client.get("/partials/tracking-pending", headers={"HX-Request": "true"}, follow_redirects=False)
+    assert (htmx.status_code, htmx.headers["HX-Redirect"]) == (204, "/login")
+
+
+def test_pending_count_and_page_counts_use_distinct_symbols_for_mixed_statuses(client_as, db):
+    # 5 request rows across 2 pending symbols, plus 2 on-hold rows (1 symbol), 1 rejected, 2 enabled rows (1 symbol).
+    for user in ("u1", "u2", "u3"):
+        db.upsert_tracking_request(user, "AAA.NS", "Alpha", "NSE", "EQUITY",
+                                   "2026-12-23T10:00:00+00:00", False, None, None)
+    for user in ("u1", "u2"):
+        db.upsert_tracking_request(user, "BBB.NS", "Beta", "NSE", "EQUITY",
+                                   "2026-12-23T10:05:00+00:00", False, None, None)
+    for user in ("u1", "u2"):
+        db.upsert_tracking_request(user, "HOLD.NS", "Hold Corp", "BSE", "EQUITY",
+                                   "2026-12-22T10:00:00+00:00", False, None, None)
+    db.upsert_tracking_request("u1", "REJ.NS", "Reject Corp", "BSE", "EQUITY",
+                               "2026-12-21T10:00:00+00:00", False, None, None)
+    for user in ("u1", "u2"):
+        db.upsert_tracking_request(user, "DONE.NS", "Done Corp", "NSE", "EQUITY",
+                                   "2026-12-20T10:00:00+00:00", True, "2026-12-20T11:00:00+00:00", None)
+    db.set_tracking_review_status(["HOLD.NS"], "on_hold", "2026-12-22T12:00:00+00:00")
+    db.set_tracking_review_status(["REJ.NS"], "rejected", "2026-12-21T12:00:00+00:00")
+    _write_universe_raw(_make_universe({"ticker": "DONE.NS", "enabled": True}))
+
+    reader = client_as("reader")
+    partial = reader.get("/partials/tracking-pending")
+    assert partial.status_code == 200
+    assert partial.headers["cache-control"] == "private, no-store"
+    assert partial.text == ' <span class="nowrap">(2<span class="sr-only"> pending</span>)</span>'
+
+    # Other workspace pages mount the HTMX span without brackets before load.
+    settings_html = reader.get("/settings").text
+    assert _nav_count_html(settings_html) == ""
+
+    # Tracking requests page server-renders both the sidebar count and status pills for every role.
+    for c in (reader, client_as("writer"), client_as("contributor"), client_as("admin")):
+        page_html = c.get("/tracking-requests").text
+        assert _nav_count_html(page_html) == ' <span class="nowrap">(2<span class="sr-only"> pending</span>)</span>'
+        assert _page_status_counts(page_html) == [
+            ("Pending", 2),
+            ("On hold", 1),
+            ("Rejected", 1),
+            ("Enabled", 1),
+        ]
+
+
+def test_zero_pending_returns_empty_partial_and_no_brackets(client_as, db):
+    _write_universe_raw(_make_universe({"ticker": "DONE.NS", "enabled": True}))
+    reader = client_as("reader")
+
+    # No requests at all.
+    empty_partial = reader.get("/partials/tracking-pending")
+    assert empty_partial.status_code == 200
+    assert empty_partial.headers["cache-control"] == "private, no-store"
+    assert empty_partial.text == ""
+    empty_page = reader.get("/tracking-requests").text
+    assert _nav_count_html(empty_page) == ""
+    assert _page_status_counts(empty_page) is None
+
+    # Only non-pending requests.
+    db.upsert_tracking_request("u1", "HOLD.NS", "Hold Corp", "BSE", "EQUITY",
+                               "2026-12-22T10:00:00+00:00", False, None, None)
+    db.upsert_tracking_request("u1", "DONE.NS", "Done Corp", "NSE", "EQUITY",
+                               "2026-12-20T10:00:00+00:00", True, "2026-12-20T11:00:00+00:00", None)
+    db.set_tracking_review_status(["HOLD.NS"], "on_hold", "2026-12-22T12:00:00+00:00")
+
+    non_pending_partial = reader.get("/partials/tracking-pending")
+    assert non_pending_partial.status_code == 200
+    assert non_pending_partial.text == ""
+    page_html = reader.get("/tracking-requests").text
+    assert _nav_count_html(page_html) == ""
+    assert _page_status_counts(page_html) == [("On hold", 1), ("Enabled", 1)]
+
+
+def test_counts_drop_after_bulk_hold_reject_and_enable_omitting_zeros(client_as, post_with_csrf, db):
+    contributor = client_as("contributor")
+    for sym in ("P1.NS", "P2.NS", "P3.NS"):
+        db.upsert_tracking_request("u1", sym, sym, "NSE", "EQUITY",
+                                   "2026-12-23T10:00:00+00:00", False, None, None)
+    _write_universe_raw(_make_universe())
+
+    initial = contributor.get("/tracking-requests").text
+    assert _nav_count_html(initial) == ' <span class="nowrap">(3<span class="sr-only"> pending</span>)</span>'
+    assert _page_status_counts(initial) == [("Pending", 3)]
+
+    hold = post_with_csrf(contributor, "/tracking-requests/bulk", {"action": "hold", "symbols": ["P1.NS"]})
+    assert hold.status_code == 303
+    after_hold = contributor.get(hold.headers["location"]).text
+    assert _nav_count_html(after_hold) == ' <span class="nowrap">(2<span class="sr-only"> pending</span>)</span>'
+    assert _page_status_counts(after_hold) == [("Pending", 2), ("On hold", 1)]
+    assert contributor.get("/partials/tracking-pending").text == (
+        ' <span class="nowrap">(2<span class="sr-only"> pending</span>)</span>'
+    )
+
+    reject = post_with_csrf(contributor, "/tracking-requests/bulk", {"action": "reject", "symbols": ["P2.NS"]})
+    assert reject.status_code == 303
+    after_reject = contributor.get(reject.headers["location"]).text
+    assert _nav_count_html(after_reject) == ' <span class="nowrap">(1<span class="sr-only"> pending</span>)</span>'
+    assert _page_status_counts(after_reject) == [("Pending", 1), ("On hold", 1), ("Rejected", 1)]
+    assert contributor.get("/partials/tracking-pending").text == (
+        ' <span class="nowrap">(1<span class="sr-only"> pending</span>)</span>'
+    )
+
+    enable = post_with_csrf(contributor, "/tracking-requests/bulk", {"action": "enable", "symbols": ["P3.NS"]})
+    assert enable.status_code == 303
+    after_enable = contributor.get(enable.headers["location"]).text
+    assert _nav_count_html(after_enable) == ""
+    assert _page_status_counts(after_enable) == [("On hold", 1), ("Rejected", 1), ("Enabled", 1)]
+    assert contributor.get("/partials/tracking-pending").text == ""
+
+
+def test_pending_partial_makes_no_delta_commit(client_as, db):
+    db.upsert_tracking_request("u1", "NEW.NS", "New Corp", "NSE", "EQUITY",
+                               "2026-12-23T10:00:00+00:00", False, None, None)
+    db.upsert_tracking_request("u1", "WAIT.NS", "Wait Corp", "NSE", "EQUITY",
+                               "2026-12-23T10:05:00+00:00", False, None, None)
+    # Enable NEW.NS out-of-band so workspace_requests would commit a membership update to Delta.
+    _write_universe_raw(_make_universe({"ticker": "NEW.NS", "enabled": True}))
+    version_before = DeltaTable(str(db.tracking_path)).version()
+
+    resp = client_as("reader").get("/partials/tracking-pending")
+    assert resp.status_code == 200
+    assert resp.text == ' <span class="nowrap">(1<span class="sr-only"> pending</span>)</span>'
+    assert DeltaTable(str(db.tracking_path)).version() == version_before
+    assert db.get_tracking_request("u1", "NEW.NS").configured is False
+
+
+def test_pending_partial_and_page_handle_unavailable_universe_and_read_failure(client_as, db, monkeypatch, caplog):
+    db.upsert_tracking_request("u1", "WAIT.NS", "Wait Corp", "NSE", "EQUITY",
+                               "2026-12-23T10:05:00+00:00", False, None, None)
+    reader = client_as("reader")
+
+    # Missing universe.json (create_app seeds defaults on startup, so remove it explicitly).
+    (store.root() / "universe.json").unlink()
+    missing = reader.get("/partials/tracking-pending")
+    assert missing.status_code == 200 and missing.text == ""
+    assert missing.headers["cache-control"] == "private, no-store"
+    missing_page = reader.get("/tracking-requests").text
+    assert _nav_count_html(missing_page) == ""
+    assert _page_status_counts(missing_page) is None
+
+    # Corrupt / invalid universe.json.
+    (store.root() / "universe.json").write_text("{broken", encoding="utf-8")
+    invalid = reader.get("/partials/tracking-pending")
+    assert invalid.status_code == 200 and invalid.text == ""
+    assert invalid.headers["cache-control"] == "private, no-store"
+    invalid_page = reader.get("/tracking-requests").text
+    assert _nav_count_html(invalid_page) == ""
+    assert _page_status_counts(invalid_page) is None
+
+    # Read failure logs warning and returns empty 200 (never an HTMX error toast).
+    _write_universe_raw(_make_universe())
+
+    def boom():
+        raise RuntimeError("delta unavailable")
+
+    monkeypatch.setattr(db, "list_requested_symbols", boom)
+    with caplog.at_level(logging.WARNING, logger="jobrunner.pages.tracking"):
+        failed = reader.get("/partials/tracking-pending")
+    assert failed.status_code == 200 and failed.text == ""
+    assert failed.headers["cache-control"] == "private, no-store"
+    assert any("Could not count pending tracking requests" in rec.getMessage() for rec in caplog.records)

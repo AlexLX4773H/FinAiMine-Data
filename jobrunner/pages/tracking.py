@@ -1,12 +1,13 @@
 """Review workspace-wide requests and enable instruments for ingestion."""
 
 import logging
+from collections import Counter
 from datetime import datetime, timezone
-from typing import Dict, List, Mapping, Optional, Set
+from typing import Any, Dict, List, Mapping, Optional, Set
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from config.store import ConfigError, StaleError
@@ -17,9 +18,11 @@ from jobrunner.tracking import (
     EnabledSymbolProtectedError,
     MAX_BULK_SYMBOLS,
     SYMBOL_RE,
+    classify_request_status,
     config_root,
     enable_requested_symbol,
     enable_requested_symbols,
+    pending_requested_count,
     review_requested_symbols,
     workspace_requests,
 )
@@ -28,6 +31,14 @@ logger = logging.getLogger(__name__)
 
 _TYPE_LABELS = {"EQUITY": "Stock", "ETF": "ETF", "MUTUALFUND": "Mutual fund"}
 _BULK_ACTIONS = {"enable", "reject", "hold"}
+_STATUS_DISPLAY = {
+    "pending": ("Pending", "pill", "0:Pending"),
+    "on_hold": ("On hold", "pill pill-hold", "1:On hold"),
+    "rejected": ("Rejected", "pill pill-off", "2:Rejected"),
+    "enabled": ("Enabled", "pill pill-on", "3:Enabled"),
+    "unavailable": ("Unavailable", "pill", "4:Unavailable"),
+}
+_SUMMARY_STATUS_ORDER = ("pending", "on_hold", "rejected", "enabled")
 
 
 def _sort_time(iso: Optional[str]) -> str:
@@ -82,47 +93,33 @@ def _bulk_notice(bulk: str, count_raw: str, unchanged_raw: str) -> str:
 
 
 def _status_meta(row, configured: bool, configured_at: Optional[str], universe_available: bool) -> Dict[str, Optional[str]]:
-    if not universe_available:
+    key = classify_request_status(
+        row.review_status, configured=configured, universe_available=universe_available,
+    )
+    label, pill_class, sort_key = _STATUS_DISPLAY[key]
+    if key == "unavailable":
+        review_key = row.review_status if row.review_status in {"on_hold", "rejected"} else None
+        review_label, review_pill_class = (
+            (_STATUS_DISPLAY[review_key][0], _STATUS_DISPLAY[review_key][1])
+            if review_key is not None
+            else (None, None)
+        )
         return {
-            "label": "Unavailable",
-            "pill_class": "pill",
-            "sort_key": "4:Unavailable",
-            "timestamp": row.reviewed_at if row.review_status in {"on_hold", "rejected"} else None,
-            "review_label": "On hold" if row.review_status == "on_hold" else ("Rejected" if row.review_status == "rejected" else None),
-            "review_pill_class": "pill pill-hold" if row.review_status == "on_hold" else ("pill pill-off" if row.review_status == "rejected" else None),
+            "key": key,
+            "label": label,
+            "pill_class": pill_class,
+            "sort_key": sort_key,
+            "timestamp": row.reviewed_at if review_key is not None else None,
+            "review_label": review_label,
+            "review_pill_class": review_pill_class,
         }
-    if configured:
-        return {
-            "label": "Enabled",
-            "pill_class": "pill pill-on",
-            "sort_key": "3:Enabled",
-            "timestamp": configured_at,
-            "review_label": None,
-            "review_pill_class": None,
-        }
-    if row.review_status == "on_hold":
-        return {
-            "label": "On hold",
-            "pill_class": "pill pill-hold",
-            "sort_key": "1:On hold",
-            "timestamp": row.reviewed_at,
-            "review_label": None,
-            "review_pill_class": None,
-        }
-    if row.review_status == "rejected":
-        return {
-            "label": "Rejected",
-            "pill_class": "pill pill-off",
-            "sort_key": "2:Rejected",
-            "timestamp": row.reviewed_at,
-            "review_label": None,
-            "review_pill_class": None,
-        }
+    timestamp = configured_at if key == "enabled" else (row.reviewed_at if key in {"on_hold", "rejected"} else None)
     return {
-        "label": "Pending",
-        "pill_class": "pill",
-        "sort_key": "0:Pending",
-        "timestamp": None,
+        "key": key,
+        "label": label,
+        "pill_class": pill_class,
+        "sort_key": sort_key,
+        "timestamp": timestamp,
         "review_label": None,
         "review_pill_class": None,
     }
@@ -151,14 +148,44 @@ def register(app: FastAPI, web: Web) -> None:
             row.symbol: _status_meta(row, statuses[row.symbol][0], statuses[row.symbol][1], universe_available)
             for row in rows
         }
+        status_counts: List[Dict[str, Any]] = []
+        tracking_pending_count = 0
+        if universe_available:
+            counts = Counter(meta["key"] for meta in status_meta.values())
+            tracking_pending_count = counts.get("pending", 0)
+            status_counts = [
+                {
+                    "key": key,
+                    "label": _STATUS_DISPLAY[key][0],
+                    "pill_class": _STATUS_DISPLAY[key][1],
+                    "count": counts[key],
+                }
+                for key in _SUMMARY_STATUS_ORDER
+                if counts[key] > 0
+            ]
         response = web.render(
             request, "tracking.html", status_code, active="/tracking-requests",
-            rows=rows, statuses=statuses, status_meta=status_meta, type_labels=_TYPE_LABELS,
+            rows=rows, statuses=statuses, status_meta=status_meta, status_counts=status_counts,
+            tracking_pending_count=tracking_pending_count, type_labels=_TYPE_LABELS,
             fund_codes=fund_codes, universe_available=universe_available,
             problem=problem, notice=notice, sort_time=_sort_time,
             selected_symbols=selected_symbols or set(),
             submitted_codes=submitted_codes or {},
         )
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @app.get("/partials/tracking-pending", dependencies=web.need("reader"))
+    def tracking_pending_partial(request: Request):
+        try:
+            count = pending_requested_count(web.db, config_root(request))
+        except Exception:
+            logger.warning("Could not count pending tracking requests", exc_info=True)
+            count = 0
+        if count <= 0:
+            response = HTMLResponse("")
+        else:
+            response = web.render(request, "partials/tracking_pending.html", tracking_pending_count=count)
         response.headers["Cache-Control"] = "private, no-store"
         return response
 
