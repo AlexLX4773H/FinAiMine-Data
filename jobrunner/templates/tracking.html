@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Tracking requests{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/tracking.css">{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Tracking requests</h1>
+  <p class="muted">Symbols requested from the dashboard. Enabled symbols are included the next time the relevant ingestion job runs with the default universe.</p>
+</div>
+{% if notice %}<div class="notice" role="status">{{ notice }}</div>{% endif %}
+{% if problem %}<div class="alert" role="alert">{{ problem }}</div>{% endif %}
+{% if not universe_available %}
+  <div class="alert" role="alert">The ingestion universe is unavailable. <a href="/config?tab=universe">Review the Universe config</a> to enable requests.</div>
+{% endif %}
+{% if rows %}
+<div class="card table-scroll">
+  <table class="table tracking-table">
+    <thead>
+      <tr>
+        <th scope="col">Instrument</th>
+        <th scope="col">Type</th>
+        <th scope="col">Exchange</th>
+        <th scope="col" class="num">Requests</th>
+        <th scope="col">Latest request (IST)</th>
+        <th scope="col">Universe status</th>
+        {% if can('contributor') %}<th scope="col">Action</th>{% endif %}
+      </tr>
+    </thead>
+    <tbody>
+    {% for row in rows %}
+      {% set configured, configured_at = statuses[row.symbol] %}
+      {% set fund_code = fund_codes.get(row.symbol) %}
+      <tr>
+        <td class="tracking-instrument">
+          <strong class="mono">{{ row.symbol }}</strong>
+          {% if row.name != row.symbol %}<span class="muted">{{ row.name }}</span>{% endif %}
+        </td>
+        <td>{{ {'EQUITY': 'Stock', 'ETF': 'ETF', 'MUTUALFUND': 'Mutual fund'}.get(row.type, row.type) }}</td>
+        <td>{{ row.exchange or '—' }}</td>
+        <td class="num">{{ row.request_count }}</td>
+        <td class="tracking-time"><time datetime="{{ row.requested_at }}">{{ row.requested_at | time }}</time></td>
+        <td class="tracking-status">
+          {% if not universe_available %}
+            Unavailable
+          {% elif configured %}
+            <span class="pill pill-on">Enabled</span>
+            {% if configured_at %}<time class="muted tracking-time" datetime="{{ configured_at }}">{{ configured_at | time }} IST</time>{% endif %}
+          {% else %}
+            <span class="pill">Pending</span>
+          {% endif %}
+        </td>
+        {% if can('contributor') %}
+        <td class="tracking-action">
+          {% if universe_available and not configured %}
+            <form method="post" action="/tracking-requests/{{ row.symbol | urlencode }}/enable">
+              <input type="hidden" name="csrf_token" value="{{ csrf }}">
+              {% if row.type == 'MUTUALFUND' and not fund_code %}
+                <label for="amfi-{{ loop.index }}">AMFI scheme code</label>
+                <input name="scheme_code" id="amfi-{{ loop.index }}" required inputmode="numeric" pattern="[0-9]{3,8}" maxlength="8">
+              {% elif fund_code %}
+                <input type="hidden" name="scheme_code" value="{{ fund_code }}">
+                <span class="muted">AMFI {{ fund_code }}</span>
+              {% endif %}
+              <button class="btn btn-primary btn-sm" aria-label="Enable {{ row.symbol }}">Enable</button>
+            </form>
+          {% endif %}
+        </td>
+        {% endif %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p class="muted">No tracking requests yet.</p>
+{% endif %}
+{% endblock %}

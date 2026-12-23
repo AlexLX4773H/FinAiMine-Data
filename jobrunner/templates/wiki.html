@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}Data wiki{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/wiki.css">{% endblock %}
+{% block content %}
+<div class="page-head wiki-head">
+  <h1>Data wiki</h1>
+  <p class="muted">Find warehouse tables, data sources and the workflows that use them.</p>
+</div>
+<form class="wiki-search" action="/wiki" method="get" role="search" aria-label="Search the data wiki">
+  <div>
+    <label for="wiki-query">Search</label>
+    <input type="search" id="wiki-query" name="q" value="{{ q }}" maxlength="200"
+           placeholder="Table, column, source or workflow">
+  </div>
+  <div>
+    <label for="wiki-kind">Category</label>
+    <select name="kind" id="wiki-kind">
+      <option value="">All categories</option>
+      {% for key, label in kinds.items() %}
+      <option value="{{ key }}"{% if key == kind %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <button class="btn btn-primary" type="submit">Search</button>
+  {% if q or kind %}<a class="btn btn-ghost" href="/wiki">Clear</a>{% endif %}
+</form>
+<div class="wiki-layout">
+  <nav class="wiki-index card" aria-label="Wiki entries">
+    <div class="wiki-count muted">{{ result_count }} {{ 'result' if result_count == 1 else 'results' }}</div>
+    {% for label, entries in groups if entries %}
+    <details{% if q or kind or loop.first or (selected and selected.id in entries|map(attribute='id')|list) %} open{% endif %}>
+      <summary>{{ label }} <span class="muted">{{ entries|length }}</span></summary>
+      <ul>
+        {% for entry in entries %}
+        <li>
+          <a href="{{ entry.href }}"{% if selected and entry.id == selected.id %} aria-current="page"{% endif %}>{{ entry.title }}</a>
+        </li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endfor %}
+  </nav>
+  {% if selected %}
+  <article class="wiki-document card" aria-labelledby="wiki-title">
+    <div class="wiki-document-head">
+      <div>
+        <h2 id="wiki-title">{{ selected.title }}</h2>
+        <p>{{ selected.summary }}</p>
+      </div>
+      {% if selected.open_url %}<a class="btn btn-ghost btn-sm" href="{{ selected.open_url }}">{{ selected.open_label }}</a>{% endif %}
+    </div>
+    {% if selected.path %}<p class="mono muted wiki-path">{{ selected.path }}</p>{% endif %}
+    {% if selected.details %}<p>{{ selected.details }}</p>{% endif %}
+    {% if selected.cron %}<p><strong>Schedule</strong> <code>{{ selected.cron }}</code></p>{% endif %}
+    {% if selected.steps is defined %}
+    <section>
+      <h3>Pipeline steps</h3>
+      <ol>
+        {% for step in selected.steps %}
+        <li>{% if step.href %}<a href="{{ step.href }}">{{ step.title }}</a>{% else %}{{ step.title }}{% endif %}</li>
+        {% else %}<li>No steps configured</li>{% endfor %}
+      </ol>
+    </section>
+    {% endif %}
+    {% if selected.links %}
+    <div class="wiki-links">
+      {% set primary = selected.links.get("Primary producer", [])|map(attribute="id")|list %}
+      {% for label, links in selected.links.items() if not (label == 'Steps' and selected.steps is defined) %}
+      <section>
+        <h3>{{ label }}</h3>
+        <ul>
+          {% for link in links if label != "Written by" or link.id not in primary %}<li><a href="{{ link.href }}">{{ link.title }}</a></li>{% endfor %}
+        </ul>
+      </section>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% if selected.schema_status %}
+    <section class="wiki-schema">
+      <h3>Columns</h3>
+      <p class="muted">{{ selected.schema_status }}</p>
+      {% if selected.columns %}
+      <div class="table-scroll">
+        <table class="table">
+          <thead><tr><th scope="col">Name</th><th scope="col">Data type</th><th scope="col">Nullable</th><th scope="col">Partition key</th></tr></thead>
+          <tbody>
+            {% for column in selected.columns %}
+            <tr><td class="mono">{{ column.name }}</td><td class="mono">{{ column.type }}</td>
+              <td>{{ 'Yes' if column.nullable else 'No' }}</td><td>{{ 'Yes' if column.partition else 'No' }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </section>
+    {% endif %}
+  </article>
+  {% else %}
+  <section class="card wiki-document" aria-label="Search results">
+    <p>No entries found. Try a different search term or category.</p>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

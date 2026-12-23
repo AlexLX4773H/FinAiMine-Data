@@ -17,9 +17,23 @@ if (!(Test-Path deploy/casaos/.env)) {
 # Local settings use SERVER_HOST=localhost and JOBRUNNER_RETURN_ORIGINS=http://localhost:5173
 # LAN example uses SERVER_HOST=192.168.1.10 and JOBRUNNER_RETURN_ORIGINS=http://192.168.1.30:5173
 # For both UI addresses use JOBRUNNER_RETURN_ORIGINS=http://localhost:5173,http://192.168.1.30:5173
+# Set FINAIMINE_CONFIG_DIR=C:/FinAiMine/config on Data and AI when on the same host.
+# Assistant uses ASSISTANT_API_URL=http://host.docker.internal:8000 or http://192.168.1.20:8000 on LAN.
 # Optional for a trusted LAN proxy only, set FORWARDED_ALLOW_IPS to the UI proxy source IP.
 Start-Process notepad.exe -ArgumentList deploy/casaos/.env -Wait
 docker compose -f deploy/casaos/docker-compose.yml config --quiet
+```
+
+## One-time migration for existing Docker config volumes only
+
+```powershell
+# Skip if already using a shared config folder or starting fresh.
+# Finish active jobs and save notebooks first. Keep the original volume as a backup.
+docker compose -f deploy/casaos/docker-compose.yml stop finaimine-jobs
+if ($LASTEXITCODE -ne 0) { throw 'Stop Data jobs before copying' }
+.\scripts\Export-SharedConfig.ps1 -Destination C:\FinAiMine\config
+# The script checks the copy and refuses to overwrite a populated destination.
+# Confirm FINAIMINE_CONFIG_DIR=C:/FinAiMine/config in both .env files before restarting.
 ```
 
 ## Upgrade an older Docker Desktop group once
@@ -44,7 +58,11 @@ docker exec -u app $(docker compose -f deploy/casaos/docker-compose.yml ps -q fi
 Start-Process http://localhost:8090
 Start-Process http://localhost:8090/users
 # Run the full pipeline in Jobs to populate a fresh warehouse.
-# In Config, match a fund request with yahoo_symbol alongside its AMFI scheme_code.
+Start-Process http://localhost:8090/wiki
+Start-Process http://localhost:8090/workspace-assistant
+# Contributors and admins can enable requests for the next matching ingestion run.
+# For mutual funds supply the corresponding AMFI scheme code.
+Start-Process http://localhost:8090/tracking-requests
 ```
 
 ## Optional upgrade from an earlier AI deployment on this Docker host

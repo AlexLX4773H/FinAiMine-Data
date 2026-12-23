@@ -252,6 +252,16 @@ class TrackingRequestRow:
     last_checked_at: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class RequestedSymbol:
+    symbol: str
+    name: str
+    exchange: str
+    type: str
+    request_count: int
+    requested_at: str  # latest request for this symbol
+
+
 def _value(field: str, value):
     if field == "params":
         return json.dumps(dict(value or {}), sort_keys=True)
@@ -629,6 +639,23 @@ class Db:
                 (username,),
             ).fetchall()
         return [_tracking_request_from(r) for r in rows]
+
+    def list_requested_symbols(self, symbol: Optional[str] = None) -> List[RequestedSymbol]:
+        """Summaries for the workspace, without requester identities."""
+        where = "WHERE symbol = ?" if symbol is not None else ""
+        args = (symbol,) if symbol is not None else ()
+        with self._conn() as conn:
+            rows = conn.execute(
+                "WITH ranked AS ("
+                " SELECT symbol, name, exchange, type, requested_at,"
+                " COUNT(*) OVER (PARTITION BY symbol) AS request_count,"
+                " ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY requested_at DESC, rowid DESC) AS rank"
+                f" FROM tracking_requests {where}"
+                ") SELECT symbol, name, exchange, type, requested_at, request_count FROM ranked"
+                " WHERE rank = 1 ORDER BY requested_at DESC, symbol ASC",
+                args,
+            ).fetchall()
+        return [RequestedSymbol(**dict(row)) for row in rows]
 
     def get_symbol_tracking_states(
         self, symbols: Sequence[str]

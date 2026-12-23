@@ -33,6 +33,7 @@ class Settings:
     warehouse_files_url: str = ""
     notebooks_files_url: str = ""
     return_origins: tuple[str, ...] = ()  # JOBRUNNER_RETURN_ORIGINS: platform UI origins /login may return to
+    assistant_api_url: str = "http://localhost:8000"
     delivery_spike_ratio: float = 1.5  # DELIVERY_SPIKE_RATIO: platform API delivery spike threshold
 
     @property
@@ -148,5 +149,6 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         warehouse_files_url=_http_url(env.get("JOBRUNNER_WAREHOUSE_FILES_URL") or "", "JOBRUNNER_WAREHOUSE_FILES_URL"),
         notebooks_files_url=_http_url(env.get("JOBRUNNER_NOTEBOOKS_FILES_URL") or "", "JOBRUNNER_NOTEBOOKS_FILES_URL"),
         return_origins=parse_origins(env.get("JOBRUNNER_RETURN_ORIGINS") or ""),
+        assistant_api_url=_http_url(env.get("ASSISTANT_API_URL", "http://localhost:8000"), "ASSISTANT_API_URL").rstrip("/"),
         delivery_spike_ratio=_positive_float(env, "DELIVERY_SPIKE_RATIO", 1.5),
     )

@@ -1,0 +1,409 @@
+"""Reader-facing documentation for the warehouse, workflows and notebooks."""
+
+import json
+import re
+from collections import defaultdict
+from dataclasses import asdict
+from pathlib import Path, PurePosixPath
+from urllib.parse import urlencode
+
+from config import settings as cfg
+from etl.run_state import BOOTSTRAP
+from etl.table_ddl import medallion_ddls
+from jobrunner import notebooks
+from jobrunner.config import Settings
+from jobrunner.db import Db
+from jobrunner.jobs import PIPELINE_GROUP, available_jobs
+from jobrunner.tables import Column, table_schema
+from workspace.catalog import LAYERS, layer_of, sql_name
+
+KINDS = {
+    "guide": "Guide", "table": "Tables", "source": "Sources", "notebook": "Notebooks",
+    "job": "Jobs", "pipeline": "Pipelines", "schedule": "Schedules",
+}
+
+# Each row documents the grain, processing, inputs and primary producer of a table.
+TABLE_DOCS = {
+    "bronze_prices": (
+        "Daily OHLCV and corporate actions per ticker and session",
+        "Loads unadjusted bars, adjusted close, dividends and splits. The ingestion can fill missing Nifty 50 closes from the official NSE index archive.",
+        ("source:yahoo_finance", "source:nse_index"), "ingest_prices",
+    ),
+    "bronze_bhavcopy": (
+        "Official NSE end-of-day trade and delivery figures per symbol, series and session",
+        "Keeps NSE price and trade totals, delivery quantity and percentage, and ISIN.",
+        ("source:nse_bhavcopy",), "ingest_bhavcopy",
+    ),
+    "bronze_news": (
+        "Raw market and company articles linked to tickers",
+        "Stores headline, URL, publisher, text when available and publication times in UTC and IST. Rows use a URL key when available and a headline-based key otherwise.",
+        ("source:news_feeds", "source:yahoo_finance", "source:newsapi"), "ingest_news",
+    ),
+    "bronze_fundamentals": (
+        "Raw company fundamentals per ticker, reporting period and provider",
+        "Includes revenue, net income, earnings per share, valuation multiples, market cap, leverage and dividend yield.",
+        ("source:fmp", "source:yahoo_finance"), "ingest_fundamentals",
+    ),
+    "bronze_mutual_funds": (
+        "Raw daily NAV observations per AMFI scheme code",
+        "Stores scheme code and name, date and NAV. Ingestion supports latest observations and historical backfill.",
+        ("source:amfi",), "ingest_mutual_funds",
+    ),
+    "silver_prices": (
+        "Clean daily equity and index bars per ticker and session",
+        "Types prices, deduplicates ticker/date, computes daily return and price change, and joins NSE delivery statistics by symbol and date.",
+        ("table:bronze_prices", "table:bronze_bhavcopy"), "transform_silver",
+    ),
+    "silver_news": (
+        "Deduplicated ticker headlines with VADER sentiment scores",
+        "Normalizes ticker and text fields, keeps one row per ticker and headline, and labels combined headline and article sentiment Bullish, Bearish or Neutral.",
+        ("table:bronze_news",), "transform_silver",
+    ),
+    "silver_fundamentals": (
+        "Clean company financial metrics per ticker, reporting period and provider",
+        "Types financial metrics, deduplicates snapshots and derives profit margin from net income and revenue.",
+        ("table:bronze_fundamentals",), "transform_silver",
+    ),
+    "silver_mutual_funds": (
+        "Clean daily NAV history per AMFI scheme",
+        "Normalizes scheme and NAV fields, deduplicates per scheme and date, and derives daily NAV change within each scheme.",
+        ("table:bronze_mutual_funds",), "transform_silver",
+    ),
+    "gold_sentiment_agg": (
+        "Daily article counts and mean sentiment per ticker",
+        "Groups scored articles by ticker and publication date in IST when available and counts Bullish, Bearish and Neutral labels.",
+        ("table:silver_news",), "transform_gold",
+    ),
+    "gold_stock_features": (
+        "Session-level stock features, indicators and market context per ticker",
+        "Combines cleaned OHLCV, moving averages, MACD, Bollinger Bands, RSI, ATR, volatility, delivery spikes, Nifty-relative returns and daily news sentiment.",
+        ("table:silver_prices", "table:gold_sentiment_agg"), "transform_gold",
+    ),
+    "gold_predictions": (
+        "Next-session return model predictions and out-of-sample evaluation",
+        "Stores as-of dates, predicted return, implied close, direction, model version, and evaluation against a baseline.",
+        ("table:gold_stock_features",), "train_models",
+    ),
+    "gold_portfolio_summary": (
+        "Latest feature snapshot and daily-return rank per ticker",
+        "Keeps the latest full row per ticker, adds the summary date and ranks by daily return.",
+        ("table:gold_stock_features",), "transform_gold",
+    ),
+}
+
+SOURCES = {
+    "yahoo_finance": ("Yahoo Finance", "Yfinance supplies daily prices and corporate actions, news and fallback fundamentals."),
+    "nse_index": ("NSE index close archive", "Official NSE index closes supply missing Nifty 50 sessions."),
+    "nse_bhavcopy": ("NSE Bhavcopy", "Official NSE daily files supply trade totals and delivery statistics."),
+    "news_feeds": ("News RSS feeds", "Economic Times and Moneycontrol feeds supply headlines. Google News ticker feeds can contribute additional articles when enabled."),
+    "newsapi": ("NewsAPI", "Adds ticker-related articles when configured and available."),
+    "fmp": ("Financial Modeling Prep", "Fundamentals are fetched from FMP when configured and available. The job falls back to yfinance."),
+    "amfi": ("AMFI NAVs via mftool", "AMFI supplies current and historical mutual fund NAVs for tracked schemes."),
+}
+
+API_READERS = {
+    "silver_news": "News feed and article sentiment.",
+    "silver_fundamentals": "Stock snapshots and stock detail.",
+    "silver_mutual_funds": "Fund snapshots, detail and NAV history.",
+    "gold_sentiment_agg": "Stock snapshots and stock detail.",
+    "gold_stock_features": "Market overview, stock snapshots, stock history and index history.",
+    "gold_predictions": "Stock snapshots and stock detail.",
+}
+
+REPO_NOTEBOOKS = {
+    "00_verify_pyspark_delta.ipynb": (
+        "Verify PySpark, Delta Lake and JupyterLab",
+        "Creates sample equity data in a scratch Delta table, tests append/version history, and displays the results.",
+        (),
+    ),
+    "04_delta_explorer.ipynb": (
+        "Explore Gold tables locally",
+        "Uses deltalake to inspect transaction history, portfolio snapshots, stock features, sentiment and predictions.",
+        ("gold_stock_features", "gold_sentiment_agg", "gold_predictions", "gold_portfolio_summary"),
+    ),
+}
+GETTING_STARTED = (
+    "Getting started",
+    "Workspace tutorial for Spark, %%sql catalog queries and parameterized DataFrames.",
+    ("silver_prices",),
+)
+
+# Match recognized operations and configured table names only. Never serialize code, prose or outputs.
+_SQL_TABLE = re.compile(
+    r"\b(?P<verb>from|join|(?:insert\s+(?:into|overwrite)|merge\s+into|update|"
+    r"delete\s+from|(?:create|replace|drop|alter|truncate)\s+table)(?:\s+if\s+(?:not\s+)?exists)?)"
+    r"\s+`?(?P<layer>bronze|silver|gold|backup)`?\s*\.\s*`?(?P<table>[a-z_][a-z0-9_]*)`?",
+    re.IGNORECASE,
+)
+_PY_TABLE = re.compile(
+    r"""\b(?:(?P<reader>spark\.table|read_delta_table)|(?P<writer>upsert_delta_table|write_delta_table|saveAsTable))"""
+    r"""\s*\([^\n]*?(?:TABLE_PATHS\s*\[\s*)?['"](?P<table>(?:bronze|silver|gold|backup)[._][a-z_][a-z0-9_]*)['"]""",
+    re.IGNORECASE,
+)
+_NOTEBOOK_SCAN_LIMIT = 2 * 1024 * 1024
+
+
+def _inspect_notebook(path: Path, keys: set[str]) -> tuple[set[str], set[str], str]:
+    reads: set[str] = set()
+    writes: set[str] = set()
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(_NOTEBOOK_SCAN_LIMIT + 1)
+        if len(raw) > _NOTEBOOK_SCAN_LIMIT:
+            return reads, writes, "Static inspection unavailable for large notebooks."
+        cells = json.loads(raw)["cells"]
+        if not isinstance(cells, list):
+            raise ValueError("invalid cells")
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return reads, writes, "Static inspection unavailable for this notebook."
+    for cell in cells:
+        if not isinstance(cell, dict) or cell.get("cell_type") != "code":
+            continue
+        source = cell.get("source", "")
+        if isinstance(source, list):
+            source = "".join(line for line in source if isinstance(line, str))
+        if not isinstance(source, str):
+            continue
+        for match in _SQL_TABLE.finditer(source):
+            key = f"{match['layer']}_{match['table']}".lower()
+            if key in keys:
+                (reads if match["verb"].lower() in {"from", "join"} else writes).add(key)
+        for match in _PY_TABLE.finditer(source):
+            key = match["table"].lower().replace(".", "_", 1)
+            if key in keys:
+                (reads if match["reader"] else writes).add(key)
+    return reads, writes, "Inferred from explicit table references. Dynamic reads and writes may be absent."
+
+
+def _schema(path: str, spec) -> tuple[str, list[dict]]:
+    if (Path(path) / "_delta_log").is_dir():
+        try:
+            return "Live Delta schema", [asdict(column) for column in table_schema(path)]
+        except Exception:
+            status = "Delta schema unavailable"
+    else:
+        status = "Delta table not created"
+    if spec is None:
+        return status, []
+    return f"Declared schema ({status.lower()})", [
+        asdict(Column(name, kind, True, name in spec.partition_by))
+        for name, kind in spec.columns
+    ]
+
+
+def _id(kind: str, key: str) -> str:
+    return f"{kind}:{key}"
+
+
+def wiki_href(entry_id: str, **filters: str) -> str:
+    return "/wiki?" + urlencode({"entry": entry_id, **{key: value for key, value in filters.items() if value}})
+
+
+def build_catalog(settings: Settings, db: Db) -> list[dict]:
+    entries: dict[str, dict] = {}
+    edges: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+
+    def add(entry_id: str, title: str, summary: str, details: str = "", **fields) -> None:
+        kind, _, key = entry_id.partition(":")
+        entries[entry_id] = dict(id=entry_id, key=key, kind=kind, title=title, summary=summary,
+                                 details=details, href=wiki_href(entry_id), **fields)
+
+    def link(origin: str, label: str, destination: str) -> None:
+        if destination not in edges[origin][label]:
+            edges[origin][label].append(destination)
+
+    def flow(upstream: str, downstream: str) -> None:
+        link(downstream, "Sources" if upstream.startswith("source:") else "Upstream tables", upstream)
+        link(upstream, "Downstream tables", downstream)
+
+    def access(operation: str, reads=(), writes=()) -> None:
+        for key in reads:
+            link(operation, "Reads tables", _id("table", key))
+            link(_id("table", key), "Read by", operation)
+        for key in writes:
+            link(operation, "Writes tables", _id("table", key))
+            link(_id("table", key), "Written by", operation)
+
+    add("guide:warehouse", "Warehouse and data flow",
+        "External feeds enter Bronze. Silver standardizes the data. Gold builds features, sentiment, predictions and a portfolio snapshot.",
+        "Follow a table to its sources, schema, consumers and the workflows that read or update it. Backup tables are recovery mirrors. "
+        "Workflow links describe possible reads and writes. A specific run may skip work based on its parameters or available data.")
+    for key, (title, summary) in SOURCES.items():
+        add(_id("source", key), title, summary)
+        link("guide:warehouse", "External sources", _id("source", key))
+
+    paths = {**cfg.TABLE_PATHS, **cfg.BACKUP_TABLE_PATHS}
+    specs = {spec.key: spec for layer in LAYERS for spec in medallion_ddls(layer)}
+    for key, path in paths.items():
+        entry_id = _id("table", key)
+        layer = layer_of(key)
+        original = key.removeprefix("backup_")
+        schema_status, columns = _schema(path, specs.get(original))
+        if layer == "backup":
+            title = sql_name(original)
+            summary = f"Recovery mirror of {title}"
+            details = "The backup job replaces this mirror from the active table. The restore job reads it and aligns columns by name before overwriting active rows."
+            flow(_id("table", original), entry_id)
+        elif key in TABLE_DOCS:
+            summary, details, inputs, producer = TABLE_DOCS[key]
+            for source in inputs:
+                flow(source, entry_id)
+            producer_id = _id("job", producer)
+            link(entry_id, "Primary producer", producer_id)
+            access(producer_id, [source.split(":", 1)[1] for source in inputs if source.startswith("table:")], [key])
+        else:
+            summary, details = "Configured Delta table", "The live schema is shown when the Delta log is readable."
+        if key in API_READERS:
+            details += " Platform uses this table for " + API_READERS[key].lower()
+        add(entry_id, sql_name(key), summary, details, layer=layer, schema_status=schema_status, columns=columns,
+            open_url="/sql?" + urlencode({"q": f"SELECT * FROM {sql_name(key)} LIMIT 100"}), open_label="Open in SQL editor")
+        link("guide:warehouse", layer.title() + " tables", entry_id)
+
+    for layer in LAYERS:
+        active = [key for key in cfg.TABLE_PATHS if layer_of(key) == layer]
+        backups = [f"backup_{key}" for key in active]
+        create = _id("job", f"create_{layer}_tables")
+        access(create, [*active, *backups], [*active, *backups])
+        access(_id("job", f"backup_{layer}_tables"), active, backups)
+        access(_id("job", f"restore_{layer}_tables"), backups, active)
+    access("job:rebuild_state", [spec[0] for spec in BOOTSTRAP.values()])
+    for source in ("yahoo_finance", "nse_bhavcopy", "news_feeds", "newsapi", "fmp", "amfi"):
+        link("job:check_sources", "External sources", _id("source", source))
+        link(_id("source", source), "Source checks", "job:check_sources")
+    for source, (key, _, _) in BOOTSTRAP.items():
+        access(_id("job", f"ingest_{source}"), [key])
+    access("job:qa_checks", ["silver_prices", "gold_stock_features", "gold_predictions"])
+    access("job:delta_maintenance", cfg.TABLE_PATHS, cfg.TABLE_PATHS)
+    for key, (summary, _, sources, producer) in TABLE_DOCS.items():
+        for source in sources:
+            if source.startswith("source:"):
+                link(_id("job", producer), "External sources", source)
+                link(source, "Ingestion jobs", _id("job", producer))
+
+    def workflow(entry_id: str, steps: list[str], *, label: str = "Steps") -> None:
+        reads, writes = [], []
+        for step in steps:
+            if step in entries:
+                link(entry_id, label, step)
+                link(step, "Used by pipelines" if label == "Steps" else "Schedules", entry_id)
+            reads.extend(table.split(":", 1)[1] for table in edges[step]["Reads tables"])
+            writes.extend(table.split(":", 1)[1] for table in edges[step]["Writes tables"])
+        access(entry_id, reads, writes)
+
+    built_ins = []
+    for spec in available_jobs(settings.repo_dir):
+        entry_id = _id("job", spec.id)
+        is_pipeline = spec.group == PIPELINE_GROUP
+        if is_pipeline:
+            entry_id = _id("pipeline", spec.id)
+            built_ins.append(spec.id)
+        details = ""
+        if spec.id.startswith("create_"):
+            details = "Recreates the active schema. Reads active tables and writes mirrors with backup_before. Reads mirrors and restores active rows with restore_after."
+        if spec.id == "delta_maintenance":
+            details = "Reads file metadata and compacts or removes physical files while retaining the current logical table contents."
+        add(entry_id, spec.title, spec.description, details, group=spec.group, timeout_min=spec.timeout_min,
+            open_url=f"/jobs/{spec.id}/notebook", open_label="View job notebook")
+    for key in built_ins:
+        steps = [
+            "ingest_prices", "ingest_bhavcopy", "ingest_news", "ingest_fundamentals", "ingest_mutual_funds",
+            "transform_silver", "transform_gold", *(["train_models"] if key == "pipeline_train" else []),
+            "qa_checks",
+        ]
+        workflow(_id("pipeline", key), [_id("job", step) for step in steps])
+
+    for key, (title, summary, reads) in REPO_NOTEBOOKS.items():
+        entry_id = _id("notebook", "repo/" + key)
+        add(entry_id, title, summary, "Repository notebook", path=f"notebooks/{key}")
+        access(entry_id, reads)
+
+    def is_tutorial(rel: str, path: Path) -> bool:
+        if rel != notebooks.EXAMPLE_NOTEBOOK.name:
+            return False
+        example = notebooks.EXAMPLE_NOTEBOOK.read_bytes()
+        with path.open("rb") as stream:
+            return stream.read(len(example) + 1) == example
+
+    def notebook_entry(rel: str, path: Path | None) -> None:
+        entry_id = _id("notebook", rel)
+        title = PurePosixPath(rel).stem
+        reads, writes, details = set(), set(), "Seeded workspace tutorial."
+        if path is None or is_tutorial(rel, path):
+            title, summary, reads = GETTING_STARTED
+        else:
+            reads, writes, details = _inspect_notebook(path, set(paths))
+            if writes:
+                summary = "Notebook with detected warehouse table writes."
+            elif reads:
+                summary = "Notebook with detected warehouse analysis or queries."
+            else:
+                summary = "Workspace notebook. Its purpose has not been documented."
+        fields = {"path": rel}
+        if path is not None:
+            fields.update(open_url="/notebooks", open_label="Browse workspace notebooks")
+        add(entry_id, title, summary, details, **fields)
+        access(entry_id, sorted(reads), sorted(writes))
+
+    for rel in notebooks.list_notebooks(settings.notebooks_dir):
+        try:
+            notebook_entry(rel, notebooks.resolve_notebook(settings.notebooks_dir, rel))
+        except (OSError, notebooks.NotebookPathError):
+            continue
+    if _id("notebook", notebooks.EXAMPLE_NOTEBOOK.name) not in entries:
+        notebook_entry(notebooks.EXAMPLE_NOTEBOOK.name, None)
+
+    for pipeline in db.list_pipelines():
+        entry_id = _id("pipeline", str(pipeline.id))
+        steps = [_id(step.kind, step.target) for step in db.get_steps(pipeline.id)]
+        add(entry_id, pipeline.name, f"Custom pipeline with {len(steps)} configured steps.",
+            "Steps run in the configured order. Table access is derived from documented jobs and recognized notebook references.",
+            open_url=f"/pipelines/{pipeline.id}", open_label="View pipeline")
+        existing = [step if step in entries else step.replace("job:", "pipeline:", 1) for step in steps]
+        workflow(entry_id, existing)
+        entries[entry_id]["steps"] = [
+            {"position": position, "id": step, "title": entries[step]["title"], "href": entries[step]["href"]}
+            if step in entries else {"position": position, "title": "Unavailable target"}
+            for position, step in enumerate(existing, 1)
+        ]
+
+    for schedule in db.list_schedules():
+        entry_id = _id("schedule", str(schedule.id))
+        state = "Enabled" if schedule.enabled else "Paused"
+        add(entry_id, schedule.name, f"{state} schedule for a configured run target.",
+            f"Schedule in {settings.tz}.", cron=schedule.cron, enabled=schedule.enabled,
+            open_url="/schedules", open_label="View schedules")
+        target = schedule.job_id
+        if ":" not in target:
+            target = _id("pipeline" if target in built_ins else "job", target)
+        workflow(entry_id, [target], label="Run target")
+
+    for entry_id, entry in entries.items():
+        if entry["kind"] == "table":
+            # Follow production data flow to find workflows affected indirectly. Recovery mirrors have
+            # their own explicit jobs and don't imply that a normal pipeline touches a backup.
+            visited = {entry_id}
+            stack = list(edges[entry_id]["Downstream tables"])
+            direct = set(edges[entry_id]["Read by"] + edges[entry_id]["Written by"])
+            while stack:
+                downstream = stack.pop(0)
+                if downstream in visited or downstream.startswith("table:backup_"):
+                    continue
+                visited.add(downstream)
+                stack.extend(edges[downstream]["Downstream tables"])
+                for operation in edges[downstream]["Read by"] + edges[downstream]["Written by"]:
+                    if operation not in direct:
+                        link(entry_id, "Indirect downstream workflows", operation)
+        links = {
+            label: [{key: entries[target][key] for key in ("id", "title", "href")}
+                    for target in destinations if target in entries]
+            for label, destinations in edges[entry_id].items()
+        }
+        entry["links"] = {label: destinations for label, destinations in links.items() if destinations}
+        text = [entry["title"], entry["summary"], entry["details"]]
+        text.extend(entry[key] for key in ("path", "schema_status", "cron") if key in entry)
+        if entry.get("columns"):
+            text.append("Columns: " + ", ".join(f"{col['name']} {col['type']}" for col in entry["columns"]))
+        text.extend(label + ": " + ", ".join(link["title"] for link in destinations)
+                    for label, destinations in entry["links"].items())
+        entry["text"] = "\n".join(part for part in text if part)
+    return list(entries.values())

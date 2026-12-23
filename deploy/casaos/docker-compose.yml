@@ -27,8 +27,8 @@ x-finaimine: &finaimine
     - ${FINAIMINE_STATE_DIR:-finaimine-state}:/data/state
     # Your notebooks, in a host folder you can open (empty = the repo's notebooks/ folder).
     - ${FINAIMINE_NOTEBOOKS_DIR:-../../notebooks}:/data/notebooks
-    # The config store: universe.json, ingestion.json, scoring.json and the run state (empty = a Docker volume).
-    - ${FINAIMINE_CONFIG_DIR:-finaimine-config}:/data/config
+    # The config store: universe.json, ingestion.json, scoring.json and the run state (shared host folder).
+    - ${FINAIMINE_CONFIG_DIR:-../../../FinAiMine-shared/config}:/data/config
   networks: [finaimine]
 
 services:
@@ -126,6 +126,7 @@ services:
   finaimine-jobs:
     <<: *finaimine
     hostname: finaimine-jobs
+    extra_hosts: ["host.docker.internal:host-gateway"]
     # Starts as root so PID 1 (tini) keeps its environment, with the login secrets, out of reach of code
     # running as app; docker/entrypoint.sh then re-executes itself as app.
     # Root is only for PID 1: run anything inside it with `docker exec -u app` / `docker compose exec -u app`,
@@ -157,6 +158,7 @@ services:
       JOBRUNNER_SECRET_KEY: ${JOBRUNNER_SECRET_KEY:-}
       JOBRUNNER_RETURN_ORIGINS: ${JOBRUNNER_RETURN_ORIGINS:-}
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+      ASSISTANT_API_URL: ${ASSISTANT_API_URL:-http://host.docker.internal:8000}
       DELIVERY_SPIKE_RATIO: ${DELIVERY_SPIKE_RATIO:-1.5}
       JOBRUNNER_STATE_DIR: /data/state
       JOBRUNNER_REPO_DIR: /app
@@ -201,13 +203,12 @@ services:
 networks:
   finaimine: { name: finaimine-net }
 
-# Used when FINAIMINE_WAREHOUSE_DIR / FINAIMINE_STATE_DIR / FINAIMINE_CONFIG_DIR are empty
+# Used when FINAIMINE_WAREHOUSE_DIR / FINAIMINE_STATE_DIR are empty
 # (Windows keeps its job state here).
 # Keep the original storage names across the project rename and AI shared mounts.
 volumes:
   finaimine-warehouse: { name: finaimine_finaimine-warehouse }
   finaimine-state: { name: finaimine_finaimine-state }
-  finaimine-config: { name: finaimine_finaimine-config }
 
 x-casaos:
   architectures: [amd64, arm64]

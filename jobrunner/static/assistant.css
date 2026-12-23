@@ -1,0 +1,13 @@
+.workspace-assistant-head { justify-content: space-between; max-width: 840px; }
+.workspace-assistant { max-width: 840px; }
+.workspace-assistant > p { margin-block: 0 18px; }
+.assistant-form { display: grid; gap: 10px; }
+.assistant-form label { font-weight: 600; }
+.assistant-form textarea { width: 100%; min-height: 90px; resize: vertical; }
+.assistant-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.assistant-form .alert { margin: 0; }
+.assistant-result { margin-top: 16px; overflow-wrap: anywhere; }
+#assistant-answer { white-space: pre-wrap; margin-block: 0; }
+#assistant-sources { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; }
+#assistant-sources ol { margin-block: 0; padding-inline-start: 22px; }
+.workspace-assistant [hidden] { display: none; }

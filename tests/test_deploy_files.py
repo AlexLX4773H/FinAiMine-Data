@@ -29,7 +29,7 @@ def test_casaos_app_runs_the_always_on_services_only():
 
 def test_data_group_rename_preserves_storage_names():
     assert MAIN["name"] == CASA["name"] == "finaimine-data"
-    for volume in ("finaimine-warehouse", "finaimine-state", "finaimine-config"):
+    for volume in ("finaimine-warehouse", "finaimine-state"):
         assert MAIN["volumes"][volume]["name"] == f"finaimine_{volume}"
 
 
@@ -178,11 +178,11 @@ def test_notebooks_folder_is_mounted_everywhere():
 
 def test_config_folder_is_mounted_everywhere():
     for name in ALWAYS_ON:
-        assert "${FINAIMINE_CONFIG_DIR:-finaimine-config}:/data/config" in MAIN["services"][name]["volumes"], name
+        assert "${FINAIMINE_CONFIG_DIR:-../../../FinAiMine-shared/config}:/data/config" in MAIN["services"][name]["volumes"], name
 
 
-def test_main_compose_keeps_config_in_a_volume_unless_a_folder_is_given():
-    assert "finaimine-config" in MAIN["volumes"]
+def test_main_compose_uses_only_host_storage_for_config():
+    assert "finaimine-config" not in MAIN["volumes"]
 
 
 def test_image_points_the_store_at_the_config_folder():
@@ -255,7 +255,7 @@ def test_main_compose_keeps_data_in_docker_volumes_unless_a_folder_is_given():
     volumes = ["${FINAIMINE_WAREHOUSE_DIR:-finaimine-warehouse}:/data/delta_warehouse",
                "${FINAIMINE_STATE_DIR:-finaimine-state}:/data/state",
                "${FINAIMINE_NOTEBOOKS_DIR:-../../notebooks}:/data/notebooks",
-               "${FINAIMINE_CONFIG_DIR:-finaimine-config}:/data/config"]
+               "${FINAIMINE_CONFIG_DIR:-../../../FinAiMine-shared/config}:/data/config"]
     for name, svc in MAIN["services"].items():
         assert svc["volumes"] == volumes, name
     assert {"finaimine-warehouse", "finaimine-state"} <= set(MAIN["volumes"])

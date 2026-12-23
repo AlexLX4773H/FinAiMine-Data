@@ -1,0 +1,58 @@
+.wiki-head { margin-bottom: 18px; }
+.wiki-search {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0 0 20px;
+}
+.wiki-search label { display: block; margin-bottom: 4px; }
+.wiki-search > div:first-child { flex: 1 1 240px; max-width: 440px; }
+.wiki-search input { width: 100%; }
+.wiki-layout {
+  display: grid;
+  grid-template-columns: minmax(190px, 260px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.wiki-index { padding: 12px 0; overflow-wrap: anywhere; }
+.wiki-count { padding: 2px 14px 9px; }
+.wiki-index details { border-top: 1px solid var(--border); }
+.wiki-index summary { padding: 9px 14px; cursor: pointer; font-weight: 600; }
+.wiki-index summary span { margin-inline-start: 5px; font-weight: 400; }
+.wiki-index ul { list-style: none; margin: 0 0 8px; padding: 0 7px; }
+.wiki-index a { display: block; padding: 6px 12px; border-radius: 5px; color: var(--platinum); }
+.wiki-index a[aria-current] { background: var(--surface-2); color: var(--gold-bright); }
+.wiki-document { padding: clamp(14px, 2vw, 26px); overflow-wrap: anywhere; }
+.wiki-document-head { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 8px 18px; }
+.wiki-document-head h2 {
+  margin: 0;
+  color: var(--platinum);
+  font-size: clamp(20px, 2.6vw, 28px);
+  text-transform: none;
+  letter-spacing: normal;
+}
+.wiki-document-head p { color: var(--silver); margin: 4px 0 0; font-size: 15px; }
+.wiki-document h3 { margin: 0 0 8px; font-size: 14px; }
+.wiki-document section { margin-top: 18px; }
+.wiki-links {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 10px;
+  margin-top: 18px;
+}
+.wiki-links section {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+.wiki-links ul { margin: 0; list-style: none; padding: 0; }
+.wiki-links li + li { margin-top: 4px; }
+.wiki-schema > p { margin-top: 0; }
+.wiki-schema .table { min-width: 420px; }
+@media (max-width: 900px) {
+  .wiki-layout { grid-template-columns: minmax(0, 1fr); }
+  .wiki-index { max-height: 250px; overflow-y: auto; }
+}

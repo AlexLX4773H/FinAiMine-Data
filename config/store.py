@@ -273,10 +273,10 @@ def root() -> Path:
     return Path(settings.CONFIG_STORE_PATH)
 
 
-def _config_path(name: str) -> Path:
+def _config_path(name: str, root_path: Optional[Path] = None) -> Path:
     if name not in CONFIG_NAMES:
         raise ValueError(f"unknown config file: {name!r}")
-    return root() / f"{name}.json"
+    return (root() if root_path is None else root_path) / f"{name}.json"
 
 
 def _state_path(source: str) -> Path:
@@ -285,8 +285,8 @@ def _state_path(source: str) -> Path:
     return root() / "state" / f"{source}.json"
 
 
-def _history_dir() -> Path:
-    return root() / ".history"
+def _history_dir(root_path: Optional[Path] = None) -> Path:
+    return (root() if root_path is None else root_path) / ".history"
 
 
 def etag_of(data: bytes) -> str:
@@ -348,9 +348,9 @@ def validate_text(name: str, text: str):
     return _parse(f"{name}.json", name, MODELS[name], text)
 
 
-def read_text(name: str) -> Tuple[str, str]:
+def read_text(name: str, *, root_path: Optional[Path] = None) -> Tuple[str, str]:
     """(text, ETag) of a config file as it is on disk, unchecked."""
-    data = _config_path(name).read_bytes()
+    data = _config_path(name, root_path).read_bytes()
     return data.decode("utf-8-sig"), etag_of(data)
 
 
@@ -376,19 +376,19 @@ def _clean_who(who: str) -> str:
     return cleaned or "unknown"
 
 
-def _prune_history(name: str) -> None:
-    entries = list_history(name)
+def _prune_history(name: str, root_path: Optional[Path] = None) -> None:
+    entries = list_history(name, root_path=root_path)
     for old in entries[HISTORY_KEEP:]:
-        (_history_dir() / old.version).unlink(missing_ok=True)
+        (_history_dir(root_path) / old.version).unlink(missing_ok=True)
 
 
-def save_text(name: str, text: str, *, if_match: str, who: str) -> str:
+def save_text(name: str, text: str, *, if_match: str, who: str, root_path: Optional[Path] = None) -> str:
     """Check, then replace a config file if it is still the version `if_match` names. Returns the new ETag.
 
     The replaced version is kept in .history/. Raises ConfigError (nothing written) or StaleError (nothing written).
     """
     validate_text(name, text)
-    path = _config_path(name)
+    path = _config_path(name, root_path)
     data = text.encode("utf-8")
     with _SAVE_LOCK:
         current = path.read_bytes() if path.exists() else None
@@ -397,16 +397,16 @@ def save_text(name: str, text: str, *, if_match: str, who: str) -> str:
             raise StaleError(f"{name}.json changed since it was read")
         if current is not None:
             stamp = datetime.now(timezone.utc).strftime(_STAMP_FORMAT)
-            write_atomic(_history_dir() / f"{name}.{stamp}.{_clean_who(who)}.json", current)
+            write_atomic(_history_dir(root_path) / f"{name}.{stamp}.{_clean_who(who)}.json", current)
         write_atomic(path, data)
-        _prune_history(name)
+        _prune_history(name, root_path)
     return etag_of(data)
 
 
-def list_history(name: str) -> List[HistoryEntry]:
+def list_history(name: str, *, root_path: Optional[Path] = None) -> List[HistoryEntry]:
     """The kept versions of a config file, newest first."""
-    _config_path(name)
-    folder = _history_dir()
+    _config_path(name, root_path)
+    folder = _history_dir(root_path)
     if not folder.is_dir():
         return []
     entries = []

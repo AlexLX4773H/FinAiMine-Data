@@ -581,3 +581,118 @@ def test_fund_request_requires_explicit_enabled_yahoo_mapping(auth_client, fake_
     fund["enabled"] = False
     _save_universe(_make_universe(mutual_funds=[fund]))
     assert not client.get(path).json()[0]["configured"]
+
+
+def test_workspace_enables_requested_stock_for_next_prices_run(client_as, fake_yahoo, post_with_csrf, db, monkeypatch):
+    from etl import ingest_prices
+
+    _, quotes = fake_yahoo
+    symbol = "SWIGGY.NS"
+    quotes[symbol] = [{"symbol": symbol, "quoteType": "EQUITY", "longname": "Swiggy"}]
+    reader = client_as("reader")
+    contributor = client_as("contributor")
+    other = client_as("writer")
+    api_path = "/api/tracking/requests"
+    page_path = "/tracking-requests"
+    enable_path = f"{page_path}/{symbol}/enable"
+    original = {"ticker": symbol, "name": "Swiggy Limited", "enabled": False}
+    _write_universe_raw(_make_universe(original, {"ticker": "TCS.NS"}))
+
+    for user in (reader, other):
+        response = user.post(api_path, json={"symbol": symbol}, headers=JSON_CSRF)
+        assert response.status_code == 201 and not response.json()["configured"]
+    assert [row["symbol"] for row in reader.get(api_path).json()] == [symbol]
+    assert contributor.get(api_path).json() == []
+    page = contributor.get(page_path)
+    assert page.status_code == 200 and page.text.count(f'action="{enable_path}"') == 1
+    assert "Pending" in page.text and "reader1" not in page.text and "writer1" not in page.text
+    assert db.list_requested_symbols()[0].request_count == 2
+    assert "Enable SWIGGY.NS" not in reader.get(page_path).text
+    assert post_with_csrf(reader, enable_path).status_code == 403
+    assert contributor.post(enable_path).status_code == 403
+    assert post_with_csrf(contributor, f"{page_path}/UNKNOWN.NS/enable").status_code == 404
+
+    response = post_with_csrf(contributor, enable_path)
+    assert response.status_code == 303
+    assert f"{symbol} is enabled" in contributor.get(response.headers["location"]).text
+    assert json.loads(store.read_text("universe")[0])["stocks"] == [
+        {**original, "enabled": True}, {"ticker": "TCS.NS"},
+    ]
+    history = store.list_history("universe")
+    assert len(history) == 1 and history[0].who == "contributor1"
+    assert post_with_csrf(contributor, enable_path).status_code == 303
+    assert store.list_history("universe") == history
+    for user in (reader, other):
+        row = user.get(api_path).json()[0]
+        assert row["configured"] and row["configured_at"] == history[0].saved_at
+
+    asked = []
+
+    def fetch(tickers, **kwargs):
+        asked.extend(tickers)
+        return ingest_prices.pd.DataFrame()
+
+    monkeypatch.setattr(ingest_prices, "fetch_yfinance_prices", fetch)
+    store.save_state("prices", store.SourceState(source="prices"))
+    ingest_prices.run_ingest_prices(run_id="next_run")
+    assert set(asked) == {symbol, "TCS.NS"}
+
+
+def test_workspace_enable_fund_preserves_amfi_mapping(client_as, post_with_csrf, db):
+    contributor = client_as("contributor")
+    symbol = "0P0000XV6G.BO"
+    db.upsert_tracking_request("requester", symbol, "Example Fund", "BSE", "MUTUALFUND",
+                               "2026-12-10T12:00:00+00:00", False, None, None)
+    funds = [
+        {"scheme_code": "123456", "name": "Existing name", "enabled": False},
+        {"scheme_code": "789012", "yahoo_symbol": "OTHER.BO"},
+    ]
+    _write_universe_raw(_make_universe(mutual_funds=funds))
+    path = f"/tracking-requests/{symbol}/enable"
+    assert post_with_csrf(contributor, path).status_code == 400
+    assert post_with_csrf(contributor, path, {"scheme_code": "789012"}).status_code == 400
+    assert store.list_history("universe") == []
+    assert post_with_csrf(contributor, path, {"scheme_code": "123456"}).status_code == 303
+    updated = json.loads(store.read_text("universe")[0])["mutual_funds"]
+    assert updated == [{**funds[0], "yahoo_symbol": symbol, "enabled": True}, funds[1]]
+    assert store.tracked_schemes() == ["123456", "789012"]
+    assert db.get_tracking_request("requester", symbol).configured
+
+
+def test_workspace_enable_rejects_stale_universe_save(client_as, post_with_csrf, db, monkeypatch):
+    contributor = client_as("contributor")
+    symbol = "SWIGGY.NS"
+    db.upsert_tracking_request("requester", symbol, "Swiggy", "NSE", "EQUITY",
+                               "2026-12-10T12:00:00+00:00", False, None, None)
+    _write_universe_raw(_make_universe())
+    save_text = store.save_text
+
+    def concurrent_save(name, text, **kwargs):
+        edited = _make_universe({"ticker": "TCS.NS"})
+        save_text(name, json.dumps(edited), if_match=kwargs["if_match"], who="other")
+        return save_text(name, text, **kwargs)
+
+    monkeypatch.setattr(store, "save_text", concurrent_save)
+    response = post_with_csrf(contributor, f"/tracking-requests/{symbol}/enable")
+    assert response.status_code == 409
+    assert store.tracked_tickers() == ["TCS.NS"]
+    assert not db.get_tracking_request("requester", symbol).configured
+
+
+def test_workspace_adds_new_ticker_after_invalid_universe_is_repaired(client_as, post_with_csrf, db):
+    contributor = client_as("contributor")
+    symbol = "M&M.NS"
+    db.upsert_tracking_request("requester", symbol, "Mahindra & Mahindra", "NSE", "EQUITY",
+                               "2026-12-10T12:00:00+00:00", False, None, None)
+    original = _write_universe_raw(_make_universe())
+    original.write_text('{"schema_version":', encoding="utf-8")
+    path = "/tracking-requests/M%26M.NS/enable"
+    assert post_with_csrf(contributor, path).status_code == 400
+    assert original.read_text(encoding="utf-8") == '{"schema_version":'
+    assert store.list_history("universe") == []
+
+    _write_universe_raw(_make_universe())
+    response = post_with_csrf(contributor, path)
+    assert response.status_code == 303
+    assert "M&amp;M.NS is enabled" in contributor.get(response.headers["location"]).text
+    assert store.tracked_tickers() == [symbol]

@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Assistant{% endblock %}
+{% block head %}
+  <link rel="stylesheet" href="/static/assistant.css">
+  <script src="/static/assistant.js" defer></script>
+{% endblock %}
+{% block content %}
+<header class="page-head workspace-assistant-head">
+  <h1>Assistant</h1>
+  <a class="btn btn-ghost btn-sm" href="/wiki">Browse the wiki</a>
+</header>
+<div class="workspace-assistant">
+  <p class="muted">Ask about datasets, data sources, jobs, pipelines, and notebooks documented in the workspace wiki.</p>
+  <form class="card pad assistant-form" id="assistant-form" method="post" action="/api/assistant/ask">
+    <label for="assistant-question">Question</label>
+    <textarea id="assistant-question" name="question" rows="3" maxlength="{{ question_limit }}" required placeholder="Which jobs populate the stock features table?"></textarea>
+    <div class="assistant-actions">
+      <button class="btn btn-primary" type="submit">Ask</button>
+      <span id="assistant-status" class="muted" role="status"></span>
+    </div>
+    <div class="alert" id="assistant-error" role="alert" hidden></div>
+    <noscript><p>Enable JavaScript to ask a question here. You can also browse the wiki directly.</p></noscript>
+  </form>
+  <section class="card pad assistant-result" id="assistant-result" aria-labelledby="assistant-answer-title" hidden>
+    <h2 id="assistant-answer-title">Answer</h2>
+    <p id="assistant-answer"></p>
+    <div id="assistant-sources" hidden>
+      <h2>Wiki references</h2>
+      <ol></ol>
+    </div>
+  </section>
+</div>
+{% endblock %}

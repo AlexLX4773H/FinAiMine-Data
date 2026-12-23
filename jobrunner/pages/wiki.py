@@ -1,0 +1,39 @@
+"""Wiki page and the session-scoped metadata index."""
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from jobrunner.auth import check_expected_user, make_platform_need
+from jobrunner.pages import Web
+from jobrunner.wiki import KINDS, build_catalog, wiki_href
+
+
+def register(app: FastAPI, web: Web) -> None:
+    @app.get("/wiki", dependencies=web.need("reader"))
+    def wiki_page(request: Request, q: str = "", kind: str = "", entry: str = ""):
+        catalog = build_catalog(web.settings, web.db)
+        q = q.strip()[:200]
+        kind = kind if kind in KINDS else ""
+        terms = q.casefold().split()
+        results = [
+            item for item in catalog
+            if (not kind or kind == item["kind"])
+            and all(term in (item["key"] + " " + item["text"]).casefold() for term in terms)
+        ]
+        selected = next((item for item in catalog if item["id"] == entry), None)
+        if selected is None and results:
+            selected = results[0]
+        groups = [
+            (label, [dict(item, href=wiki_href(item["id"], q=q, kind=kind)) for item in results if item["kind"] == key])
+            for key, label in KINDS.items()
+        ]
+        response = web.render(request, "wiki.html", active="/wiki", q=q, kind=kind, kinds=KINDS,
+                              groups=groups, result_count=len(results), selected=selected)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @app.get("/api/wiki", dependencies=make_platform_need(web.users)("reader"))
+    def wiki_api(request: Request):
+        check_expected_user(request)
+        return JSONResponse({"entries": build_catalog(web.settings, web.db)},
+                            headers={"Cache-Control": "private, no-store"})

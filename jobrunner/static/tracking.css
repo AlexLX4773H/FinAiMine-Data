@@ -1,0 +1,8 @@
+.tracking-table td { vertical-align: middle; }
+.tracking-instrument { min-width: 10rem; overflow-wrap: anywhere; }
+.tracking-instrument span,
+.tracking-status time { display: block; margin-top: 0.2rem; }
+.tracking-time { white-space: nowrap; }
+.tracking-action form { display: grid; justify-items: start; gap: 0.3rem; }
+.tracking-action label { white-space: nowrap; }
+.tracking-action input { width: 8rem; }

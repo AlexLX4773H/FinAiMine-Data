@@ -3,8 +3,10 @@ import hmac
 import json
 import logging
 import re
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 import yfinance as yf
@@ -16,7 +18,7 @@ from starlette.concurrency import run_in_threadpool
 from config import store
 from config.store import ConfigError
 from jobrunner.auth import check_expected_user
-from jobrunner.db import Db, TrackingRequestRow
+from jobrunner.db import Db, RequestedSymbol, TrackingRequestRow
 from jobrunner.ui_session import platform_session_scope, session_for_scope
 
 logger = logging.getLogger(__name__)
@@ -34,6 +36,7 @@ MAX_REQUEST_BODY_BYTES = 4096
 # so a small tolerance separates normal atomic saves from later out-of-band (e.g. SMB) edits.
 SAVE_MTIME_SKEW_S = 5.0
 FUTURE_MTIME_SKEW_S = 2.0
+_MEMBERSHIP_LOCK = threading.Lock()
 
 
 def _utc_now() -> datetime:
@@ -187,6 +190,7 @@ class _UniverseSnapshot:
     file_mtime: Optional[float]
     # Newest first: (replaced_at_utc, enabled_symbols, valid_snapshot)
     history: Tuple[Tuple[datetime, FrozenSet[str], bool], ...]
+    fund_codes_by_symbol: Tuple[Tuple[str, str], ...] = ()
 
 
 def _enabled_symbols_from(universe: store.Universe) -> FrozenSet[str]:
@@ -200,10 +204,13 @@ def _history_stamp(version: str) -> Optional[datetime]:
     match = HISTORY_STAMP_RE.match(version or "")
     if not match:
         return None
-    return datetime.strptime(match.group(1), HISTORY_STAMP_FORMAT).replace(tzinfo=timezone.utc)
+    try:
+        return datetime.strptime(match.group(1), HISTORY_STAMP_FORMAT).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
 
 
-def _config_root(request: Request):
+def config_root(request: Request) -> Path:
     return getattr(request.app.state, "config_store_path", None) or store.root()
 
 
@@ -249,6 +256,8 @@ def _load_universe_snapshot(root_path=None) -> _UniverseSnapshot:
         enabled_symbols=enabled,
         file_mtime=file_mtime,
         history=tuple(history),
+        fund_codes_by_symbol=tuple((fund.yahoo_symbol, fund.scheme_code)
+                                   for fund in universe.mutual_funds if fund.yahoo_symbol),
     )
 
 
@@ -333,6 +342,85 @@ def _declared_length(request: Request) -> int:
         raise HTTPException(status_code=400, detail="Bad Content-Length.") from None
 
 
+def _refresh_membership(
+    db: Db, symbols: List[str], snapshot: _UniverseSnapshot
+) -> Dict[str, Tuple[bool, Optional[str]]]:
+    now_dt = _utc_now()
+    now_iso = _iso_seconds(now_dt)
+    prev_states = db.get_symbol_tracking_states(symbols)
+    resolved: Dict[str, Tuple[bool, Optional[str]]] = {}
+    updates: List[Tuple[str, bool, Optional[str], str]] = []
+    for symbol in symbols:
+        prev = prev_states.get(symbol)
+        prev_cfg, prev_cfg_at, prev_chk = prev if prev is not None else (None, None, None)
+        cfg_now, cfg_at_now = _resolve_symbol_membership(symbol, prev_cfg, prev_cfg_at, prev_chk, snapshot, now_dt)
+        resolved[symbol] = (cfg_now, cfg_at_now)
+        if snapshot.valid and (prev is None or (cfg_now, cfg_at_now) != (prev_cfg, prev_cfg_at) or not cfg_now):
+            updates.append((symbol, cfg_now, cfg_at_now, now_iso))
+    db.update_tracking_membership(updates)
+    return resolved
+
+
+def workspace_requests(
+    db: Db, root: Path
+) -> Tuple[List[RequestedSymbol], Dict[str, Tuple[bool, Optional[str]]], Dict[str, str], bool]:
+    with _MEMBERSHIP_LOCK:
+        rows = db.list_requested_symbols()
+        snapshot = _load_universe_snapshot(root)
+        statuses = _refresh_membership(db, [row.symbol for row in rows], snapshot)
+    return rows, statuses, dict(snapshot.fund_codes_by_symbol), snapshot.exists and snapshot.valid
+
+
+def _enable_entry(data: Dict[str, Any], universe: store.Universe, row: RequestedSymbol, code: str) -> bool:
+    """Enable the selected entry while preserving the original configuration fields."""
+    if row.type in {"EQUITY", "ETF"}:
+        entries = data.setdefault("stocks", [])
+        for index, stock in enumerate(universe.stocks):
+            if stock.ticker == row.symbol:
+                if stock.enabled:
+                    return False
+                entries[index]["enabled"] = True
+                return True
+        entries.append({"ticker": row.symbol, "name": row.name[:80], "enabled": True})
+        return True
+
+    if row.type != "MUTUALFUND":
+        raise ValueError("This instrument type is unsupported.")
+    mapped = next((fund for fund in universe.mutual_funds if fund.yahoo_symbol == row.symbol), None)
+    if mapped:
+        if code and code != mapped.scheme_code:
+            raise ValueError(f"This symbol is already mapped to AMFI scheme {mapped.scheme_code}.")
+        code = mapped.scheme_code
+    if not re.fullmatch(r"[0-9]{3,8}", code):
+        raise ValueError("Enter the 3–8 digit AMFI scheme code for this fund and share class.")
+
+    entries = data.setdefault("mutual_funds", [])
+    for index, fund in enumerate(universe.mutual_funds):
+        if fund.scheme_code != code:
+            continue
+        if fund.yahoo_symbol and fund.yahoo_symbol != row.symbol:
+            raise ValueError(f"AMFI scheme {code} is already mapped to {fund.yahoo_symbol}.")
+        if fund.enabled and fund.yahoo_symbol == row.symbol:
+            return False
+        entries[index].update(enabled=True, yahoo_symbol=row.symbol)
+        return True
+    entries.append({"scheme_code": code, "name": row.name[:80], "yahoo_symbol": row.symbol, "enabled": True})
+    return True
+
+
+def enable_requested_symbol(db: Db, root: Path, row: RequestedSymbol, *, who: str, scheme_code: str) -> None:
+    with _MEMBERSHIP_LOCK:
+        text, etag = store.read_text("universe", root_path=root)
+        universe = store.validate_text("universe", text)
+        data = json.loads(text)
+        if _enable_entry(data, universe, row, scheme_code.strip()):
+            store.save_text(
+                "universe", json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                if_match=etag, who=who, root_path=root,
+            )
+        _refresh_membership(db, [row.symbol], _load_universe_snapshot(root))
+
+
 # ------------------------------------------------------------------ routes
 router = APIRouter(prefix="/api/tracking", tags=["tracking"])
 
@@ -352,31 +440,14 @@ async def search_tracking(q: str = Query(..., min_length=1, max_length=MAX_QUERY
 @router.get("/requests", dependencies=[Depends(_require_user)])
 def list_tracking_requests(request: Request) -> List[Dict[str, Any]]:
     db = _get_db(request)
-    rows = db.list_tracking_requests(request.state.user.name)
-    if not rows:
-        return []
-
-    snapshot = _load_universe_snapshot(_config_root(request))
-    if not snapshot.valid:
-        return [_row_out(row) for row in rows]
-
-    now_dt = _utc_now()
-    now_iso = _iso_seconds(now_dt)
-    symbols = sorted({r.symbol for r in rows})
-    prev_states = db.get_symbol_tracking_states(symbols)
-    resolved: Dict[str, Tuple[bool, Optional[str]]] = {}
-    updates: List[Tuple[str, bool, Optional[str], str]] = []
-    for symbol in symbols:
-        prev = prev_states.get(symbol)
-        prev_cfg, prev_cfg_at, prev_chk = prev if prev is not None else (None, None, None)
-        cfg_now, cfg_at_now = _resolve_symbol_membership(symbol, prev_cfg, prev_cfg_at, prev_chk, snapshot, now_dt)
-        resolved[symbol] = (cfg_now, cfg_at_now)
-        if prev is None or (cfg_now, cfg_at_now) != (prev_cfg, prev_cfg_at) or not cfg_now:
-            updates.append((symbol, cfg_now, cfg_at_now, now_iso))
-
-    if updates:
-        db.update_tracking_membership(updates)
-
+    with _MEMBERSHIP_LOCK:
+        rows = db.list_tracking_requests(request.state.user.name)
+        if not rows:
+            return []
+        snapshot = _load_universe_snapshot(config_root(request))
+        if not snapshot.valid:
+            return [_row_out(row) for row in rows]
+        resolved = _refresh_membership(db, [row.symbol for row in rows], snapshot)
     return [
         _row_out(row, resolved[row.symbol][0], resolved[row.symbol][1], use_override=True)
         for row in rows
@@ -418,33 +489,28 @@ async def create_tracking_request(request: Request) -> JSONResponse:
             detail=f"Symbol {symbol} was not found as a stock, ETF, or mutual fund on Yahoo Finance.",
         )
 
+    row, created = await run_in_threadpool(_record_request, request, quote)
+    return JSONResponse(_row_out(row), status_code=201 if created else 200)
+
+
+def _record_request(request: Request, quote: Dict[str, str]) -> Tuple[TrackingRequestRow, bool]:
     db = _get_db(request)
     canonical = quote["symbol"]
-    now_dt = _utc_now()
-    now_iso = _iso_seconds(now_dt)
-    snapshot = _load_universe_snapshot(_config_root(request))
-    prev = db.get_symbol_tracking_states([canonical]).get(canonical)
-    prev_cfg, prev_cfg_at, prev_chk = prev if prev is not None else (None, None, None)
-
-    if snapshot.valid:
-        configured, configured_at = _resolve_symbol_membership(
-            canonical, prev_cfg, prev_cfg_at, prev_chk, snapshot, now_dt
+    with _MEMBERSHIP_LOCK:
+        now_dt = _utc_now()
+        now_iso = _iso_seconds(now_dt)
+        snapshot = _load_universe_snapshot(config_root(request))
+        prev = db.get_symbol_tracking_states([canonical]).get(canonical)
+        prev_cfg, prev_cfg_at, prev_chk = prev if prev is not None else (None, None, None)
+        configured, configured_at = _resolve_symbol_membership(canonical, prev_cfg, prev_cfg_at, prev_chk, snapshot, now_dt)
+        return db.upsert_tracking_request(
+            username=request.state.user.name,
+            symbol=canonical,
+            name=quote["name"],
+            exchange=quote["exchange"],
+            instrument_type=quote["type"],
+            requested_at=now_iso,
+            configured=configured,
+            configured_at=configured_at,
+            last_checked_at=now_iso if snapshot.valid else None,
         )
-        last_checked_at: Optional[str] = now_iso
-    else:
-        configured = bool(prev_cfg) if prev is not None else False
-        configured_at = prev_cfg_at if prev is not None else None
-        last_checked_at = None
-
-    row, created = db.upsert_tracking_request(
-        username=request.state.user.name,
-        symbol=canonical,
-        name=quote["name"],
-        exchange=quote["exchange"],
-        instrument_type=quote["type"],
-        requested_at=now_iso,
-        configured=configured,
-        configured_at=configured_at,
-        last_checked_at=last_checked_at,
-    )
-    return JSONResponse(_row_out(row), status_code=201 if created else 200)

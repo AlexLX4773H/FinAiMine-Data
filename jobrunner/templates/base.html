@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/static/theme.css?v=compact-users">
   <script src="/static/htmx.min.js" defer></script>
   <script src="/static/app.js" defer></script>
+  {% block head %}{% endblock %}
 </head>
 <body{% if logged_in %} data-workspace-user="{{ user.name }}"{% endif %} hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'>
 {% if logged_in %}

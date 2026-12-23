@@ -58,7 +58,7 @@ from jobrunner.ui_session import (
     derive_ui_secret_key,
     ui_session,
 )
-from jobrunner.pages import Web
+from jobrunner.pages import Web, assistant, tracking, wiki
 from jobrunner.pages import catalog as catalog_pages
 from jobrunner.pages import config as config_pages
 from jobrunner.pages import config_api as config_api_pages
@@ -88,10 +88,13 @@ LOG_TAIL_LINES = 500
 def nav_sections(settings: Settings) -> list:
     """Sidebar: (section label, [(href, label, opens in a new tab, lowest role that sees it)])."""
     return [
-        ("Workspace", [("/notebooks", "Notebooks", False, "reader"),
+        ("Workspace", [("/wiki", "Wiki", False, "reader"),
+                       ("/workspace-assistant", "Assistant", False, "reader"),
+                       ("/notebooks", "Notebooks", False, "reader"),
                        ("/storage/notebooks", "Notebook files", False, "reader")]),
         ("Data", [("/tables", "Tables", False, "reader"), ("/sql", "SQL editor", False, "reader"),
-                  ("/storage/warehouse", "Warehouse files", False, "reader"), ("/config", "Config", False, "reader")]),
+                  ("/storage/warehouse", "Warehouse files", False, "reader"), ("/config", "Config", False, "reader"),
+                  ("/tracking-requests", "Tracking requests", False, "reader")]),
         ("Workflows", [("/pipelines", "Pipelines", False, "reader"), ("/", "Jobs", False, "reader"),
                        ("/runs", "Runs", False, "reader"), ("/schedules", "Schedules", False, "reader")]),
         ("Compute", [(settings.link_master, "Cluster ↗", True, "reader"),
@@ -779,6 +782,9 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     web = Web(settings=settings, db=db, queue=queue, scheduler=scheduler, render=render, templates=templates,
               users=users, need=need, sql_engine=sql_engine)
+    wiki.register(app, web)
+    assistant.register(app, web)
+    tracking.register(app, web)
     catalog_pages.register(app, web)
     config_pages.register(app, web)
     config_api_pages.register(app, web)
