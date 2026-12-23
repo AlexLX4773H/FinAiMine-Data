@@ -10,6 +10,13 @@ from typing import Dict, List, Mapping, Optional, Set, Tuple
 
 LAYERS: Tuple[str, ...] = ("bronze", "silver", "gold")
 BACKUP_LAYER = "backup"
+TRACKING_KEY = "operations_tracking_requests"
+
+
+def workspace_paths() -> Dict[str, str]:
+    from config import settings as cfg
+
+    return {**cfg.TABLE_PATHS, **cfg.BACKUP_TABLE_PATHS, TRACKING_KEY: str(cfg.TRACKING_REQUESTS_PATH)}
 
 # What each Spark session (by id) already has: "<layer>" for databases, "<layer>.<name>" for tables.
 _REGISTERED: Dict[int, Set[str]] = {}
@@ -19,6 +26,8 @@ _LOG_V0_STAMPS: Dict[Tuple[int, str], int] = {}
 
 def layer_of(key: str) -> str:
     """'bronze_prices' -> 'bronze'; 'backup_bronze_prices' -> 'backup'. ValueError for anything else."""
+    if key == TRACKING_KEY:
+        return "operations"
     layer, _, rest = key.partition("_")
     if layer in LAYERS and rest:
         return layer
@@ -48,14 +57,14 @@ def register_tables(spark, table_paths: Optional[Mapping[str, str]] = None) -> L
     """
     include_backup = False
     if table_paths is None:
-        from config.settings import BACKUP_TABLE_PATHS, TABLE_PATHS
-
-        table_paths = {**TABLE_PATHS, **BACKUP_TABLE_PATHS}
+        table_paths = workspace_paths()
         include_backup = True
     done = _REGISTERED.setdefault(id(spark), set())
     layers_to_create = list(LAYERS)
     if include_backup or any(k.startswith(f"{BACKUP_LAYER}_") for k in table_paths):
         layers_to_create.append(BACKUP_LAYER)
+    if TRACKING_KEY in table_paths:
+        layers_to_create.append("operations")
     for layer in layers_to_create:
         if layer not in done:
             spark.sql(f"CREATE DATABASE IF NOT EXISTS {layer}")

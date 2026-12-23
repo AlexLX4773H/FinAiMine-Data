@@ -7,6 +7,7 @@ from dataclasses import asdict
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlencode
 
+from workspace.catalog import workspace_paths
 from config import settings as cfg
 from etl.run_state import BOOTSTRAP
 from etl.table_ddl import medallion_ddls
@@ -132,12 +133,12 @@ GETTING_STARTED = (
 _SQL_TABLE = re.compile(
     r"\b(?P<verb>from|join|(?:insert\s+(?:into|overwrite)|merge\s+into|update|"
     r"delete\s+from|(?:create|replace|drop|alter|truncate)\s+table)(?:\s+if\s+(?:not\s+)?exists)?)"
-    r"\s+`?(?P<layer>bronze|silver|gold|backup)`?\s*\.\s*`?(?P<table>[a-z_][a-z0-9_]*)`?",
+    r"\s+`?(?P<layer>bronze|silver|gold|backup|operations)`?\s*\.\s*`?(?P<table>[a-z_][a-z0-9_]*)`?",
     re.IGNORECASE,
 )
 _PY_TABLE = re.compile(
     r"""\b(?:(?P<reader>spark\.table|read_delta_table)|(?P<writer>upsert_delta_table|write_delta_table|saveAsTable))"""
-    r"""\s*\([^\n]*?(?:TABLE_PATHS\s*\[\s*)?['"](?P<table>(?:bronze|silver|gold|backup)[._][a-z_][a-z0-9_]*)['"]""",
+    r"""\s*\([^\n]*?(?:TABLE_PATHS\s*\[\s*)?['"](?P<table>(?:bronze|silver|gold|backup|operations)[._][a-z_][a-z0-9_]*)['"]""",
     re.IGNORECASE,
 )
 _NOTEBOOK_SCAN_LIMIT = 2 * 1024 * 1024
@@ -232,7 +233,7 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         add(_id("source", key), title, summary)
         link("guide:warehouse", "External sources", _id("source", key))
 
-    paths = {**cfg.TABLE_PATHS, **cfg.BACKUP_TABLE_PATHS}
+    paths = workspace_paths()
     specs = {spec.key: spec for layer in LAYERS for spec in medallion_ddls(layer)}
     for key, path in paths.items():
         entry_id = _id("table", key)
@@ -244,6 +245,13 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
             summary = f"Recovery mirror of {title}"
             details = "The backup job replaces this mirror from the active table. The restore job reads it and aligns columns by name before overwriting active rows."
             flow(_id("table", original), entry_id)
+        elif key == "operations_tracking_requests":
+            summary = "Tracking requests from the dashboard, one row per account and Yahoo Finance symbol."
+            details = ("Data validates symbols via yfinance. Request IDs hide account names. A contributor or admin "
+                       "can enable a request in Tracking requests. That updates universe.json for future ingestion. "
+                       "Configured status and UTC timestamps reflect the last configuration check. "
+                       "Market pipelines do not populate or reset this table.")
+            link(entry_id, "Sources", "source:yahoo_finance")
         elif key in TABLE_DOCS:
             summary, details, inputs, producer = TABLE_DOCS[key]
             for source in inputs:

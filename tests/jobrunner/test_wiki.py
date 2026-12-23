@@ -65,7 +65,7 @@ def test_wiki_has_explicit_flow_and_uses_live_schema(client_as):
     client = client_as("reader")
     entries = _payload(client)
     assert {entry["key"] for entry in entries.values() if entry["kind"] == "table"} == (
-        set(cfg.TABLE_PATHS) | set(cfg.BACKUP_TABLE_PATHS)
+        set(cfg.TABLE_PATHS) | set(cfg.BACKUP_TABLE_PATHS) | {"operations_tracking_requests"}
     )
     features = entries["table:gold_stock_features"]
     assert features["schema_status"] == "Live Delta schema"

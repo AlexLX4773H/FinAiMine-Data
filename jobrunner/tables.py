@@ -48,6 +48,8 @@ def tables_by_layer(infos: List[TableInfo]) -> List[LayerGroup]:
     if any(t.layer == catalog.BACKUP_LAYER for t in infos):
         layers.append(catalog.BACKUP_LAYER)
     groups = []
+    if any(t.layer == "operations" for t in infos):
+        layers.append("operations")
     for layer in layers:
         tables = [t for t in infos if t.layer == layer]
         stamps = [t.last_commit_utc for t in tables if t.last_commit_utc]

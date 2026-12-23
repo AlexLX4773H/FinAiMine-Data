@@ -144,8 +144,8 @@ def test_v3_database_migrates_to_v4_preserving_existing_tables(tmp_path):
     db = Db(path)
     db.init()
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 4
-        assert conn.execute("SELECT COUNT(*) FROM tracking_requests").fetchone() == (0,)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 5
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='tracking_requests'").fetchone()
     assert db.get_run("r1").started_by == "ann"
     assert [t.name for t in db.list_tokens()] == ["tok"]
     db.init()  # idempotent
@@ -153,7 +153,7 @@ def test_v3_database_migrates_to_v4_preserving_existing_tables(tmp_path):
 
 
 def test_tracking_table_enforces_allowed_types_and_pk(db):
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(ValueError):
         db.upsert_tracking_request(
             "alice", "^NSEI", "Nifty 50", "NSE", "INDEX",
             "2026-12-23T10:00:00+00:00", False, None, "2026-12-23T10:00:00+00:00",
@@ -696,3 +696,53 @@ def test_workspace_adds_new_ticker_after_invalid_universe_is_repaired(client_as,
     assert response.status_code == 303
     assert "M&amp;M.NS is enabled" in contributor.get(response.headers["location"]).text
     assert store.tracked_tickers() == [symbol]
+
+
+def test_delta_migration_retry_keeps_identity_and_timestamps(tmp_path, monkeypatch):
+    from deltalake import DeltaTable
+
+    path = tmp_path / "v4.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(SCHEMA + "".join(MIGRATIONS[i] for i in range(1, 5)))
+        conn.execute("PRAGMA user_version = 4")
+        conn.executemany("INSERT INTO tracking_requests VALUES (?,?,?,?,?,?,?,?,?)", [
+            (user, "SWIGGY.NS", "Swiggy", "NSE", "EQUITY", "2026-12-23", 1, "2026-12-24", "2026-12-25")
+            for user in ("alice", "bob")
+        ])
+    db = Db(path)
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "_read_requests", lambda: {})
+        with pytest.raises(RuntimeError, match="migration mismatch"):
+            db.init()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM tracking_requests").fetchone()[0] == 2
+    db = Db(path)
+    db.init()
+    db.init()
+    rows = DeltaTable(str(db.tracking_path)).to_pyarrow_dataset().to_table().to_pylist()
+    assert len(rows) == len({r["request_id"] for r in rows}) == 2
+    assert all("username" not in r for r in rows)
+    assert db.list_tracking_requests("eve") == []
+    assert db.list_requested_symbols()[0].request_count == 2
+    row = db.get_tracking_request("alice", "SWIGGY.NS")
+    assert (row.requested_at, row.configured, row.configured_at, row.last_checked_at) == (
+        "2026-12-23", True, "2026-12-24", "2026-12-25")
+    with sqlite3.connect(path) as conn:
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='tracking_requests'").fetchone()
+
+
+def test_concurrent_delta_requests_and_no_change_refresh(db):
+    from concurrent.futures import ThreadPoolExecutor
+    from deltalake import DeltaTable
+
+    def insert(user):
+        return db.upsert_tracking_request(user, "TCS.NS", "TCS", "NSE", "EQUITY",
+                                          "2026-12-23", False, None, "2026-12-23")[1]
+
+    with ThreadPoolExecutor(4) as pool:
+        assert sum(pool.map(insert, ["alice", "bob", "alice", "sam"])) == 3
+    assert db.list_requested_symbols()[0].request_count == 3
+    version = DeltaTable(str(db.tracking_path)).version()
+    _write_universe_raw(_make_universe())
+    tracking.workspace_requests(db, store.root())
+    assert DeltaTable(str(db.tracking_path)).version() == version

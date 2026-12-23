@@ -3,7 +3,7 @@
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 
-from config import settings as cfg
+from workspace.catalog import workspace_paths
 from jobrunner.pages import Web
 from jobrunner.tables import create_statement, preview, table_history, table_infos, table_schema, tables_by_layer
 
@@ -11,7 +11,7 @@ NOT_READY = "This table can't be read yet."
 
 
 def _all_table_paths() -> dict:
-    return {**cfg.TABLE_PATHS, **cfg.BACKUP_TABLE_PATHS}
+    return workspace_paths()
 
 
 def _table_path(name: str) -> str:

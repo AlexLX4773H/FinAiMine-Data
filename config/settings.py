@@ -100,6 +100,8 @@ _DEFAULT_SQL_WAREHOUSE = (str(Path(tempfile.gettempdir()) / "finaimine-spark-war
                           if FINAIMINE_SPARK_ROLE == "interactive" else str(DELTA_WAREHOUSE_PATH))
 SPARK_SQL_WAREHOUSE_DIR = os.getenv("SPARK_SQL_WAREHOUSE_DIR", "").strip() or _DEFAULT_SQL_WAREHOUSE
 
+# Operational data is independent of the rebuildable market layers and their backup jobs.
+TRACKING_REQUESTS_PATH = DELTA_WAREHOUSE_PATH / "operations" / "tracking_requests"
 BRONZE_DIR = DELTA_WAREHOUSE_PATH / "bronze"
 SILVER_DIR = DELTA_WAREHOUSE_PATH / "silver"
 GOLD_DIR = DELTA_WAREHOUSE_PATH / "gold"

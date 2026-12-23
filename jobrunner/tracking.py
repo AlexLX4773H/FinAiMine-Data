@@ -355,7 +355,7 @@ def _refresh_membership(
         prev_cfg, prev_cfg_at, prev_chk = prev if prev is not None else (None, None, None)
         cfg_now, cfg_at_now = _resolve_symbol_membership(symbol, prev_cfg, prev_cfg_at, prev_chk, snapshot, now_dt)
         resolved[symbol] = (cfg_now, cfg_at_now)
-        if snapshot.valid and (prev is None or (cfg_now, cfg_at_now) != (prev_cfg, prev_cfg_at) or not cfg_now):
+        if snapshot.valid and (prev is None or (cfg_now, cfg_at_now) != (prev_cfg, prev_cfg_at)):
             updates.append((symbol, cfg_now, cfg_at_now, now_iso))
     db.update_tracking_membership(updates)
     return resolved
