@@ -8,6 +8,17 @@
 {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
 {% if changed %}<div class="notice" role="status">Password changed.</div>{% endif %}
 <section class="card pad">
+  <h2>Session</h2>
+  <p class="muted small">Signed in to Data workspace as <strong>{{ user.name }}</strong> · {{ role_label(user.role) }}. This session is separate from the FinAiMine dashboard.</p>
+  <div class="session-actions">
+    <a class="btn btn-ghost btn-sm" href="/switch-account?next=/account">Switch account</a>
+    <form method="post" action="/logout" class="logout">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="btn btn-ghost btn-sm">⏻ Log out</button>
+    </form>
+  </div>
+</section>
+<section class="card pad">
   <h2>Password</h2>
   {% if user.from_env %}
   <p class="muted">Your password is set in deploy/casaos/.env.</p>

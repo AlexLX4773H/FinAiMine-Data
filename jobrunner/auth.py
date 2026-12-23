@@ -8,11 +8,20 @@ from typing import Any, Callable, Deque, Dict, List, Optional
 
 from fastapi import Depends, HTTPException, Request
 
+from jobrunner.ui_session import (
+    EXPECTED_USER_HEADER,
+    SCOPE_UI,
+    platform_session_scope,
+    session_for_scope,
+    ui_session,
+)
 from jobrunner.users import ROLE_LABELS, ROLES, CurrentUser, Users
 
 WRONG_LOGIN_MSG = "Wrong username or password."
 ROLE_TOO_LOW_MSG = "Your role ({role}) can't do this. Ask the admin for {needed} access."
 ADMIN_ONLY_MSG = "Only the admin can do this."
+STALE_ACCOUNT_MSG = "Account changed in another tab."
+CSRF_ERROR_MSG = "Missing or wrong CSRF token"
 
 
 class LoginRequired(Exception):
@@ -29,6 +38,14 @@ class RoleRequired(Exception):
     def __init__(self, role: str) -> None:
         super().__init__(role)
         self.role = role
+
+
+class CsrfError(HTTPException):
+    """Raised when a CSRF token is missing or stale (matches HTTP 403 contract)."""
+
+    def __init__(self, scope: str = "workspace") -> None:
+        super().__init__(status_code=403, detail=CSRF_ERROR_MSG)
+        self.scope = scope
 
 
 def forbidden_message(user: CurrentUser, needed: str) -> str:
@@ -60,23 +77,76 @@ class LoginRateLimiter:
         self._failures.pop(ip, None)
 
 
-def csrf_token(request: Request) -> str:
-    token = request.session.get("csrf")
+def _session_csrf_token(session: dict) -> str:
+    token = session.get("csrf")
     if not token:
         token = secrets.token_urlsafe(32)
-        request.session["csrf"] = token
+        session["csrf"] = token
     return token
 
 
-async def require_csrf(request: Request) -> None:
-    """Every POST carries the session's token, in X-CSRF-Token (HTMX) or the csrf_token form field."""
-    expected = request.session.get("csrf")
+def csrf_token(request: Request) -> str:
+    return _session_csrf_token(request.session)
+
+
+def ui_csrf_token(request: Request) -> str:
+    sess = ui_session(request)
+    if sess is None:
+        raise RuntimeError("UI session middleware is not configured")
+    return _session_csrf_token(sess)
+
+
+def origin_allowed(request: Request) -> bool:
+    """True when Origin is absent, matches this request's origin, or is in settings.return_origins."""
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True
+    own = f"{request.url.scheme}://{request.url.netloc}"
+    settings = getattr(request.app.state, "settings", None)
+    return_origins = tuple(getattr(settings, "return_origins", ()) or ())
+    return origin == own or origin in return_origins
+
+
+def check_expected_user(request: Request) -> None:
+    """Reject writes from a stale tab when ``X-FinAiMine-Expected-User`` disagrees with the active user."""
+    raw = request.headers.get(EXPECTED_USER_HEADER)
+    if raw is None:
+        return
+    user = getattr(request.state, "user", None)
+    expected = raw.strip().lower()
+    if user is None or not expected or expected != user.name.lower():
+        raise HTTPException(status_code=412, detail=STALE_ACCOUNT_MSG)
+
+
+async def _sent_csrf(request: Request) -> Optional[str]:
     sent = request.headers.get("X-CSRF-Token")
-    if not sent:
+    if sent:
+        return str(sent)
+    content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    if content_type in ("application/x-www-form-urlencoded", "multipart/form-data"):
         form = await request.form()
-        sent = form.get("csrf_token")
-    if not expected or not sent or not hmac.compare_digest(str(sent), str(expected)):
-        raise HTTPException(status_code=403, detail="Missing or wrong CSRF token")
+        val = form.get("csrf_token")
+        return str(val) if val else None
+    return None
+
+
+async def require_csrf(request: Request) -> None:
+    """Every POST carries the workspace session's token, in X-CSRF-Token (HTMX) or the csrf_token form field."""
+    expected = request.session.get("csrf")
+    sent = await _sent_csrf(request)
+    if not expected or not sent or not hmac.compare_digest(sent, str(expected)):
+        raise CsrfError("workspace")
+
+
+async def require_ui_csrf(request: Request) -> None:
+    """Every UI auth POST carries the UI session's own CSRF token and passes the Origin check."""
+    if not origin_allowed(request):
+        raise HTTPException(status_code=403, detail="Origin not allowed.")
+    sess = ui_session(request)
+    expected = sess.get("csrf") if sess is not None else None
+    sent = await _sent_csrf(request)
+    if not expected or not sent or not hmac.compare_digest(sent, str(expected)):
+        raise CsrfError(SCOPE_UI)
 
 
 async def require_csrf_unless_token(request: Request) -> None:
@@ -127,3 +197,53 @@ def make_need(users: Users,
         return [Depends(require_role)] + ([Depends(check_csrf)] if csrf else [])
 
     return need
+
+
+def make_ui_need(users: Users) -> Callable[..., List[Any]]:
+    """Require a valid UI session cookie (`finaimine_ui_session`) only; never reads workspace session."""
+
+    def ui_need(role: str = "reader", csrf: bool = False) -> List[Any]:
+        if role not in ROLES:
+            raise ValueError(f"Unknown role: {role}")
+
+        def require_ui_role(request: Request) -> None:
+            user = users.resolve_readonly(ui_session(request), scope=SCOPE_UI)
+            if user is None:
+                raise LoginRequired()
+            request.state.auth = "session"
+            request.state.session_scope = SCOPE_UI
+            request.state.user = user
+            if not user.can(role):
+                raise RoleRequired(role)
+
+        require_ui_role.required_role = role  # type: ignore[attr-defined]
+        require_ui_role.allows_token = False  # type: ignore[attr-defined]
+        return [Depends(require_ui_role)] + ([Depends(require_ui_csrf)] if csrf else [])
+
+    return ui_need
+
+
+def make_platform_need(users: Users) -> Callable[..., List[Any]]:
+    """Authenticate Data platform endpoints using exactly one scoped session cookie (no fallback)."""
+
+    def platform_need(role: str = "reader") -> List[Any]:
+        if role not in ROLES:
+            raise ValueError(f"Unknown role: {role}")
+
+        def require_platform_role(request: Request) -> None:
+            scope = platform_session_scope(request)
+            sess = session_for_scope(request, scope)
+            user = users.resolve_readonly(sess, scope=scope) if scope is not None else None
+            if user is None:
+                raise LoginRequired()
+            request.state.auth = "session"
+            request.state.session_scope = scope
+            request.state.user = user
+            if not user.can(role):
+                raise RoleRequired(role)
+
+        require_platform_role.required_role = role  # type: ignore[attr-defined]
+        require_platform_role.allows_token = False  # type: ignore[attr-defined]
+        return [Depends(require_platform_role)]
+
+    return platform_need

@@ -51,6 +51,9 @@ def parse_origins(raw: str) -> tuple[str, ...]:
     return tuple(origins)
 
 
+_BLOCKED_WORKSPACE_PREFIXES = ("/login", "/logout", "/switch-account", "/ui", "/api", "/partials")
+
+
 def safe_return_url(raw: Optional[str], origins: tuple[str, ...]) -> Optional[str]:
     """`raw` unchanged when it is an absolute URL on one of `origins`; otherwise None."""
     if not raw or not origins or len(raw) > MAX_RETURN_URL or raw != raw.strip():
@@ -58,3 +61,18 @@ def safe_return_url(raw: Optional[str], origins: tuple[str, ...]) -> Optional[st
     if "\\" in raw or _has_control_or_space(raw):
         return None
     return raw if _origin_of(raw) in origins else None
+
+
+def safe_workspace_path(raw: Optional[str]) -> Optional[str]:
+    """`raw` unchanged when it is a safe relative Data workspace path (never auth loops or external URLs)."""
+    if not raw or len(raw) > MAX_RETURN_URL or raw != raw.strip():
+        return None
+    if not raw.startswith("/") or raw.startswith("//") or "\\" in raw or _has_control_or_space(raw):
+        return None
+    path_only = urlsplit(raw).path
+    if not path_only.startswith("/"):
+        return None
+    for prefix in _BLOCKED_WORKSPACE_PREFIXES:
+        if path_only == prefix or path_only.startswith(prefix + "/"):
+            return None
+    return raw

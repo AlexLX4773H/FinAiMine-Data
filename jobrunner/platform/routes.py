@@ -19,6 +19,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from config import store as config_store
+from jobrunner.auth import check_expected_user, make_platform_need
 from jobrunner.config import Settings
 from jobrunner.pages import Web
 from jobrunner.platform.funds import build_fund_detail, build_fund_nav, build_funds_response
@@ -56,6 +57,8 @@ from jobrunner.platform.universe import Universe, load_universe
 from jobrunner.platform.warehouse import Warehouse
 
 PRIVATE_PATH = "/api/me"
+PRIVATE_EXACT_PATHS = frozenset({"/api/whoami", "/login", "/switch-account", "/logout"})
+PRIVATE_PREFIXES = ("/api/me/", "/api/tracking/", "/ui/", "/account")
 MAX_BODY_BYTES = 512 * 1024
 TOO_LARGE = "Saved state is too large."
 BAD_BODY = "Send {value, version} with an integer version."
@@ -63,14 +66,20 @@ TOO_DEEP = "Saved state is nested too deeply."
 
 
 class PrivateNoStore:
-    """Keep user preferences and tracking requests out of shared caches, including errors."""
+    """Keep user preferences, auth pages, whoami and tracking requests out of shared caches, including errors."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
-        if scope["type"] != "http" or not (path == PRIVATE_PATH or path.startswith((PRIVATE_PATH + "/", "/api/tracking/"))):
+        is_private = (
+            path == PRIVATE_PATH
+            or path in PRIVATE_EXACT_PATHS
+            or path == "/ui"
+            or path.startswith(PRIVATE_PREFIXES)
+        )
+        if scope["type"] != "http" or not is_private:
             await self.app(scope, receive, send)
             return
 
@@ -122,13 +131,14 @@ def require_json_write(request: Request) -> None:
 
     Other apps on the same host count as same-site, so SameSite cookies don't stop them, and a
     ``text/plain`` request skips the CORS preflight. Requiring JSON and a known Origin closes both.
-    Declare it after ``web.need("reader")``, so signing in is checked first.
+    Declare it after the session check, so signing in is checked first.
     """
     media_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if media_type != "application/json":
         raise HTTPException(415, "Send JSON.")
     if not origin_allowed(request):
         raise HTTPException(403, "Origin not allowed.")
+    check_expected_user(request)
 
 
 def _check_key(key: str) -> None:
@@ -152,8 +162,9 @@ def _not_tracked_fund(code: str) -> HTTPException:
 
 
 def register(app: FastAPI, web: Web) -> None:
-    signed_in = web.need("reader")
-    json_write = [*web.need("reader"), Depends(require_json_write)]
+    platform_need = make_platform_need(web.users)
+    signed_in = platform_need("reader")
+    json_write = [*platform_need("reader"), Depends(require_json_write)]
 
     # ------------------------------------------------------------ /api/me and saved UI state
     @app.get("/api/me", response_model=Me, dependencies=signed_in)

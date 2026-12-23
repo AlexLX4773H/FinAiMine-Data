@@ -15,7 +15,9 @@ from starlette.concurrency import run_in_threadpool
 
 from config import store
 from config.store import ConfigError
+from jobrunner.auth import check_expected_user
 from jobrunner.db import Db, TrackingRequestRow
+from jobrunner.ui_session import platform_session_scope, session_for_scope
 
 logger = logging.getLogger(__name__)
 
@@ -67,14 +69,17 @@ def _get_db(request: Request) -> Db:
 
 # ------------------------------------------------------------------ auth and CSRF
 def _require_user(request: Request) -> None:
-    """Session-cookie authentication only (any signed-in role; API tokens are never accepted)."""
+    """Scoped session-cookie authentication only (no cross-cookie fallback, no API tokens)."""
     users = getattr(request.app.state, "users", None)
     if users is None:
         raise RuntimeError("app.state.users is not configured")
-    user = users.resolve(request.session)
+    scope = platform_session_scope(request)
+    sess = session_for_scope(request, scope)
+    user = users.resolve_readonly(sess, scope=scope) if scope is not None else None
     if user is None:
         raise HTTPException(status_code=401, detail="login required")
     request.state.auth = "session"
+    request.state.session_scope = scope
     request.state.user = user
 
 
@@ -86,7 +91,7 @@ def _require_tracking_write(request: Request) -> None:
     """Refuse cross-site writes before reading the body.
 
     Accepts JSON with either X-Requested-With: FinAiMine (used by the platform UI) or the
-    session's X-CSRF-Token (used by jobrunner pages), and validates Origin when present.
+    selected session scope's X-CSRF-Token (used by jobrunner pages), and validates Origin when present.
     """
     media_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if media_type != "application/json":
@@ -96,9 +101,13 @@ def _require_tracking_write(request: Request) -> None:
     if origin is not None and origin != _own_origin(request) and origin not in _allowed_origins(request):
         raise HTTPException(status_code=403, detail="Origin not allowed.")
 
+    check_expected_user(request)
+
     requested_with = request.headers.get("X-Requested-With") or ""
     sent_csrf = request.headers.get("X-CSRF-Token") or ""
-    session_csrf = request.session.get("csrf") or ""
+    scope = getattr(request.state, "session_scope", None)
+    sess = session_for_scope(request, scope)
+    session_csrf = sess.get("csrf") if sess is not None else ""
     has_custom_header = hmac.compare_digest(requested_with, CSRF_HEADER_VALUE)
     has_csrf_token = bool(session_csrf and sent_csrf and hmac.compare_digest(str(sent_csrf), str(session_csrf)))
     if not (has_custom_header or has_csrf_token):

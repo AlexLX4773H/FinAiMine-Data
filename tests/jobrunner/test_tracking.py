@@ -225,9 +225,13 @@ def test_post_csrf_content_type_origin_and_size_checks(auth_client, fake_yahoo):
                    headers={**JSON_CSRF, "Origin": bad_origin})
         assert r.status_code == 403 and r.json() == {"detail": "Origin not allowed."}
 
-    # Configured return origin and same origin -> allowed
+    # Cross-origin UI origin without X-FinAiMine-Session-Scope fails closed when only workspace cookie is present.
+    r_cross = c.post("/api/tracking/requests", json={"symbol": "TCS.NS"},
+                     headers={**JSON_CSRF, "Origin": "http://casaos.local:5173"})
+    assert r_cross.status_code == 401
+    # Explicit workspace scope (or same origin) accepts the workspace session.
     r1 = c.post("/api/tracking/requests", json={"symbol": "TCS.NS"},
-                headers={**JSON_CSRF, "Origin": "http://casaos.local:5173"})
+                headers={**JSON_CSRF, "Origin": "http://casaos.local:5173", "X-FinAiMine-Session-Scope": "workspace"})
     assert r1.status_code == 201
     r2 = c.post("/api/tracking/requests", json={"symbol": "TCS.NS"},
                 headers={**JSON_CSRF, "Origin": "http://testserver"})

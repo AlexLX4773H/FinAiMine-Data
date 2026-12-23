@@ -11,12 +11,13 @@
   <script src="/static/htmx.min.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
-<body hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'>
+<body{% if logged_in %} data-workspace-user="{{ user.name }}"{% endif %} hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'>
 {% if logged_in %}
   <header class="topbar">
-    <a class="brand" href="/"><span class="brand-mark">◆ FINAIMINE</span><span class="brand-sub">· WORKSPACE</span></a>
+    <a class="brand" href="{{ workspace_home }}"><span class="brand-mark">◆ FINAIMINE</span><span class="brand-sub">· WORKSPACE</span></a>
     <div class="topbar-status" hx-get="/partials/status" hx-trigger="load, every 10s" hx-swap="innerHTML"></div>
     <span class="topbar-user muted">{{ user.name }} · {{ role_label(user.role) }}</span>
+    <a class="btn btn-ghost btn-sm" href="/switch-account{{ switch_next_query }}">Switch account</a>
     <a class="btn btn-ghost btn-sm" href="/account">Account</a>
     <form method="post" action="/logout" class="logout">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
@@ -31,7 +32,7 @@
           {% if external %}
         <a class="nav-link" href="{{ href }}" target="_blank" rel="noopener">{{ label }}</a>
           {% else %}
-        <a href="{{ href }}" class="nav-link{{ ' active' if active == href }}"{% if active == href %} aria-current="page"{% endif %}>{{ label }}</a>
+        <a href="{{ workspace_home if href == '/' else href }}" class="nav-link{{ ' active' if active == href }}"{% if active == href %} aria-current="page"{% endif %}>{{ label }}</a>
           {% endif %}
         {% endfor %}
       {% endfor %}

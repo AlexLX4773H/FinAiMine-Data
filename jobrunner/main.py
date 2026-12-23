@@ -13,12 +13,14 @@ import json
 import logging
 import os
 import platform
+import secrets
 import sys
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -28,12 +30,12 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 from starlette.concurrency import run_in_threadpool
-from starlette.middleware.sessions import SessionMiddleware
 
 from config import settings as cfg
 from config import store
-from jobrunner.auth import (WRONG_LOGIN_MSG, InvalidToken, LoginRateLimiter, LoginRequired, RoleRequired,
-                            csrf_token, forbidden_message, make_need, require_csrf)
+from jobrunner.auth import (WRONG_LOGIN_MSG, CsrfError, InvalidToken, LoginRateLimiter, LoginRequired, RoleRequired,
+                            check_expected_user, csrf_token, forbidden_message, make_need, make_ui_need,
+                            origin_allowed, require_csrf, require_ui_csrf, ui_csrf_token)
 from jobrunner.config import Settings, load_settings
 from jobrunner import targets, tokens
 from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
@@ -43,7 +45,19 @@ from jobrunner.labels import STATUS_LABELS
 from jobrunner.notebook_view import inspect_job
 from jobrunner.notebooks import EXAMPLE_NOTEBOOK, seed
 from jobrunner.pipelines import run_steps as pipeline_steps
-from jobrunner.returnto import safe_return_url
+from jobrunner.returnto import safe_return_url, safe_workspace_path
+from jobrunner.ui_session import (
+    CookieSessionMiddleware,
+    EXPECTED_USER_HEADER,
+    SCOPE_UI,
+    SCOPE_WORKSPACE,
+    SESSION_COOKIE_MAX_AGE_S,
+    SESSION_SCOPE_HEADER,
+    UI_SESSION_COOKIE,
+    WORKSPACE_SESSION_COOKIE,
+    derive_ui_secret_key,
+    ui_session,
+)
 from jobrunner.pages import Web
 from jobrunner.pages import catalog as catalog_pages
 from jobrunner.pages import config as config_pages
@@ -249,8 +263,24 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                 await queue.stop()
 
     app = FastAPI(title="FinAiMine Jobs", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    app.add_middleware(SessionMiddleware, secret_key=settings.secret_key, session_cookie="finaimine_session",
-                       same_site="strict", https_only=False, max_age=7 * 24 * 3600)
+    app.add_middleware(
+        CookieSessionMiddleware,
+        secret_key=settings.secret_key,
+        session_cookie=WORKSPACE_SESSION_COOKIE,
+        scope_key="session",
+        same_site="strict",
+        https_only=False,
+        max_age=SESSION_COOKIE_MAX_AGE_S,
+    )
+    app.add_middleware(
+        CookieSessionMiddleware,
+        secret_key=derive_ui_secret_key(settings.secret_key),
+        session_cookie=UI_SESSION_COOKIE,
+        scope_key="ui_session",
+        same_site="strict",
+        https_only=False,
+        max_age=SESSION_COOKIE_MAX_AGE_S,
+    )
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
     templates = Jinja2Templates(directory=HERE / "templates")
@@ -269,6 +299,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     app.state.state_store = state_store if state_store is not None else StateStore(settings.user_state_db_path)
     app.state.config_store_path = Path(config_store_path) if config_store_path is not None else None
     need = make_need(users, lambda raw: tokens.resolve(db, raw))
+    ui_need = make_ui_need(users)
 
     csp = csp_header(settings.jupyter_url, settings.return_origins)
 
@@ -286,7 +317,13 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         allow_origins=list(settings.return_origins),
         allow_credentials=True,
         allow_methods=["GET", "PUT", "POST", "PATCH", "DELETE"],
-        allow_headers=["Content-Type", "X-Requested-With", "X-CSRF-Token"],
+        allow_headers=[
+            "Content-Type",
+            "X-Requested-With",
+            "X-CSRF-Token",
+            SESSION_SCOPE_HEADER,
+            EXPECTED_USER_HEADER,
+        ],
     )
 
     @app.exception_handler(InvalidToken)
@@ -295,18 +332,101 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     @app.exception_handler(LoginRequired)
     async def _login_required(request: Request, exc: LoginRequired):
-        if request.url.path.startswith("/api/"):
+        if request.url.path.startswith("/api/") or request.url.path.startswith("/ui/"):
             return JSONResponse({"detail": "login required"}, status_code=401)
         if request.headers.get("HX-Request"):
             return Response(status_code=204, headers={"HX-Redirect": "/login"})
         return RedirectResponse("/login", status_code=303)
 
+    def _is_proxied_workspace(request: Request) -> bool:
+        return request.headers.get(SESSION_SCOPE_HEADER, "").strip().lower() == SCOPE_WORKSPACE
+
+    def _workspace_home(request: Request) -> str:
+        return "/workspace/" if _is_proxied_workspace(request) else "/"
+
+    def _workspace_next(request: Request, raw: Optional[str]) -> str:
+        home = _workspace_home(request)
+        safe = safe_workspace_path(raw)
+        if not safe:
+            return home
+        if urlsplit(safe).path == "/":
+            return home + safe[1:]
+        return safe
+
+    def _switch_next_query(request: Request) -> str:
+        raw = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        safe = safe_workspace_path(raw)
+        if not safe or safe in ("/", "/workspace/"):
+            return ""
+        return f"?next={quote(safe, safe='')}"
+
     def render(request: Request, name: str, status_code: int = 200, **context):
         user = getattr(request.state, "user", None)  # set by need(); None on the public routes
-        context.update(user=user, logged_in=user is not None, can=lambda role: user is not None and user.can(role),
-                       csrf=csrf_token(request))
+        # Avoid calling csrf_token(request) when the caller supplied a UI-scoped CSRF token so /ui/* never touches finaimine_session.
+        if "csrf" not in context:
+            context["csrf"] = csrf_token(request)
+        if "workspace_home" not in context:
+            context["workspace_home"] = _workspace_home(request)
+        if "switch_next_query" not in context:
+            context["switch_next_query"] = _switch_next_query(request)
+        context.update(user=user, logged_in=user is not None, can=lambda role: user is not None and user.can(role))
         context.setdefault("active", "")
         return templates.TemplateResponse(request, name, context, status_code=status_code)
+
+    def _default_ui_url() -> Optional[str]:
+        return f"{settings.return_origins[0]}/" if settings.return_origins else None
+
+    def _render_ui_login(request: Request, status_code: int = 200, *, next_url: Optional[str] = None,
+                         switch_mode: bool = False, username: str = "", error: Optional[str] = None,
+                         signed_in_notice: Optional[str] = None):
+        current = users.resolve_readonly(ui_session(request), scope=SCOPE_UI)
+        cancel_url = (next_url or _default_ui_url()) if (switch_mode or current is not None) else None
+        return render(
+            request,
+            "login.html",
+            status_code,
+            csrf=ui_csrf_token(request),
+            app_label="DASHBOARD",
+            form_action="/ui/login",
+            next=next_url,
+            switch_mode=switch_mode,
+            current_user=current,
+            current_scope_label="dashboard",
+            cancel_url=cancel_url,
+            username=username,
+            error=error,
+            signed_in_notice=signed_in_notice,
+        )
+
+    def _render_workspace_switch(request: Request, status_code: int = 200, *, next_path: Optional[str] = None,
+                                 username: str = "", error: Optional[str] = None):
+        current = users.resolve_readonly(request.session, scope=SCOPE_WORKSPACE)
+        target = next_path or _workspace_home(request)
+        return render(
+            request,
+            "login.html",
+            status_code,
+            csrf=csrf_token(request),
+            app_label="WORKSPACE",
+            form_action="/switch-account",
+            next=target,
+            switch_mode=True,
+            current_user=current,
+            current_scope_label="Data workspace",
+            cancel_url=target,
+            username=username,
+            error=error,
+        )
+
+    @app.exception_handler(CsrfError)
+    async def _csrf_error(request: Request, exc: CsrfError):
+        accept = request.headers.get("accept", "").lower()
+        msg = "Your session changed in another tab. Check the current account below and try again."
+        if "text/html" in accept and request.url.path == "/ui/login":
+            return _render_ui_login(request, 403, error=msg, switch_mode=True)
+        if "text/html" in accept and request.url.path == "/switch-account":
+            return _render_workspace_switch(request, 403, error=msg)
+        return JSONResponse({"detail": exc.detail}, status_code=403)
 
     @app.exception_handler(RoleRequired)
     async def _role_required(request: Request, exc: RoleRequired):
@@ -354,8 +474,8 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     @app.get("/api/whoami")
     def whoami(request: Request):
-        """For JupyterLab (NEW_PLAN_05): who the session cookie belongs to."""
-        user = users.resolve(request.session)
+        """For JupyterLab (NEW_PLAN_05): who the workspace session cookie (finaimine_session) belongs to."""
+        user = users.resolve_readonly(request.session, scope=SCOPE_WORKSPACE)
         if user is None:
             return JSONResponse({"detail": "login required"}, status_code=401)
         return {"user": user.name, "role": user.role}
@@ -363,8 +483,8 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     @app.get("/login")
     def login_page(request: Request):
         next_url = safe_return_url(request.query_params.get("next"), settings.return_origins)
-        if users.resolve(request.session):
-            return RedirectResponse(next_url or "/", status_code=303)
+        if users.resolve_readonly(request.session, scope=SCOPE_WORKSPACE):
+            return RedirectResponse(next_url or _workspace_home(request), status_code=303)
         return render(request, "login.html", next=next_url)
 
     @app.post("/login", dependencies=[Depends(require_csrf)])
@@ -384,13 +504,125 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             return render(request, "login.html", 401, username=username, next=next_url, error=WRONG_LOGIN_MSG)
         limiter.reset(ip)
         request.session.clear()  # a new session: no CSRF token or other value from before the login
-        request.session.update(users.session_for(user))
-        return RedirectResponse(next_url or "/", status_code=303)
+        new_session = users.session_for(user, scope=SCOPE_WORKSPACE)
+        new_session["csrf"] = secrets.token_urlsafe(32)
+        request.session.update(new_session)
+        return RedirectResponse(next_url or _workspace_home(request), status_code=303)
+
+    @app.get("/switch-account")
+    def switch_account_page(request: Request):
+        next_path = _workspace_next(request, request.query_params.get("next"))
+        return _render_workspace_switch(request, next_path=next_path)
+
+    @app.post("/switch-account", dependencies=[Depends(require_csrf)])
+    async def switch_account_submit(request: Request):
+        ip = request.client.host if request.client else "unknown"
+        form = await request.form()
+        next_path = _workspace_next(request, str(form.get("next", "")))
+        if limiter.blocked(ip):
+            return _render_workspace_switch(
+                request, 429, next_path=next_path,
+                error="Too many attempts. Try again in a few minutes.",
+            )
+        username = str(form.get("username", ""))
+        user = await run_in_threadpool(users.authenticate, username, str(form.get("password", "")))
+        if user is None:
+            limiter.record_failure(ip)
+            return _render_workspace_switch(request, 401, next_path=next_path, username=username, error=WRONG_LOGIN_MSG)
+        limiter.reset(ip)
+        request.session.clear()
+        new_session = users.session_for(user, scope=SCOPE_WORKSPACE)
+        new_session["csrf"] = secrets.token_urlsafe(32)
+        request.session.update(new_session)
+        return RedirectResponse(next_path, status_code=303)
 
     @app.post("/logout", dependencies=need("reader", csrf=True))
     def logout(request: Request):
         request.session.clear()
         return RedirectResponse("/login", status_code=303)
+
+    # ------------------------------------------------------------ UI dashboard auth (finaimine_ui_session only)
+    @app.get("/ui/whoami")
+    def ui_whoami(request: Request):
+        """For the dashboard UI and assistant backend: validates ONLY finaimine_ui_session (never workspace session)."""
+        user = users.resolve_readonly(ui_session(request), scope=SCOPE_UI)
+        if user is None:
+            return JSONResponse({"detail": "login required"}, status_code=401)
+        return {"user": user.name, "role": user.role}
+
+    @app.get("/ui/csrf", dependencies=ui_need("reader"))
+    def ui_csrf(request: Request):
+        if not origin_allowed(request):
+            raise HTTPException(status_code=403, detail="Origin not allowed.")
+        return {"csrf_token": ui_csrf_token(request), "username": request.state.user.name}
+
+    @app.get("/ui/login")
+    def ui_login_page(request: Request):
+        next_url = safe_return_url(request.query_params.get("next"), settings.return_origins)
+        switch_mode = request.query_params.get("switch") == "1"
+        current = users.resolve_readonly(ui_session(request), scope=SCOPE_UI)
+        if not switch_mode and current is not None:
+            target = next_url or _default_ui_url()
+            if target:
+                return RedirectResponse(target, status_code=303)
+            return _render_ui_login(
+                request, 200, switch_mode=False,
+                signed_in_notice=f"Signed in to the dashboard as {current.name}. Set JOBRUNNER_RETURN_ORIGINS to return automatically.",
+            )
+        return _render_ui_login(request, next_url=next_url, switch_mode=switch_mode)
+
+    @app.get("/ui/switch")
+    def ui_switch_page(request: Request):
+        next_url = safe_return_url(request.query_params.get("next"), settings.return_origins)
+        return _render_ui_login(request, next_url=next_url, switch_mode=True)
+
+    @app.post("/ui/login", dependencies=[Depends(require_ui_csrf)])
+    async def ui_login_submit(request: Request):
+        ip = request.client.host if request.client else "unknown"
+        form = await request.form()
+        next_url = safe_return_url(str(form.get("next", "")), settings.return_origins)
+        switch_mode = str(form.get("switch", "")) == "1"
+        if limiter.blocked(ip):
+            return _render_ui_login(
+                request, 429, next_url=next_url, switch_mode=switch_mode,
+                error="Too many attempts. Try again in a few minutes.",
+            )
+        username = str(form.get("username", ""))
+        user = await run_in_threadpool(users.authenticate, username, str(form.get("password", "")))
+        if user is None:
+            limiter.record_failure(ip)
+            return _render_ui_login(
+                request, 401, next_url=next_url, switch_mode=switch_mode,
+                username=username, error=WRONG_LOGIN_MSG,
+            )
+        limiter.reset(ip)
+        sess = ui_session(request)
+        if sess is None:
+            raise RuntimeError("UI session middleware is not configured")
+        sess.clear()
+        new_session = users.session_for(user, scope=SCOPE_UI)
+        new_session["csrf"] = secrets.token_urlsafe(32)
+        sess.update(new_session)
+        target = next_url or _default_ui_url()
+        if target:
+            return RedirectResponse(target, status_code=303)
+        return _render_ui_login(
+            request, 200, switch_mode=False,
+            signed_in_notice=f"Signed in to the dashboard as {user.name}. Set JOBRUNNER_RETURN_ORIGINS to return automatically.",
+        )
+
+    @app.post("/ui/logout", dependencies=ui_need("reader", csrf=True))
+    async def ui_logout(request: Request):
+        check_expected_user(request)
+        sess = ui_session(request)
+        if sess is not None:
+            sess.clear()
+        accept = request.headers.get("accept", "").lower()
+        requested_with = request.headers.get("X-Requested-With", "")
+        if "application/json" in accept or requested_with == "FinAiMine":
+            return JSONResponse({"ok": True})
+        next_url = safe_return_url(request.query_params.get("next"), settings.return_origins)
+        return RedirectResponse(f"/ui/login?next={quote(next_url, safe='')}" if next_url else "/ui/login", status_code=303)
 
     # ------------------------------------------------------------ jobs
     @app.get("/", dependencies=need("reader"))

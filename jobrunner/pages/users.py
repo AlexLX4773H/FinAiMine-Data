@@ -12,6 +12,7 @@ from jobrunner import tokens
 from jobrunner.config import normalize_username
 from jobrunner.db import UserRecord
 from jobrunner.pages import Web
+from jobrunner.ui_session import SCOPE_WORKSPACE
 from jobrunner.users import DB_ROLES, ROLE_LABELS
 
 ENV_ADMIN_MSG = "The admin is set in deploy/casaos/.env."
@@ -169,5 +170,5 @@ def register(app: FastAPI, web: Web) -> None:
             users.change_own_password(user, current, new)
         except ValueError as e:
             return account_page(request, 400, str(e))
-        request.session.update(users.session_for(user))  # the change ended every session, this one included
+        request.session.update(users.session_for(user, scope=SCOPE_WORKSPACE))  # the change ended every session, this one included
         return RedirectResponse("/account?changed=1", status_code=303)

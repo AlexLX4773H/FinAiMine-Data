@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, List, MutableMapping, Optional
 
 from .config import Settings, normalize_username
 from .db import Db, UserRecord
+from .ui_session import SCOPE_UI, SCOPE_WORKSPACE
 
 log = logging.getLogger(__name__)
 
@@ -22,6 +23,7 @@ ROLES = ("reader", "writer", "contributor", "admin")
 DB_ROLES = ROLES[:3]
 ROLE_LABELS = {"reader": "Reader", "writer": "Writer", "contributor": "Contributor", "admin": "Admin"}
 SESSION_MAX_AGE_S = 7 * 24 * 3600
+_VALID_SCOPES = (SCOPE_WORKSPACE, SCOPE_UI)
 
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 16384, 8, 1
 _MIN_PASSWORD, _MAX_PASSWORD = 12, 256
@@ -107,20 +109,38 @@ class Users:
         self._db.update_user(name, last_login_at=self._iso())
         return CurrentUser(name, rec.role, False)
 
-    def session_for(self, user: CurrentUser) -> Dict[str, Any]:
+    def session_for(self, user: CurrentUser, *, scope: str = SCOPE_WORKSPACE) -> Dict[str, Any]:
         """What the web layer stores in the cookie; resolve() checks it on every request."""
+        if scope not in _VALID_SCOPES:
+            raise ValueError(f"Unknown session scope: {scope!r}")
         epoch = self._admin_epoch(user.name) if user.from_env else str(self._existing(user.name).session_epoch)
-        return {"user": user.name, "epoch": epoch, "iat": int(self._now())}
+        return {"user": user.name, "epoch": epoch, "iat": int(self._now()), "scope": scope}
 
-    def resolve(self, session: MutableMapping) -> Optional[CurrentUser]:
+    def resolve(self, session: MutableMapping, *, scope: str = SCOPE_WORKSPACE) -> Optional[CurrentUser]:
         """The user a session still stands for, with their current role. Clears a session that names a user but is
         no good; an anonymous one is left alone, so a login form open in another tab keeps its CSRF token."""
-        user = self._resolve(session)
+        user = self._resolve(session, scope=scope)
         if user is None and "user" in session:
             session.clear()
         return user
 
-    def _resolve(self, session: MutableMapping) -> Optional[CurrentUser]:
+    def resolve_readonly(self, session: Optional[MutableMapping], *, scope: str = SCOPE_WORKSPACE) -> Optional[CurrentUser]:
+        """Same check as resolve(), without mutating or clearing the session mapping."""
+        if session is None:
+            return None
+        return self._resolve(session, scope=scope)
+
+    def _resolve(self, session: MutableMapping, *, scope: str = SCOPE_WORKSPACE) -> Optional[CurrentUser]:
+        if scope not in _VALID_SCOPES:
+            return None
+        claim_scope = session.get("scope")
+        # Existing Data workspace sessions created before scoped cookies lack a "scope" key; keep accepting them
+        # for workspace only, while UI sessions must explicitly carry scope="ui".
+        if scope == SCOPE_WORKSPACE:
+            if claim_scope not in (None, SCOPE_WORKSPACE):
+                return None
+        elif claim_scope != SCOPE_UI:
+            return None
         name, epoch, iat = session.get("user"), session.get("epoch"), session.get("iat")
         if not (isinstance(name, str) and isinstance(epoch, str) and type(iat) is int):
             return None

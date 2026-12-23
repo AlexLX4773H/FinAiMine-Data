@@ -364,7 +364,11 @@ def test_state_store_persists_across_app_restart(platform_settings, fake_queue, 
         )
 
     c1 = _login_client(make())
-    put = c1.put(_state_url("watchlist"), json={"value": ["RELIANCE"], "version": 0}, headers={"Origin": LAN_ORIGIN})
+    put = c1.put(
+        _state_url("watchlist"),
+        json={"value": ["RELIANCE"], "version": 0},
+        headers={"Origin": LAN_ORIGIN, "X-FinAiMine-Session-Scope": "workspace"},
+    )
     assert put.status_code == 200 and put.json() == {"key": "watchlist", "version": 1}
     assert put.headers["cache-control"] == "private, no-store"
 

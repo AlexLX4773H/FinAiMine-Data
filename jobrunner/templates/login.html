@@ -1,11 +1,16 @@
 {% extends "base.html" %}
-{% block title %}Log in{% endblock %}
+{% block title %}{% if switch_mode %}Switch account{% else %}Log in{% endif %}{% endblock %}
 {% block login %}
 <div class="login-card">
-  <div class="brand brand-lg"><span class="brand-mark">◆ FINAIMINE</span><span class="brand-sub">· JOBS</span></div>
+  <div class="brand brand-lg"><span class="brand-mark">◆ FINAIMINE</span><span class="brand-sub">· {{ app_label or 'JOBS' }}</span></div>
   <div class="rule"></div>
-  <form method="post" action="/login" class="stack">
+  {% if signed_in_notice %}<div class="notice" role="status">{{ signed_in_notice }}</div>{% endif %}
+  {% if switch_mode and current_user %}
+  <p class="login-note muted small">Signed in to {{ current_scope_label or 'this app' }} as <strong>{{ current_user.name }}</strong> · {{ role_label(current_user.role) }}. Your current session stays active if you cancel or sign-in fails.</p>
+  {% endif %}
+  <form method="post" action="{{ form_action or '/login' }}" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    {% if switch_mode %}<input type="hidden" name="switch" value="1">{% endif %}
     {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
     <label for="username">Username</label>
     <input id="username" name="username" value="{{ username or '' }}" autocomplete="username" autocapitalize="none"
@@ -13,7 +18,10 @@
     <label for="password">Password</label>
     <input id="password" name="password" type="password" autocomplete="current-password" required>
     {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-    <button class="btn btn-primary">Log in</button>
+    <div class="login-actions">
+      <button class="btn btn-primary">{% if switch_mode %}Switch account{% else %}Log in{% endif %}</button>
+      {% if cancel_url %}<a class="btn btn-ghost" href="{{ cancel_url }}">Cancel</a>{% endif %}
+    </div>
   </form>
 </div>
 {% endblock %}

@@ -189,7 +189,7 @@ def test_set_role_refuses_admin_and_unknown_users(users):
 def test_session_payload(db, settings):
     u = Users(db, settings, now=lambda: 1234.9)
     s = u.session_for(CurrentUser("admin", "admin", True))
-    assert set(s) == {"user", "epoch", "iat"} and s["user"] == "admin" and s["iat"] == 1234
+    assert set(s) == {"user", "epoch", "iat", "scope"} and s["user"] == "admin" and s["iat"] == 1234 and s["scope"] == "workspace"
     assert isinstance(s["epoch"], str)
 
 

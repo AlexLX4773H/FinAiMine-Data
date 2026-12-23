@@ -7,7 +7,7 @@ from fastapi.responses import PlainTextResponse
 from fastapi.routing import APIRoute
 from itsdangerous import TimestampSigner
 
-from jobrunner.auth import make_need, require_csrf, require_csrf_unless_token
+from jobrunner.auth import make_need, require_csrf, require_csrf_unless_token, require_ui_csrf
 from jobrunner.db import RunRow, StepRow
 from jobrunner.platform.routes import require_json_write
 from jobrunner.tracking import _require_tracking_write
@@ -207,7 +207,7 @@ def _api_routes(routes):
 
 
 def test_every_route_goes_through_need(app):
-    public = {"/api/health", "/login", "/api/whoami"}
+    public = {"/api/health", "/login", "/switch-account", "/api/whoami", "/ui/whoami", "/ui/login", "/ui/switch"}
     for route in _api_routes(app.routes):
         deps = [d.dependency for d in route.dependencies]
         roles = [getattr(d, "required_role", None) for d in deps]
@@ -222,6 +222,8 @@ def test_every_route_goes_through_need(app):
                 assert require_json_write in deps, route.path
             elif route.path == "/api/tracking/requests" and "POST" in route.methods:
                 assert _require_tracking_write in deps, route.path
+            elif route.path in {"/ui/login", "/ui/logout"}:
+                assert require_ui_csrf in deps, route.path
             else:
                 token_route = getattr(deps[0], "allows_token", False)
                 assert (require_csrf_unless_token if token_route else require_csrf) in deps, route.path

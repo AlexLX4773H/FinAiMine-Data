@@ -16,7 +16,18 @@ def settings(settings, tmp_path):
     return dataclasses.replace(settings, notebooks_dir=nb)
 
 
-PUBLIC = {("GET", "/api/health"), ("GET", "/login"), ("POST", "/login"), ("GET", "/api/whoami")}
+PUBLIC = {
+    ("GET", "/api/health"),
+    ("GET", "/login"),
+    ("POST", "/login"),
+    ("GET", "/switch-account"),
+    ("POST", "/switch-account"),
+    ("GET", "/api/whoami"),
+    ("GET", "/ui/whoami"),
+    ("GET", "/ui/login"),
+    ("GET", "/ui/switch"),
+    ("POST", "/ui/login"),
+}
 R, W, C, A = "reader", "writer", "contributor", "admin"
 EXPECTED_ROLES = {
     **{("GET", p): R for p in ["/", "/partials/jobs", "/partials/status", "/runs", "/runs/{run_id}",
@@ -26,8 +37,8 @@ EXPECTED_ROLES = {
         "/notebooks/export", "/notebooks/export.zip", "/storage/warehouse", "/storage/notebooks",
         "/runs/{run_id}/output", "/pipelines", "/pipelines/{pipeline_id}", "/runs/{run_id}/partials/steps",
         "/sql", "/sql/results/{qid}.csv", "/sql/results/{qid}", "/sql/history", "/partials/sql-status",
-        "/account", "/config", "/config/{name}/history/{version}"]},
-    **{("POST", p): R for p in ["/logout", "/sql/run", "/sql/cancel/{qid}", "/account/password",
+        "/account", "/config", "/config/{name}/history/{version}", "/ui/csrf"]},
+    **{("POST", p): R for p in ["/logout", "/ui/logout", "/sql/run", "/sql/cancel/{qid}", "/account/password",
         "/config/{name}/validate"]},
     **{("POST", p): W for p in ["/jobs/{job_id}/run", "/runs/{run_id}/cancel", "/notebooks/run",
         "/pipelines/{pipeline_id}/run", "/schedules/{schedule_id}/run-now", "/config/state/{source}/reset"]},

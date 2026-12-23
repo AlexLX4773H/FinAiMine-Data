@@ -372,6 +372,62 @@
     }
   });
 
+  // Cross-tab workspace account sync: notify sibling tabs on login/switch/logout (timestamp only, no secrets),
+  // and reload logged-in workspace pages if another tab changed or ended finaimine_session.
+  var WS_AUTH_KEY = "finaimine.workspace.auth";
+  var WS_TAB_USER_KEY = "finaimine.workspace.tab_user";
+  var wsUser = document.body.getAttribute("data-workspace-user") || "";
+  var wsChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("finaimine:workspace-auth") : null;
+  var wsAuthPath = /^\/(login|switch-account|ui)(\/|$)/.test(window.location.pathname);
+
+  function notifyWorkspaceAuth() {
+    var stamp = String(Date.now());
+    if (wsChannel) {
+      try { wsChannel.postMessage(stamp); } catch (e) { /* closed */ }
+    }
+    try { window.localStorage.setItem(WS_AUTH_KEY, stamp); } catch (e) { /* private mode */ }
+  }
+
+  var wsCheckInFlight = false;
+  function checkWorkspaceAuth() {
+    if (!wsUser || wsAuthPath || wsCheckInFlight || typeof window.fetch !== "function") return;
+    wsCheckInFlight = true;
+    window.fetch("/api/whoami", { credentials: "same-origin", cache: "no-store" })
+      .then(function (res) {
+        if (res.status === 401) { window.location.reload(); return null; }
+        return res.ok ? res.json() : null;
+      })
+      .then(function (body) {
+        if (body && body.user && body.user !== wsUser) window.location.reload();
+      })
+      .catch(function () { /* ignore offline blips */ })
+      .then(function () { wsCheckInFlight = false; });
+  }
+
+  if (!wsAuthPath) {
+    try {
+      var prevTabUser = window.sessionStorage.getItem(WS_TAB_USER_KEY);
+      if (prevTabUser !== null && prevTabUser !== wsUser) notifyWorkspaceAuth();
+      window.sessionStorage.setItem(WS_TAB_USER_KEY, wsUser);
+    } catch (e) { /* private mode */ }
+  } else {
+    var loginForm = document.querySelector('form[action="/login"], form[action="/switch-account"]');
+    if (loginForm) {
+      try { window.sessionStorage.removeItem(WS_TAB_USER_KEY); } catch (e) { /* private mode */ }
+    }
+  }
+
+  if (wsChannel) wsChannel.addEventListener("message", checkWorkspaceAuth);
+  window.addEventListener("storage", function (event) {
+    if (event.key === WS_AUTH_KEY) checkWorkspaceAuth();
+  });
+  window.addEventListener("pageshow", function (event) {
+    if (event.persisted) checkWorkspaceAuth();
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible") checkWorkspaceAuth();
+  });
+
   initFolders(document);
   initSortables(document);
   var log = document.querySelector("#log[data-stream]");
