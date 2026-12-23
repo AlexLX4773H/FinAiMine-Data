@@ -1,6 +1,8 @@
 # FinAiMine-Data
 
-The data side of **Fin AI Mine**: a Delta Lake warehouse for Indian stocks (the Nifty 50, the Nifty index `^NSEI` and a few mutual funds), built from free data sources, with a next-day return model and a black/gold/silver web app to run and schedule the jobs.
+FinAiMine-Data collects Indian stock prices, mutual fund NAVs, fundamentals and news. Use the web workspace to run and schedule pipelines, inspect logs, query Delta tables with SQL, work in notebooks and manage accounts. Optional training produces next-session return estimates.
+
+**Start here:** [Docker quick start](#docker-quick-start) · [Full platform](#running-the-whole-platform) · [CasaOS](#install-on-the-casaos-server) · [Repository layout](#repo-layout)
 
 It runs in three places:
 
@@ -10,26 +12,48 @@ It runs in three places:
 | **Windows laptop or any Linux PC** (Docker) | The same Docker stack, sized for that machine | Spark (`DELTA_ENGINE=spark`) |
 | **Windows PC** (development) | The same Python code in a `.venv`, notebooks, tests | Rust `deltalake` (no Java needed) |
 
-The other two repos read this warehouse: **FinAiMine-AI** (FastAPI + LangChain) and **FinAiMine-UI** (React) read the Gold tables with `deltalake` → pandas from a shared `DELTA_WAREHOUSE_PATH`. They never start Spark.
+## Docker quick start
 
----
+Use Docker with Linux containers and Compose v2 or newer. Run the commands from this repository's root. For an existing installation, keep its `.env` and storage paths and skip the template copy.
+
+1. **Prepare the deployment settings.** On Windows with Docker Desktop, run these commands in PowerShell.
+
+   ```powershell
+   New-Item -ItemType Directory -Force -Path C:\FinAiMine\delta_warehouse,C:\FinAiMine\notebooks,C:\FinAiMine\config
+   Copy-Item deploy/casaos/.env.windows.example deploy/casaos/.env
+   ```
+
+   On Linux, run `cp deploy/casaos/.env.example deploy/casaos/.env`. Choose writable host directories or leave the warehouse, state and config paths empty for named volumes. Set `APP_UID` and `APP_GID` to your user and group IDs. For a local PC use `SERVER_HOST=localhost` and `FINAIMINE_PROFILE=auto`.
+
+2. **Edit `deploy/casaos/.env` before starting.** Set `JOBRUNNER_USERNAME`, a unique `JOBRUNNER_PASSWORD` (12+ characters) and a random `JOBRUNNER_SECRET_KEY` (32+ characters). Generate the secret with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. For the local UI set `JOBRUNNER_RETURN_ORIGINS=http://localhost:5173`. Keep this file private.
+
+3. **Build and start the five Data services.**
+
+   ```sh
+   docker compose -f deploy/casaos/docker-compose.yml config --quiet
+   docker compose -f deploy/casaos/docker-compose.yml up -d --build --wait
+   docker compose -f deploy/casaos/docker-compose.yml ps
+   ```
+
+4. **Populate the warehouse.** Sign in at [Jobs](http://localhost:8090). Run **Spark smoke test**, then **Full pipeline (incremental)**. Open the run log and check the QA warnings. The first run fetches history. Subsequent runs use each source's saved progress. Run **Full pipeline + train models** if you want predictions.
+5. **Connect the dashboard and chat.** Continue to [Running the whole platform](#running-the-whole-platform). The Data workspace works independently.
+
+For logs run `docker compose -f deploy/casaos/docker-compose.yml logs --tail 100 finaimine-jobs`. Use the same Compose file with `stop` and `start` to pause and resume. Keep the volumes and bind-mounted folders when updating.
 
 ## How it works
 
-```
-Free sources                      Bronze (raw)        Silver (clean)       Gold (analytics + ML)
-──────────────                    ─────────────       ──────────────       ─────────────────────
-yfinance  (.NS, ^NSEI)       ──►  prices         ──►  prices          ──►  stock_features
-nselib    (NSE bhavcopy)     ──►  bhavcopy       ─┘   news (+VADER)   ──►  sentiment_agg
-RSS + Google News + yfinance ──►  news           ──►  fundamentals         predictions  (next-day return)
-yfinance  fundamentals       ──►  fundamentals   ──►  mutual_funds         portfolio_summary
-mftool    (AMFI NAVs)        ──►  mutual_funds   ──►
-```
+| Source | Bronze | Silver | Gold or dashboard use |
+|---|---|---|---|
+| Yahoo Finance, NSE index archive | Prices | Daily returns | Stock features, index history and portfolio summaries |
+| NSE bhavcopy | Equity prices and delivery | Delivery fields and missing-close recovery | Delivery spikes and market breadth |
+| RSS, Yahoo Finance and optional NewsAPI | Articles | Scored news | Daily sentiment and news feed |
+| Yahoo Finance and optional FMP | Fundamentals | Company metrics | Stock details and screening |
+| AMFI via mftool | Fund NAVs | Fund history | Fund charts and returns |
 
-- **Bronze** keeps raw rows and merges new ones on natural keys, so history is never lost. Prices, bhavcopy and mutual funds continue from each ticker's (or fund's) last loaded date, so a daily run fetches only a few days; a new stock gets `backfill_years` (5 by default). See [Config and run state](#config-and-run-state).
-- **Silver** is typed, de-duplicated and has news sentiment (VADER). Missing values stay missing (no zero-filling).
-- **Gold** holds technical indicators (SMA, EMA, RSI, MACD, Bollinger, ATR, 52-week range), delivery-% spikes, return vs the Nifty, daily sentiment, model predictions and a one-row-per-ticker summary.
-- **QA** checks for duplicate keys, impossible prices and zero-filled values after every run.
+- **Bronze** merges provider records by key. The price loader can recover a missing Nifty 50 close from the official NSE index file for the same date.
+- **Silver** cleans and deduplicates rows, scores news sentiment and joins delivery data. Missing NSE equity closes can use the matching EQ bhavcopy for the same symbol and date within the day's trading range. `close_source` records the source. Missing closes remain null when no valid match exists.
+- **Gold** contains technical indicators, delivery spikes, returns versus the Nifty, sentiment and portfolio summaries. Predictions require training.
+- **QA** reports duplicate keys, missing closes, implausible prices and tracked tickers absent from the latest session. A successful job can still report gaps. Check **Runs** before treating a session as complete.
 
 ### Warehouse layout
 
@@ -42,7 +66,7 @@ delta_warehouse/
 
 ### Data sources and API keys
 
-Every source the pipeline uses is **free and needs no key**: yfinance, nselib (NSE), mftool (AMFI), Economic Times / Moneycontrol RSS and Google News RSS. `NEWSAPI_KEY` and `FMP_KEY` are optional; leave them empty until you have them. A key added later is picked up on the next run, and the **Check data sources** job (or `python -m scripts.check_sources`) shows each source as OK, FAIL or SKIP. Which APIs are free or paid, and how to get them: [`docs/NEW_PLAN_02_DATA_APIS.md`](docs/NEW_PLAN_02_DATA_APIS.md).
+The default pipeline needs no API key. `NEWSAPI_KEY` and `FMP_KEY` enable optional providers. After editing the deployment environment, rerun `docker compose up -d` from `deploy/casaos` so the containers receive the new values. Run **Check data sources** (or `python -m scripts.check_sources`) to see OK, FAIL or SKIP for each source. A rate limit or unavailable provider can leave partial coverage. Which APIs are free or paid, and how to get them: [`docs/NEW_PLAN_02_DATA_APIS.md`](docs/NEW_PLAN_02_DATA_APIS.md).
 
 ---
 
@@ -258,27 +282,12 @@ The full server plan, with sizing and design notes: [`docs/NEW_PLAN_01_SPARK_ON_
 
 The same [`deploy/casaos/docker-compose.yml`](deploy/casaos/docker-compose.yml) runs anywhere Docker does. Only the `.env` differs.
 
-### Windows (Docker Desktop): the i9-9980HK / 32 GB laptop
+### Windows with Docker Desktop
 
-1. **Give Docker Desktop enough of the laptop.** Its default of about 2 GB is too little for Spark. Go to Docker Desktop → **Settings** → **Resources** → **Advanced** and set **Memory 20 GB**, **CPUs 12**, **Swap 4 GB**, then click **Apply & restart**. That leaves about 12 GB and 4 threads for Windows, your editor and a browser. Check it with `docker info --format "{{.NCPU}} CPUs, {{.MemTotal}} bytes"`.
-2. **Create the warehouse, notebook and config folders and the settings file:**
+Follow the [Docker quick start](#docker-quick-start) for the Windows template and first run. Check the resources available to Spark with `docker info --format "{{.NCPU}} CPUs, {{.MemTotal}} bytes"`. See [Resources and sizing](#resources-and-sizing) to choose a profile. Leave memory for Windows and other applications.
 
-   ```powershell
-   mkdir C:\FinAiMine\delta_warehouse, C:\FinAiMine\notebooks, C:\FinAiMine\config
-   cd deploy\casaos
-   copy .env.windows.example .env
-   notepad .env      # JOBRUNNER_USERNAME, JOBRUNNER_PASSWORD (12+ characters) and JOBRUNNER_SECRET_KEY (32+)
-   ```
-3. **Build and start:**
+The Windows template uses these storage locations. Run the Compose commands below from `deploy/casaos`.
 
-   ```powershell
-   docker compose build
-   docker compose up -d
-   docker compose ps    # after a minute, all five services show "healthy"
-   ```
-4. Open **http://localhost:8090** and log in with `JOBRUNNER_USERNAME` and `JOBRUNNER_PASSWORD`, then follow [First run](#3-first-run-both-routes).
-
-Where the data goes:
 - **Your notebooks** go in `C:\FinAiMine\notebooks`, so you can open, copy and back them up from Windows Explorer.
 - **The Delta tables** go in `C:\FinAiMine\delta_warehouse`, so Windows tools can read them. To read them from notebooks, point this repo's own `.env` at that folder: `DELTA_WAREHOUSE_PATH=C:/FinAiMine/delta_warehouse`. Don't run the `.venv` pipeline against that folder while Docker is writing to it.
 - **Job history, logs and the writer lock** stay in the `finaimine_finaimine-state` Docker volume. SQLite and file locks are unreliable on Windows-folder mounts.
@@ -290,9 +299,10 @@ Stop the stack with `docker compose stop`; your data stays.
 
 ```bash
 cd deploy/casaos
-cp .env.example .env
+cp -n .env.example .env
 nano .env
-docker compose build && docker compose up -d
+# Apply the settings below before starting the stack.
+docker compose up -d --build --wait
 ```
 
 In `.env`, set:
@@ -316,11 +326,21 @@ The full platform runs three containerised parts on one shared Docker network (`
 | **Platform UI** | `FinAiMine-UI/deploy/docker-compose.yml` | `finaimine-ui` | **5173** (host) → **8080** (nginx) | Joins external `finaimine-net`; serves the web app |
 | **Ollama** | Host machine (not in a container) | — | **11434** | Local LLM on the host GPU |
 
-**Start order.** Bring up this stack first so `finaimine-net` and the named volumes exist, then start the API, then the UI (each from its deploy folder):
+### Connect all seven containers
 
-1. **Data stack** (`FinAiMine-Data/deploy/casaos`): `docker compose up -d --build` (or build the image over SSH and start the FinAiMine app in CasaOS for Route A).
-2. **FinAiMine-AI** (`FinAiMine-AI/deploy`): `docker compose up -d --build`.
-3. **FinAiMine-UI** (`FinAiMine-UI/deploy`): `docker compose up -d --build`.
+The browser calls the API for data and the workspace for sign-in. Only the API reads the shared Delta tables on behalf of the UI. Ollama runs on the host, outside Docker.
+
+1. Complete the [Data quick start](#docker-quick-start). Start Ollama on the host and run `ollama pull qwen3.5:9b`.
+2. In **FinAiMine-AI**, copy `deploy/.env.example` to `deploy/.env` once. Copy **both** `FINAIMINE_WAREHOUSE_DIR` and `FINAIMINE_CONFIG_DIR` from Data's `deploy/casaos/.env`, including blank values for named volumes. Keep `WORKSPACE_URL=http://finaimine-jobs:8090` and set `UI_ORIGINS=http://localhost:5173`.
+3. In **FinAiMine-UI**, copy `deploy/.env.example` to `deploy/.env` once. For local use keep the browser URLs `http://localhost:8000` and `http://localhost:8090`.
+4. With all three repos cloned side by side, run from their **parent directory** after Data is healthy.
+
+   ```sh
+   docker compose -f FinAiMine-AI/deploy/docker-compose.yml up -d --build --wait
+   docker compose -f FinAiMine-UI/deploy/docker-compose.yml up -d --build --wait
+   ```
+
+5. Check [API health](http://localhost:8000/api/health), open [Markets](http://localhost:5173) and sign in. Compare the NSE close date and stock coverage with the last successful run. In [Assistant](http://localhost:5173/assistant), ask “Which tracked stocks gained in the latest session?” and check the sources.
 
 **One host name and shared login.** Set `JOBRUNNER_RETURN_ORIGINS` in `deploy/casaos/.env` (or in the CasaOS app settings for Route A) to the platform UI's address:
 - Windows: `JOBRUNNER_RETURN_ORIGINS=http://localhost:5173`
@@ -328,7 +348,7 @@ The full platform runs three containerised parts on one shared Docker network (`
 
 Reach all three services — the UI (`:5173`), FinAiMine-AI (`:8000`) and the workspace (`:8090`) — at **one host name** (for example `localhost` on Windows or `casaos.local` on the server; never mix `localhost` with `127.0.0.1` or a LAN IP). The workspace's `finaimine_session` cookie is scoped to that host name, and `/login?next=` refuses any origin not in `JOBRUNNER_RETURN_ORIGINS`.
 
-See [`FinAiMine-AI/README.md`](../FinAiMine-AI/README.md) and [`FinAiMine-UI/README.md`](../FinAiMine-UI/README.md) for their own settings and deploy instructions, and [`docs/NEW_PLAN_09_PLATFORM_CONTAINERS.md`](docs/NEW_PLAN_09_PLATFORM_CONTAINERS.md) for the plan.
+See [API deployment](https://github.com/AlexLX4773H/FinAiMine-AI#run-in-docker) and [UI deployment](https://github.com/AlexLX4773H/FinAiMine-UI#run-in-docker) for their own settings and deploy instructions, and [`docs/NEW_PLAN_09_PLATFORM_CONTAINERS.md`](docs/NEW_PLAN_09_PLATFORM_CONTAINERS.md) for the plan.
 
 ---
 
