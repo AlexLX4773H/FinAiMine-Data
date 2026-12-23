@@ -1,5 +1,6 @@
 """Dedicated tests for jobrunner.tracking and the v4 tracking_requests migration."""
 
+import hmac
 import json
 import os
 import re
@@ -7,11 +8,14 @@ import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 
+import pyarrow as pa
 import pytest
+from deltalake import DeltaTable, write_deltalake
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.middleware.sessions import SessionMiddleware
 
+from config import settings as cfg
 from config import store
 from jobrunner import db as db_module
 from jobrunner import tokens, tracking
@@ -699,7 +703,6 @@ def test_workspace_adds_new_ticker_after_invalid_universe_is_repaired(client_as,
 
 
 def test_delta_migration_retry_keeps_identity_and_timestamps(tmp_path, monkeypatch):
-    from deltalake import DeltaTable
 
     path = tmp_path / "v4.db"
     with sqlite3.connect(path) as conn:
@@ -733,7 +736,6 @@ def test_delta_migration_retry_keeps_identity_and_timestamps(tmp_path, monkeypat
 
 def test_concurrent_delta_requests_and_no_change_refresh(db):
     from concurrent.futures import ThreadPoolExecutor
-    from deltalake import DeltaTable
 
     def insert(user):
         return db.upsert_tracking_request(user, "TCS.NS", "TCS", "NSE", "EQUITY",
@@ -746,3 +748,332 @@ def test_concurrent_delta_requests_and_no_change_refresh(db):
     _write_universe_raw(_make_universe())
     tracking.workspace_requests(db, store.root())
     assert DeltaTable(str(db.tracking_path)).version() == version
+
+
+# ------------------------------------------------------------------ bulk actions, review status & sorting
+def test_bulk_enable_stocks_and_fund_atomically_and_clears_review_status(
+    client_as, fake_yahoo, post_with_csrf, db,
+):
+
+    _, quotes = fake_yahoo
+    quotes["SWIGGY.NS"] = [{"symbol": "SWIGGY.NS", "quoteType": "EQUITY", "longname": "Swiggy"}]
+    quotes["INFY.NS"] = [{"symbol": "INFY.NS", "quoteType": "EQUITY", "longname": "Infosys"}]
+    quotes["0P0000XV6G.BO"] = [{"symbol": "0P0000XV6G.BO", "quoteType": "MUTUALFUND", "longname": "Parag Parikh"}]
+
+    reader = client_as("reader")
+    writer = client_as("writer")
+    contributor = client_as("contributor")
+    _write_universe_raw(_make_universe(
+        {"ticker": "TCS.NS", "enabled": True},
+        {"ticker": "INFY.NS", "name": "Infosys Limited", "enabled": False},
+    ))
+
+    for user in (reader, writer):
+        assert user.post("/api/tracking/requests", json={"symbol": "SWIGGY.NS"}, headers=JSON_CSRF).status_code == 201
+    assert reader.post("/api/tracking/requests", json={"symbol": "INFY.NS"}, headers=JSON_CSRF).status_code == 201
+    assert reader.post("/api/tracking/requests", json={"symbol": "0P0000XV6G.BO"}, headers=JSON_CSRF).status_code == 201
+
+    assert post_with_csrf(
+        contributor, "/tracking-requests/bulk", {"action": "hold", "symbols": ["SWIGGY.NS"]},
+    ).status_code == 303
+    assert post_with_csrf(
+        contributor, "/tracking-requests/bulk", {"action": "reject", "symbols": ["INFY.NS"]},
+    ).status_code == 303
+
+    # Persistent review status visible to existing requesters and inherited by new requesters.
+    reader_rows = {r["symbol"]: r for r in reader.get("/api/tracking/requests").json()}
+    assert reader_rows["SWIGGY.NS"]["review_status"] == "on_hold"
+    assert reader_rows["SWIGGY.NS"]["reviewed_at"]
+    assert reader_rows["INFY.NS"]["review_status"] == "rejected"
+    assert reader_rows["INFY.NS"]["reviewed_at"]
+    assert reader_rows["0P0000XV6G.BO"]["review_status"] is None
+
+    eve_req = writer.post("/api/tracking/requests", json={"symbol": "INFY.NS"}, headers=JSON_CSRF).json()
+    assert eve_req["review_status"] == "rejected"
+    assert eve_req["reviewed_at"] == reader_rows["INFY.NS"]["reviewed_at"]
+
+    page = contributor.get("/tracking-requests").text
+    assert 'id="tracking-bulk-form"' in page
+    assert 'form="tracking-bulk-form"' in page
+    assert "On hold" in page and "Rejected" in page and "Pending" in page
+    assert "Enable all" in page and "Reject all" in page
+    assert 'aria-label="Enable SWIGGY.NS"' in page  # held row remains individually reconsidable
+    assert 'aria-label="Enable INFY.NS"' in page  # rejected row remains individually reconsidable
+    main_html = page.split("<main", 1)[1]
+    assert "reader1" not in page and "writer1" not in page and "contributor1" not in main_html
+
+    # Reconsider held + rejected + pending fund together in one atomic universe.json save.
+    resp = post_with_csrf(contributor, "/tracking-requests/bulk", {
+        "action": "enable",
+        "symbols": ["SWIGGY.NS", "INFY.NS", "0P0000XV6G.BO"],
+        "scheme_code:0P0000XV6G.BO": "123456",
+    })
+    assert resp.status_code == 303
+    notice_page = contributor.get(resp.headers["location"]).text
+    assert "Enabled 3 symbols in the ingestion universe." in notice_page
+    assert len(store.list_history("universe")) == 1
+
+    saved = json.loads(store.read_text("universe")[0])
+    assert saved["stocks"] == [
+        {"ticker": "TCS.NS", "enabled": True},
+        {"ticker": "INFY.NS", "name": "Infosys Limited", "enabled": True},
+        {"ticker": "SWIGGY.NS", "name": "Swiggy", "enabled": True},
+    ]
+    assert saved["mutual_funds"] == [
+        {"scheme_code": "123456", "name": "Parag Parikh", "yahoo_symbol": "0P0000XV6G.BO", "enabled": True},
+    ]
+
+    delta_rows = DeltaTable(str(db.tracking_path)).to_pyarrow_dataset().to_table().to_pylist()
+    assert all("username" not in row for row in delta_rows)
+    for user in (reader, writer):
+        rows = {r["symbol"]: r for r in user.get("/api/tracking/requests").json()}
+        assert all(r["configured"] and r["review_status"] is None and r["reviewed_at"] is None for r in rows.values())
+
+    # Repeating bulk enable is idempotent and writes no extra history entry.
+    repeat = post_with_csrf(contributor, "/tracking-requests/bulk", {
+        "action": "enable",
+        "symbols": ["SWIGGY.NS", "INFY.NS", "0P0000XV6G.BO"],
+    })
+    assert repeat.status_code == 303
+    assert "3 symbols were already enabled" in contributor.get(repeat.headers["location"]).text
+    assert len(store.list_history("universe")) == 1
+
+
+def test_bulk_enable_validates_entire_batch_before_mutation(client_as, post_with_csrf, db, monkeypatch):
+    contributor = client_as("contributor")
+    db.upsert_tracking_request("alice", "SWIGGY.NS", "Swiggy", "NSE", "EQUITY",
+                               "2026-12-20T10:00:00+00:00", False, None, None)
+    db.upsert_tracking_request("alice", "0P0000AAA1.BO", "Fund One", "BSE", "MUTUALFUND",
+                               "2026-12-21T10:00:00+00:00", False, None, None)
+    db.upsert_tracking_request("alice", "0P0000BBB2.BO", "Fund Two", "BSE", "MUTUALFUND",
+                               "2026-12-22T10:00:00+00:00", False, None, None)
+    _write_universe_raw(_make_universe(mutual_funds=[{"scheme_code": "111111", "yahoo_symbol": "OTHER.BO"}]))
+
+    # Missing AMFI code for Fund Two blocks the entire batch and preserves selection + Fund One code.
+    missing_resp = post_with_csrf(contributor, "/tracking-requests/bulk", {
+        "action": "enable",
+        "symbols": ["SWIGGY.NS", "0P0000AAA1.BO", "0P0000BBB2.BO"],
+        "scheme_code:0P0000AAA1.BO": "222222",
+    })
+    assert missing_resp.status_code == 400
+    assert "No changes were made" in missing_resp.text and "0P0000BBB2.BO" in missing_resp.text
+    assert 'value="222222"' in missing_resp.text
+    assert 'value="SWIGGY.NS"' in missing_resp.text and "checked" in missing_resp.text
+    assert store.list_history("universe") == []
+    assert store.tracked_tickers() == []
+
+    # Duplicate AMFI scheme code inside the same batch fails before writing universe.json.
+    dup_resp = post_with_csrf(contributor, "/tracking-requests/bulk", {
+        "action": "enable",
+        "symbols": ["SWIGGY.NS", "0P0000AAA1.BO", "0P0000BBB2.BO"],
+        "scheme_code:0P0000AAA1.BO": "222222",
+        "scheme_code:0P0000BBB2.BO": "222222",
+    })
+    assert dup_resp.status_code == 400
+    assert "already mapped to 0P0000AAA1.BO" in dup_resp.text
+    assert store.list_history("universe") == []
+    assert store.tracked_tickers() == []
+
+    # Conflicting AMFI code already mapped to OTHER.BO fails atomically.
+    conflict_resp = post_with_csrf(contributor, "/tracking-requests/bulk", {
+        "action": "enable",
+        "symbols": ["SWIGGY.NS", "0P0000AAA1.BO"],
+        "scheme_code:0P0000AAA1.BO": "111111",
+    })
+    assert conflict_resp.status_code == 400
+    assert "OTHER.BO" in conflict_resp.text
+    assert store.list_history("universe") == []
+    assert store.tracked_tickers() == []
+
+    # Concurrent universe edit causes 409 with zero Delta update.
+    save_text = store.save_text
+
+    def concurrent_save(name, text, **kwargs):
+        edited = _make_universe(
+            {"ticker": "TCS.NS"},
+            mutual_funds=[{"scheme_code": "111111", "yahoo_symbol": "OTHER.BO"}],
+        )
+        save_text(name, json.dumps(edited), if_match=kwargs["if_match"], who="other")
+        return save_text(name, text, **kwargs)
+
+    monkeypatch.setattr(store, "save_text", concurrent_save)
+    stale = post_with_csrf(contributor, "/tracking-requests/bulk", {
+        "action": "enable", "symbols": ["SWIGGY.NS"],
+    })
+    assert stale.status_code == 409
+    assert store.tracked_tickers() == ["TCS.NS"]
+    assert not db.get_tracking_request("alice", "SWIGGY.NS").configured
+
+
+def test_bulk_reject_hold_persist_reconsider_and_protect_enabled(client_as, post_with_csrf, db):
+
+    contributor = client_as("contributor")
+    db.upsert_tracking_request("alice", "TCS.NS", "TCS", "NSE", "EQUITY",
+                               "2026-12-20T10:00:00+00:00", True, "2026-12-20T11:00:00+00:00", None)
+    db.upsert_tracking_request("alice", "INFY.NS", "Infosys", "NSE", "EQUITY",
+                               "2026-12-21T10:00:00+00:00", False, None, None)
+    db.upsert_tracking_request("alice", "WIPRO.NS", "Wipro", "NSE", "EQUITY",
+                               "2026-12-22T10:00:00+00:00", False, None, None)
+    _write_universe_raw(_make_universe({"ticker": "TCS.NS", "enabled": True}))
+
+    # Enabled checkbox is disabled in the UI.
+    page = contributor.get("/tracking-requests").text
+    assert 'aria-label="TCS.NS is already enabled"' in page
+    assert 'aria-label="Select INFY.NS"' in page
+
+    # Mixed batch with an enabled symbol fails with 409 and mutates nothing.
+    version_before = DeltaTable(str(db.tracking_path)).version()
+    for action, label in (("reject", "Cannot reject enabled symbols"), ("hold", "Cannot put enabled symbols on hold")):
+        resp = post_with_csrf(contributor, "/tracking-requests/bulk", {
+            "action": action, "symbols": ["TCS.NS", "INFY.NS"],
+        })
+        assert resp.status_code == 409 and label in resp.text and "TCS.NS" in resp.text
+    assert DeltaTable(str(db.tracking_path)).version() == version_before
+    assert db.get_tracking_request("alice", "INFY.NS").review_status is None
+    assert store.tracked_tickers() == ["TCS.NS"]
+
+    # Hold two pending requests -> single Delta commit, universe untouched.
+    hold = post_with_csrf(contributor, "/tracking-requests/bulk", {
+        "action": "hold", "symbols": ["INFY.NS", "WIPRO.NS"],
+    })
+    assert hold.status_code == 303
+    assert "Put 2 symbols on hold." in contributor.get(hold.headers["location"]).text
+    assert store.list_history("universe") == []
+    held_version = DeltaTable(str(db.tracking_path)).version()
+    assert held_version == version_before + 1
+    first_held_at = db.get_tracking_request("alice", "INFY.NS").reviewed_at
+    assert first_held_at is not None
+
+    # Repeat hold is idempotent: preserves timestamp and creates no new Delta commit.
+    repeat = post_with_csrf(contributor, "/tracking-requests/bulk", {
+        "action": "hold", "symbols": ["INFY.NS"],
+    })
+    assert repeat.status_code == 303
+    assert "1 symbol was already on hold." in contributor.get(repeat.headers["location"]).text
+    assert DeltaTable(str(db.tracking_path)).version() == held_version
+    assert db.get_tracking_request("alice", "INFY.NS").reviewed_at == first_held_at
+
+    # Corrupt universe fails closed for reject/hold while preserving persistent On hold status in page.
+    (store.root() / "universe.json").write_text("{broken", encoding="utf-8")
+    unavailable = post_with_csrf(contributor, "/tracking-requests/bulk", {
+        "action": "reject", "symbols": ["INFY.NS"],
+    })
+    assert unavailable.status_code == 409
+    assert db.get_tracking_request("alice", "INFY.NS").review_status == "on_hold"
+    unavail_html = contributor.get("/tracking-requests").text
+    assert "Unavailable" in unavail_html and "On hold" in unavail_html
+
+    # Restore universe, reconsider On hold -> Rejected -> Enabled individually.
+    _write_universe_raw(_make_universe({"ticker": "TCS.NS", "enabled": True}))
+    rej = post_with_csrf(contributor, "/tracking-requests/bulk", {
+        "action": "reject", "symbols": ["INFY.NS"],
+    })
+    assert rej.status_code == 303
+    assert "Marked 1 symbol as rejected." in contributor.get(rej.headers["location"]).text
+    assert db.get_tracking_request("alice", "INFY.NS").review_status == "rejected"
+
+    enable = post_with_csrf(contributor, "/tracking-requests/INFY.NS/enable")
+    assert enable.status_code == 303
+    infy = db.get_tracking_request("alice", "INFY.NS")
+    assert infy.configured is True and infy.review_status is None and infy.reviewed_at is None
+
+    # Out-of-band enable in universe.json also clears stale review_status on refresh.
+    _save_universe(_make_universe({"ticker": "TCS.NS", "enabled": True},
+                                  {"ticker": "INFY.NS", "enabled": True},
+                                  {"ticker": "WIPRO.NS", "enabled": True}))
+    tracking.workspace_requests(db, store.root())
+    wipro = db.get_tracking_request("alice", "WIPRO.NS")
+    assert wipro.configured is True and wipro.review_status is None and wipro.reviewed_at is None
+
+
+def test_bulk_access_controls_csrf_origin_and_validation(client_as, post_with_csrf, db):
+    reader = client_as("reader")
+    writer = client_as("writer")
+    contributor = client_as("contributor")
+    db.upsert_tracking_request("alice", "INFY.NS", "Infosys", "NSE", "EQUITY",
+                               "2026-12-21T10:00:00+00:00", False, None, None)
+    _write_universe_raw(_make_universe())
+
+    reader_page = reader.get("/tracking-requests").text
+    assert 'id="tracking-bulk-form"' not in reader_page
+    assert 'data-sortable' in reader_page
+    assert post_with_csrf(reader, "/tracking-requests/bulk", {"action": "reject", "symbols": ["INFY.NS"]}).status_code == 403
+    assert post_with_csrf(writer, "/tracking-requests/bulk", {"action": "hold", "symbols": ["INFY.NS"]}).status_code == 403
+    assert contributor.post("/tracking-requests/bulk", data={"action": "reject", "symbols": ["INFY.NS"]}).status_code == 403
+    assert contributor.post(
+        "/tracking-requests/bulk",
+        data={"action": "reject", "symbols": ["INFY.NS"]},
+        headers={"X-CSRF-Token": contributor.csrf, "Origin": "http://evil.example"},
+    ).status_code == 403
+
+    assert post_with_csrf(contributor, "/tracking-requests/bulk", {"action": "delete", "symbols": ["INFY.NS"]}).status_code == 400
+    assert post_with_csrf(contributor, "/tracking-requests/bulk", {"action": "reject"}).status_code == 400
+    assert post_with_csrf(contributor, "/tracking-requests/bulk", {"action": "reject", "symbols": ["bad sym"]}).status_code == 400
+    assert post_with_csrf(contributor, "/tracking-requests/bulk", {"action": "reject", "symbols": ["UNKNOWN.NS"]}).status_code == 404
+    assert db.get_tracking_request("alice", "INFY.NS").review_status is None
+
+
+def test_legacy_nine_column_delta_table_evolves_cleanly(tmp_path, monkeypatch, client_as, post_with_csrf):
+
+    legacy_path = tmp_path / "legacy_wh" / "operations" / "tracking_requests"
+    monkeypatch.setattr(cfg, "TRACKING_REQUESTS_PATH", legacy_path)
+    legacy_schema = pa.schema([
+        ("request_id", pa.string()), ("symbol", pa.string()), ("name", pa.string()),
+        ("exchange", pa.string()), ("type", pa.string()), ("requested_at", pa.string()),
+        ("configured", pa.bool_()), ("configured_at", pa.string()), ("last_checked_at", pa.string()),
+    ])
+    db = Db(tmp_path / "legacy.db")
+    with sqlite3.connect(db.path) as conn:
+        conn.executescript(SCHEMA + "".join(MIGRATIONS[i] for i in range(1, 6)))
+        conn.execute("PRAGMA user_version = 5")
+        secret = conn.execute("SELECT secret FROM tracking_identity WHERE id=1").fetchone()[0]
+        conn.execute("DROP TABLE tracking_requests")
+    req_id = hmac.digest(secret, b"alice\0INFY.NS", "sha256").hex()
+    write_deltalake(str(legacy_path), pa.Table.from_pylist([{
+        "request_id": req_id, "symbol": "INFY.NS", "name": "Infosys", "exchange": "NSE",
+        "type": "EQUITY", "requested_at": "2026-12-21T10:00:00+00:00",
+        "configured": False, "configured_at": None, "last_checked_at": "2026-12-21T10:00:00+00:00",
+    }], schema=legacy_schema), mode="error")
+
+    db.init()
+    _write_universe_raw(_make_universe())
+    v0 = DeltaTable(str(legacy_path)).version()
+    rows, _, _, avail = tracking.workspace_requests(db, store.root())
+    assert avail and rows[0].review_status is None and rows[0].reviewed_at is None
+    assert DeltaTable(str(legacy_path)).version() == v0
+
+    changed, total = tracking.review_requested_symbols(db, store.root(), rows, status="on_hold")
+    assert (changed, total) == (1, 1)
+    assert DeltaTable(str(legacy_path)).version() == v0 + 1
+    assert db.get_tracking_request("alice", "INFY.NS").review_status == "on_hold"
+
+
+def test_tracking_page_sort_attributes_for_numeric_date_and_status(client_as, db):
+    contributor = client_as("contributor")
+    for user in ("u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8", "u9", "u10"):
+        db.upsert_tracking_request(user, "TEN.NS", "Ten Corp", "NSE", "EQUITY",
+                                   "2026-12-23T12:00:00+05:30", False, None, None)  # 06:30:00Z
+    for user in ("u1", "u2"):
+        db.upsert_tracking_request(user, "TWO.NS", "Two Corp", "", "ETF",
+                                   "2026-12-23T08:00:00+00:00", False, None, None)  # 08:00:00Z (later!)
+    db.upsert_tracking_request("u1", "HOLD.NS", "Hold Corp", "BSE", "EQUITY",
+                               "2026-12-22T10:00:00+00:00", False, None, None)
+    db.upsert_tracking_request("u1", "REJ.NS", "Reject Corp", "BSE", "EQUITY",
+                               "2026-12-21T10:00:00+00:00", False, None, None)
+    db.upsert_tracking_request("u1", "DONE.NS", "Done Corp", "NSE", "EQUITY",
+                               "2026-12-20T10:00:00+00:00", True, "2026-12-20T11:00:00+00:00", None)
+    db.set_tracking_review_status(["HOLD.NS"], "on_hold", "2026-12-22T12:00:00+00:00")
+    db.set_tracking_review_status(["REJ.NS"], "rejected", "2026-12-21T12:00:00+00:00")
+    _write_universe_raw(_make_universe({"ticker": "DONE.NS", "enabled": True}))
+
+    html = contributor.get("/tracking-requests").text
+    assert 'id="tracking-table" class="table tracking-table" data-sortable' in html
+    assert '<th scope="col" class="num" data-col-type="int">Requests</th>' in html
+    assert 'data-sort="10"' in html and 'data-sort="2"' in html and 'data-sort="1"' in html
+    # +05:30 normalized to UTC so 12:00+05:30 (06:30Z) sorts before 08:00Z.
+    assert 'data-sort="2026-12-23T06:30:00.000000Z"' in html
+    assert 'data-sort="2026-12-23T08:00:00.000000Z"' in html
+    assert 'data-sort="" data-sort-null="1"' in html
+    for key in ("0:Pending", "1:On hold", "2:Rejected", "3:Enabled"):
+        assert f'data-sort="{key}"' in html
+    assert html.count("data-nosort") == 2  # checkbox and Action columns only

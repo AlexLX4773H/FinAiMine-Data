@@ -32,11 +32,33 @@ CSRF_HEADER_VALUE = "FinAiMine"
 SEARCH_MAX_RESULTS = 20
 MAX_QUERY_LENGTH = 80
 MAX_REQUEST_BODY_BYTES = 4096
+MAX_BULK_SYMBOLS = 500
 # store.save_text writes the .history snapshot immediately before replacing universe.json,
 # so a small tolerance separates normal atomic saves from later out-of-band (e.g. SMB) edits.
 SAVE_MTIME_SKEW_S = 5.0
 FUTURE_MTIME_SKEW_S = 2.0
 _MEMBERSHIP_LOCK = threading.Lock()
+
+
+class BatchValidationError(ValueError):
+    """Raised before any batch mutation when one or more selected items fail validation."""
+
+    def __init__(self, errors: List[str]):
+        self.errors = errors
+        super().__init__("No changes were made. " + " ".join(errors))
+
+
+class EnabledSymbolProtectedError(ValueError):
+    """Raised when a reject/hold request targets a symbol currently enabled in universe.json."""
+
+    def __init__(self, symbols: List[str], status: str):
+        self.symbols = symbols
+        self.status = status
+        prefix = "Cannot reject enabled symbols" if status == "rejected" else "Cannot put enabled symbols on hold"
+        super().__init__(
+            f"{prefix}: {', '.join(symbols)}. "
+            "No changes were made; enabled symbols are protected from accidental disable."
+        )
 
 
 def _utc_now() -> datetime:
@@ -324,14 +346,18 @@ def _row_out(
     *,
     use_override: bool = False,
 ) -> Dict[str, Any]:
+    effective_configured = row.configured if not use_override else bool(configured)
+    effective_configured_at = row.configured_at if not use_override else configured_at
     return {
         "symbol": row.symbol,
         "name": row.name,
         "exchange": row.exchange,
         "type": row.type,
         "requested_at": row.requested_at,
-        "configured": row.configured if not use_override else bool(configured),
-        "configured_at": row.configured_at if not use_override else configured_at,
+        "configured": effective_configured,
+        "configured_at": effective_configured_at,
+        "review_status": None if effective_configured else row.review_status,
+        "reviewed_at": None if effective_configured else row.reviewed_at,
     }
 
 
@@ -347,7 +373,7 @@ def _refresh_membership(
 ) -> Dict[str, Tuple[bool, Optional[str]]]:
     now_dt = _utc_now()
     now_iso = _iso_seconds(now_dt)
-    prev_states = db.get_symbol_tracking_states(symbols)
+    prev_states, has_review = db.get_symbol_tracking_refresh_states(symbols)
     resolved: Dict[str, Tuple[bool, Optional[str]]] = {}
     updates: List[Tuple[str, bool, Optional[str], str]] = []
     for symbol in symbols:
@@ -355,7 +381,11 @@ def _refresh_membership(
         prev_cfg, prev_cfg_at, prev_chk = prev if prev is not None else (None, None, None)
         cfg_now, cfg_at_now = _resolve_symbol_membership(symbol, prev_cfg, prev_cfg_at, prev_chk, snapshot, now_dt)
         resolved[symbol] = (cfg_now, cfg_at_now)
-        if snapshot.valid and (prev is None or (cfg_now, cfg_at_now) != (prev_cfg, prev_cfg_at)):
+        if snapshot.valid and (
+            prev is None
+            or (cfg_now, cfg_at_now) != (prev_cfg, prev_cfg_at)
+            or (cfg_now and symbol in has_review)
+        ):
             updates.append((symbol, cfg_now, cfg_at_now, now_iso))
     db.update_tracking_membership(updates)
     return resolved
@@ -419,6 +449,72 @@ def enable_requested_symbol(db: Db, root: Path, row: RequestedSymbol, *, who: st
                 if_match=etag, who=who, root_path=root,
             )
         _refresh_membership(db, [row.symbol], _load_universe_snapshot(root))
+
+
+def enable_requested_symbols(
+    db: Db,
+    root: Path,
+    rows: List[RequestedSymbol],
+    *,
+    who: str,
+    scheme_codes: Mapping[str, str],
+) -> Tuple[int, int]:
+    """Validate and enable a batch of requested symbols in one atomic universe.json save.
+
+    Returns (changed_count, total_count). Raises BatchValidationError before mutating anything.
+    """
+    with _MEMBERSHIP_LOCK:
+        text, etag = store.read_text("universe", root_path=root)
+        current_universe = store.validate_text("universe", text)
+        data = json.loads(text)
+        errors: List[str] = []
+        changed_count = 0
+        for row in rows:
+            candidate_data = json.loads(json.dumps(data))
+            try:
+                changed = _enable_entry(candidate_data, current_universe, row, scheme_codes.get(row.symbol, "").strip())
+                if changed:
+                    current_universe = store.validate_text("universe", json.dumps(candidate_data))
+                    data = candidate_data
+                    changed_count += 1
+            except (ConfigError, ValueError) as exc:
+                errors.append(f"{row.symbol}: {exc}")
+        if errors:
+            raise BatchValidationError(errors)
+        if changed_count > 0:
+            store.save_text(
+                "universe", json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                if_match=etag, who=who, root_path=root,
+            )
+        _refresh_membership(db, [row.symbol for row in rows], _load_universe_snapshot(root))
+        return changed_count, len(rows)
+
+
+def review_requested_symbols(
+    db: Db,
+    root: Path,
+    rows: List[RequestedSymbol],
+    *,
+    status: str,
+) -> Tuple[int, int]:
+    """Persist rejected/on_hold status for non-enabled symbols in one atomic Delta commit.
+
+    Never modifies universe.json. Fails closed if the universe cannot be read or any symbol is enabled.
+    """
+    if status not in {"rejected", "on_hold"}:
+        raise ValueError("Unsupported review action.")
+    with _MEMBERSHIP_LOCK:
+        snapshot = _load_universe_snapshot(root)
+        if not snapshot.exists or not snapshot.valid:
+            raise FileNotFoundError("The universe file is unavailable.")
+        enabled = [row.symbol for row in rows if row.symbol in snapshot.enabled_symbols]
+        if enabled:
+            raise EnabledSymbolProtectedError(enabled, status)
+        now_iso = _iso_seconds(_utc_now())
+        changed = db.set_tracking_review_status(
+            [row.symbol for row in rows], status, now_iso, last_checked_at=now_iso,
+        )
+        return changed, len(rows)
 
 
 # ------------------------------------------------------------------ routes

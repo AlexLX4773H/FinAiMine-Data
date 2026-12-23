@@ -1,36 +1,305 @@
 """Review workspace-wide requests and enable instruments for ingestion."""
 
 import logging
+from datetime import datetime, timezone
+from typing import Dict, List, Mapping, Optional, Set
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
+from starlette.concurrency import run_in_threadpool
 
 from config.store import ConfigError, StaleError
 from jobrunner.auth import origin_allowed
 from jobrunner.pages import Web
-from jobrunner.tracking import SYMBOL_RE, config_root, enable_requested_symbol, workspace_requests
+from jobrunner.tracking import (
+    BatchValidationError,
+    EnabledSymbolProtectedError,
+    MAX_BULK_SYMBOLS,
+    SYMBOL_RE,
+    config_root,
+    enable_requested_symbol,
+    enable_requested_symbols,
+    review_requested_symbols,
+    workspace_requests,
+)
 
 logger = logging.getLogger(__name__)
 
+_TYPE_LABELS = {"EQUITY": "Stock", "ETF": "ETF", "MUTUALFUND": "Mutual fund"}
+_BULK_ACTIONS = {"enable", "reject", "hold"}
+
+
+def _sort_time(iso: Optional[str]) -> str:
+    if not iso:
+        return ""
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError:
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _parse_count(raw: str) -> int:
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    return value if 0 <= value <= MAX_BULK_SYMBOLS else 0
+
+
+def _plural_symbols(count: int) -> str:
+    return "1 symbol" if count == 1 else f"{count} symbols"
+
+
+def _bulk_notice(bulk: str, count_raw: str, unchanged_raw: str) -> str:
+    count = _parse_count(count_raw)
+    unchanged = _parse_count(unchanged_raw)
+    if bulk == "enabled":
+        if count > 0:
+            suffix = f" ({unchanged} already enabled)" if unchanged > 0 else ""
+            return f"Enabled {_plural_symbols(count)} in the ingestion universe{suffix}."
+        if unchanged > 0:
+            verb = "was" if unchanged == 1 else "were"
+            return f"{_plural_symbols(unchanged)} {verb} already enabled in the ingestion universe."
+    elif bulk == "rejected":
+        if count > 0:
+            suffix = f" ({unchanged} already rejected)" if unchanged > 0 else ""
+            return f"Marked {_plural_symbols(count)} as rejected{suffix}."
+        if unchanged > 0:
+            verb = "was" if unchanged == 1 else "were"
+            return f"{_plural_symbols(unchanged)} {verb} already rejected."
+    elif bulk == "on_hold":
+        if count > 0:
+            suffix = f" ({unchanged} already on hold)" if unchanged > 0 else ""
+            return f"Put {_plural_symbols(count)} on hold{suffix}."
+        if unchanged > 0:
+            verb = "was" if unchanged == 1 else "were"
+            return f"{_plural_symbols(unchanged)} {verb} already on hold."
+    return ""
+
+
+def _status_meta(row, configured: bool, configured_at: Optional[str], universe_available: bool) -> Dict[str, Optional[str]]:
+    if not universe_available:
+        return {
+            "label": "Unavailable",
+            "pill_class": "pill",
+            "sort_key": "4:Unavailable",
+            "timestamp": row.reviewed_at if row.review_status in {"on_hold", "rejected"} else None,
+            "review_label": "On hold" if row.review_status == "on_hold" else ("Rejected" if row.review_status == "rejected" else None),
+            "review_pill_class": "pill pill-hold" if row.review_status == "on_hold" else ("pill pill-off" if row.review_status == "rejected" else None),
+        }
+    if configured:
+        return {
+            "label": "Enabled",
+            "pill_class": "pill pill-on",
+            "sort_key": "3:Enabled",
+            "timestamp": configured_at,
+            "review_label": None,
+            "review_pill_class": None,
+        }
+    if row.review_status == "on_hold":
+        return {
+            "label": "On hold",
+            "pill_class": "pill pill-hold",
+            "sort_key": "1:On hold",
+            "timestamp": row.reviewed_at,
+            "review_label": None,
+            "review_pill_class": None,
+        }
+    if row.review_status == "rejected":
+        return {
+            "label": "Rejected",
+            "pill_class": "pill pill-off",
+            "sort_key": "2:Rejected",
+            "timestamp": row.reviewed_at,
+            "review_label": None,
+            "review_pill_class": None,
+        }
+    return {
+        "label": "Pending",
+        "pill_class": "pill",
+        "sort_key": "0:Pending",
+        "timestamp": None,
+        "review_label": None,
+        "review_pill_class": None,
+    }
+
 
 def register(app: FastAPI, web: Web) -> None:
-    def page(request: Request, status_code: int = 200, *, problem: str = "", enabled: str = ""):
+    def page(
+        request: Request,
+        status_code: int = 200,
+        *,
+        problem: str = "",
+        enabled: str = "",
+        bulk: str = "",
+        count: str = "",
+        unchanged: str = "",
+        selected_symbols: Optional[Set[str]] = None,
+        submitted_codes: Optional[Mapping[str, str]] = None,
+    ):
         rows, statuses, fund_codes, universe_available = workspace_requests(web.db, config_root(request))
         notice = ""
         if universe_available and enabled in statuses and statuses[enabled][0]:
             notice = f"{enabled} is enabled in the ingestion universe."
+        elif bulk:
+            notice = _bulk_notice(bulk, count, unchanged)
+        status_meta = {
+            row.symbol: _status_meta(row, statuses[row.symbol][0], statuses[row.symbol][1], universe_available)
+            for row in rows
+        }
         response = web.render(
             request, "tracking.html", status_code, active="/tracking-requests",
-            rows=rows, statuses=statuses, fund_codes=fund_codes, universe_available=universe_available,
-            problem=problem, notice=notice,
+            rows=rows, statuses=statuses, status_meta=status_meta, type_labels=_TYPE_LABELS,
+            fund_codes=fund_codes, universe_available=universe_available,
+            problem=problem, notice=notice, sort_time=_sort_time,
+            selected_symbols=selected_symbols or set(),
+            submitted_codes=submitted_codes or {},
         )
         response.headers["Cache-Control"] = "private, no-store"
         return response
 
     @app.get("/tracking-requests", dependencies=web.need("reader"))
-    def tracking_page(request: Request, enabled: str = ""):
-        return page(request, enabled=enabled)
+    def tracking_page(request: Request, enabled: str = "", bulk: str = "", count: str = "", unchanged: str = ""):
+        return page(request, enabled=enabled, bulk=bulk, count=count, unchanged=unchanged)
+
+    @app.post("/tracking-requests/bulk", dependencies=web.need("contributor", csrf=True))
+    async def bulk_action(request: Request):
+        if not origin_allowed(request):
+            raise HTTPException(status_code=403, detail="Origin not allowed.")
+        form = await request.form()
+        action = str(form.get("action", "")).strip().lower()
+        submitted_codes = {
+            k[len("scheme_code:"):]: str(v).strip()[:32]
+            for k, v in form.items()
+            if isinstance(k, str) and k.startswith("scheme_code:")
+        }
+        raw_symbols = [str(s).strip() for s in form.getlist("symbols")]
+        # Delta and universe.json I/O can wait on locks, so keep it off the event loop.
+        return await run_in_threadpool(apply_bulk, request, action, raw_symbols, submitted_codes)
+
+    def apply_bulk(request: Request, action: str, raw_symbols: List[str], submitted_codes: Mapping[str, str]):
+        seen: Set[str] = set()
+        symbols = []
+        invalid_symbol = False
+        for sym in raw_symbols:
+            if not SYMBOL_RE.fullmatch(sym):
+                invalid_symbol = True
+                break
+            if sym not in seen:
+                seen.add(sym)
+                symbols.append(sym)
+        if action not in _BULK_ACTIONS:
+            return page(
+                request, 400, problem="Unsupported bulk action.",
+                selected_symbols=seen, submitted_codes=submitted_codes,
+            )
+        if invalid_symbol:
+            return page(
+                request, 400, problem="Invalid symbol in selection. No changes were made.",
+                selected_symbols=seen, submitted_codes=submitted_codes,
+            )
+        if not symbols:
+            return page(
+                request, 400, problem="Select at least one tracking request.",
+                selected_symbols=set(), submitted_codes=submitted_codes,
+            )
+        if len(symbols) > MAX_BULK_SYMBOLS:
+            return page(
+                request, 400, problem=f"Select at most {MAX_BULK_SYMBOLS} requests at a time. No changes were made.",
+                selected_symbols=seen, submitted_codes=submitted_codes,
+            )
+
+        by_symbol = {row.symbol: row for row in web.db.list_requested_symbols()}
+        missing = [sym for sym in symbols if sym not in by_symbol]
+        if missing:
+            return page(
+                request, 404,
+                problem=f"No tracking request found for: {', '.join(missing)}. No changes were made.",
+                selected_symbols=seen - set(missing), submitted_codes=submitted_codes,
+            )
+        selected_rows = [by_symbol[sym] for sym in symbols]
+
+        if action == "enable":
+            try:
+                changed, total = enable_requested_symbols(
+                    web.db, config_root(request), selected_rows,
+                    who=request.state.user.name, scheme_codes=submitted_codes,
+                )
+            except StaleError:
+                return page(
+                    request, 409,
+                    problem="The universe changed while you were saving. Review and try again.",
+                    selected_symbols=seen, submitted_codes=submitted_codes,
+                )
+            except BatchValidationError as exc:
+                return page(
+                    request, 400, problem=str(exc),
+                    selected_symbols=seen, submitted_codes=submitted_codes,
+                )
+            except ConfigError as exc:
+                return page(
+                    request, 400, problem=str(exc),
+                    selected_symbols=seen, submitted_codes=submitted_codes,
+                )
+            except (FileNotFoundError, UnicodeDecodeError):
+                return page(
+                    request, 409,
+                    problem="The universe file is unavailable. Review the Universe tab in Config.",
+                    selected_symbols=seen, submitted_codes=submitted_codes,
+                )
+            except OSError:
+                logger.exception("Could not update the ingestion universe for bulk enable")
+                return page(
+                    request, 503,
+                    problem="Could not update the universe. Review its current state and try again.",
+                    selected_symbols=seen, submitted_codes=submitted_codes,
+                )
+            except ValueError as exc:
+                return page(
+                    request, 400, problem=str(exc),
+                    selected_symbols=seen, submitted_codes=submitted_codes,
+                )
+            return RedirectResponse(
+                "/tracking-requests?" + urlencode({"bulk": "enabled", "count": changed, "unchanged": total - changed}),
+                status_code=303,
+            )
+
+        target_status = "rejected" if action == "reject" else "on_hold"
+        try:
+            changed, total = review_requested_symbols(
+                web.db, config_root(request), selected_rows, status=target_status,
+            )
+        except EnabledSymbolProtectedError as exc:
+            return page(
+                request, 409, problem=str(exc),
+                selected_symbols=seen, submitted_codes=submitted_codes,
+            )
+        except (FileNotFoundError, UnicodeDecodeError, ConfigError):
+            return page(
+                request, 409,
+                problem="The universe file is unavailable. Review the Universe tab in Config before updating request status.",
+                selected_symbols=seen, submitted_codes=submitted_codes,
+            )
+        except OSError:
+            logger.exception("Could not update tracking request review status (%s)", target_status)
+            return page(
+                request, 503,
+                problem="Could not update request statuses. Review their current state and try again.",
+                selected_symbols=seen, submitted_codes=submitted_codes,
+            )
+        except ValueError as exc:
+            return page(
+                request, 400, problem=str(exc),
+                selected_symbols=seen, submitted_codes=submitted_codes,
+            )
+        return RedirectResponse(
+            "/tracking-requests?" + urlencode({"bulk": target_status, "count": changed, "unchanged": total - changed}),
+            status_code=303,
+        )
 
     @app.post("/tracking-requests/{symbol}/enable", dependencies=web.need("contributor", csrf=True))
     def enable(request: Request, symbol: str, scheme_code: str = Form("", max_length=32)):

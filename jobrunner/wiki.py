@@ -248,7 +248,9 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         elif key == "operations_tracking_requests":
             summary = "Tracking requests from the dashboard, one row per account and Yahoo Finance symbol."
             details = ("Data validates symbols via yfinance. Request IDs hide account names. A contributor or admin "
-                       "can enable a request in Tracking requests. That updates universe.json for future ingestion. "
+                       "can enable, reject or hold requests in Tracking requests. Enabling updates universe.json for future "
+                       "ingestion. Rejected and on_hold are kept in review_status with a reviewed_at time, and enabling "
+                       "clears them. "
                        "Configured status and UTC timestamps reflect the last configuration check. "
                        "Market pipelines do not populate or reset this table.")
             link(entry_id, "Sources", "source:yahoo_finance")

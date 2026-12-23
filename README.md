@@ -62,6 +62,7 @@ Start-Process http://localhost:8090/wiki
 Start-Process http://localhost:8090/workspace-assistant
 # Contributors and admins can enable requests for the next matching ingestion run.
 # For mutual funds supply the corresponding AMFI scheme code.
+# Click a column heading to sort. Tick rows or Shift-click a range, then use Enable all, On hold or Reject all.
 # First startup migrates existing requests to operations.tracking_requests in the Delta warehouse.
 # Back up the warehouse and Data state volume together. The private request ID key lives in jobrunner.db.
 Start-Process http://localhost:8090/tracking-requests

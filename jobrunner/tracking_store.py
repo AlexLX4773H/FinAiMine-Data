@@ -16,10 +16,13 @@ from deltalake import DeltaTable, write_deltalake
 
 from config import settings as cfg
 
+REVIEW_STATUSES = frozenset({"rejected", "on_hold"})
+
 _SCHEMA = pa.schema([
     ("request_id", pa.string()), ("symbol", pa.string()), ("name", pa.string()),
     ("exchange", pa.string()), ("type", pa.string()), ("requested_at", pa.string()),
     ("configured", pa.bool_()), ("configured_at", pa.string()), ("last_checked_at", pa.string()),
+    ("review_status", pa.string()), ("reviewed_at", pa.string()),
 ])
 
 
@@ -34,6 +37,8 @@ class TrackingRequestRow:
     configured: bool
     configured_at: Optional[str] = None
     last_checked_at: Optional[str] = None
+    review_status: Optional[str] = None  # rejected, on_hold, or None
+    reviewed_at: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -44,7 +49,8 @@ class RequestedSymbol:
     type: str
     request_count: int
     requested_at: str  # latest request for this symbol
-
+    review_status: Optional[str] = None
+    reviewed_at: Optional[str] = None
 
 class TrackingStore:
     def _id(self, username, symbol):
@@ -54,14 +60,21 @@ class TrackingStore:
     def _read_requests(self):
         table = DeltaTable(str(self.tracking_path))
         rows = table.to_pyarrow_dataset().to_table(use_threads=False).to_pylist()
-        result = {row["request_id"]: row for row in rows}
+        result = {}
+        for row in rows:
+            row.setdefault("review_status", None)
+            row.setdefault("reviewed_at", None)
+            result[row["request_id"]] = row
         if len(result) != len(rows):
             raise RuntimeError("Duplicate tracking request IDs")
         return result
 
     def _write_requests(self, rows, mode="overwrite"):
         data = pa.Table.from_pylist(list(rows.values()), schema=_SCHEMA)
-        write_deltalake(str(self.tracking_path), data, mode=mode)
+        if mode == "overwrite":
+            write_deltalake(str(self.tracking_path), data, mode=mode, schema_mode="merge")
+        else:
+            write_deltalake(str(self.tracking_path), data, mode=mode)
 
     def _init_tracking(self):
         self.tracking_path = Path(cfg.TRACKING_REQUESTS_PATH)
@@ -77,7 +90,8 @@ class TrackingStore:
             for record in conn.execute("SELECT * FROM tracking_requests ORDER BY rowid"):
                 row = dict(record)
                 key = self._id(row.pop("username"), row["symbol"])
-                imported[key] = dict(row, request_id=key, configured=bool(row["configured"]))
+                imported[key] = dict(row, request_id=key, configured=bool(row["configured"]),
+                                     review_status=None, reviewed_at=None)
             if not (self.tracking_path / "_delta_log").exists():
                 self._write_requests(imported, mode="error")
             # A crash after the Delta commit leaves SQLite intact. Only retire it
@@ -100,6 +114,20 @@ class TrackingStore:
     def _personal(username, row):
         return TrackingRequestRow(username=username, **{k: v for k, v in row.items() if k != "request_id"})
 
+    @staticmethod
+    def _symbol_review_state(rows, symbol):
+        best = None
+        for row in rows.values():
+            if row["symbol"] != symbol:
+                continue
+            status, when = row.get("review_status"), row.get("reviewed_at")
+            if status is None:
+                continue
+            candidate = (when or "", status, when)
+            if best is None or candidate > best:
+                best = candidate
+        return (best[1], best[2]) if best is not None else (None, None)
+
     def upsert_tracking_request(self, username, symbol, name, exchange, instrument_type,
                                 requested_at, configured, configured_at, last_checked_at):
         if instrument_type not in {"EQUITY", "ETF", "MUTUALFUND"}:
@@ -107,9 +135,17 @@ class TrackingStore:
         key = self._id(username, symbol)
         with self._edit_requests() as rows:
             created = key not in rows
-            row = rows.setdefault(key, dict(request_id=key, symbol=symbol, requested_at=requested_at,
-                                            configured=configured, configured_at=configured_at,
-                                            last_checked_at=last_checked_at))
+            if created:
+                review_status, reviewed_at = (None, None) if configured else self._symbol_review_state(rows, symbol)
+                row = dict(
+                    request_id=key, symbol=symbol, requested_at=requested_at,
+                    configured=configured, configured_at=configured_at,
+                    last_checked_at=last_checked_at,
+                    review_status=review_status, reviewed_at=reviewed_at,
+                )
+                rows[key] = row
+            else:
+                row = rows[key]
             row.update(name=name, exchange=exchange, type=instrument_type)
             if last_checked_at is not None:
                 self._apply(rows, {symbol: (configured, configured_at, last_checked_at)})
@@ -128,6 +164,7 @@ class TrackingStore:
     def list_requested_symbols(self, symbol=None):
         counts = Counter()
         latest = {}
+        reviews = {}
         for row in self._read_requests().values():
             ticker = row["symbol"]
             if symbol is not None and ticker != symbol:
@@ -135,18 +172,37 @@ class TrackingStore:
             counts[ticker] += 1
             if ticker not in latest or row["requested_at"] >= latest[ticker]["requested_at"]:
                 latest[ticker] = row
-        rows = [RequestedSymbol(t, r["name"], r["exchange"], r["type"], counts[t], r["requested_at"])
-                for t, r in sorted(latest.items())]
+            status, when = row.get("review_status"), row.get("reviewed_at")
+            if status is not None:
+                candidate = (when or "", status, when)
+                if ticker not in reviews or candidate > reviews[ticker]:
+                    reviews[ticker] = candidate
+        rows = [
+            RequestedSymbol(
+                t, r["name"], r["exchange"], r["type"], counts[t], r["requested_at"],
+                review_status=reviews[t][1] if t in reviews else None,
+                reviewed_at=reviews[t][2] if t in reviews else None,
+            )
+            for t, r in sorted(latest.items())
+        ]
         return sorted(rows, key=lambda r: r.requested_at, reverse=True)
 
-    def get_symbol_tracking_states(self, symbols):
+    def get_symbol_tracking_refresh_states(self, symbols):
         wanted = set(symbols)
         states = {}
+        has_review = set()
         for row in self._read_requests().values():
             symbol, checked = row["symbol"], row["last_checked_at"]
-            if symbol in wanted and checked and (symbol not in states or checked >= states[symbol][2]):
+            if symbol not in wanted:
+                continue
+            if row.get("review_status") is not None or row.get("reviewed_at") is not None:
+                has_review.add(symbol)
+            if checked and (symbol not in states or checked >= states[symbol][2]):
                 states[symbol] = (row["configured"], row["configured_at"], checked)
-        return states
+        return states, has_review
+
+    def get_symbol_tracking_states(self, symbols):
+        return self.get_symbol_tracking_refresh_states(symbols)[0]
 
     @staticmethod
     def _apply(rows, updates):
@@ -154,8 +210,36 @@ class TrackingStore:
             if row["symbol"] in updates:
                 configured, when, checked = updates[row["symbol"]]
                 row.update(configured=configured, configured_at=when, last_checked_at=checked)
+                if configured:
+                    row.update(review_status=None, reviewed_at=None)
 
     def update_tracking_membership(self, updates):
         if updates:
             with self._edit_requests() as rows:
                 self._apply(rows, {s: (flag, when, checked) for s, flag, when, checked in updates})
+
+    def set_tracking_review_status(self, symbols, review_status, reviewed_at, *, last_checked_at=None):
+        if review_status is not None and review_status not in REVIEW_STATUSES:
+            raise ValueError("Invalid review status")
+        wanted = set(symbols)
+        if not wanted:
+            return 0
+        changed = set()
+        with self._edit_requests() as rows:
+            for row in rows.values():
+                symbol = row["symbol"]
+                if symbol not in wanted:
+                    continue
+                row_changed = False
+                if review_status is None:
+                    if row.get("review_status") is not None or row.get("reviewed_at") is not None:
+                        row.update(review_status=None, reviewed_at=None)
+                        row_changed = True
+                elif row.get("review_status") != review_status:
+                    row.update(review_status=review_status, reviewed_at=reviewed_at)
+                    row_changed = True
+                if row_changed:
+                    changed.add(symbol)
+                if last_checked_at is not None and (row_changed or row["configured"]):
+                    row.update(configured=False, configured_at=None, last_checked_at=last_checked_at)
+        return len(changed)

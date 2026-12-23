@@ -1,7 +1,34 @@
+.tracking-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 10px 14px;
+}
+.tracking-bulk-select,
+.tracking-bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.tracking-hint { margin-left: 4px; }
+.tracking-bulk .btn:disabled,
+.tracking-check input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .tracking-table td { vertical-align: middle; }
+.tracking-table th.tracking-check,
+.tracking-table td.tracking-check { width: 2.5rem; text-align: center; padding-left: 10px; padding-right: 6px; }
+.tracking-table th.tracking-check input,
+.tracking-table td.tracking-check input { vertical-align: middle; cursor: pointer; }
 .tracking-instrument { min-width: 10rem; overflow-wrap: anywhere; }
 .tracking-instrument span,
 .tracking-status time { display: block; margin-top: 0.2rem; }
+.tracking-review-pill { margin-top: 0.25rem; }
+.pill-hold { color: var(--gold-bright); border-color: rgba(212, 175, 55, 0.55); }
 .tracking-time { white-space: nowrap; }
 .tracking-action form { display: grid; justify-items: start; gap: 0.3rem; }
 .tracking-action label { white-space: nowrap; }
