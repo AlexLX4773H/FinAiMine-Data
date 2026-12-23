@@ -5,7 +5,7 @@
 #   docker compose build && docker compose up -d
 # Spark sizes come from .env, else the image's build args, else FINAIMINE_PROFILE (auto = measured from
 # the machine when each container starts; see config/resources.py and the README's "Resources and sizing").
-name: finaimin-data
+name: finaimine-data
 
 x-finaimine: &finaimine
   image: finaimine-data

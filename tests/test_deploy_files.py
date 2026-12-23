@@ -28,7 +28,7 @@ def test_casaos_app_runs_the_always_on_services_only():
 
 
 def test_data_group_rename_preserves_storage_names():
-    assert MAIN["name"] == CASA["name"] == "finaimin-data"
+    assert MAIN["name"] == CASA["name"] == "finaimine-data"
     for volume in ("finaimine-warehouse", "finaimine-state", "finaimine-config"):
         assert MAIN["volumes"][volume]["name"] == f"finaimine_{volume}"
 
