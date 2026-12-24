@@ -2,13 +2,15 @@
 
 import hmac
 import ipaddress
+import json
 import secrets
 import threading
 import time
 from collections import deque
-from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple, Type, TypeVar
 
 from fastapi import Depends, HTTPException, Request
+from pydantic import BaseModel, ValidationError
 
 from jobrunner.host_policy import is_data_host, is_public_host
 from jobrunner.ui_session import (
@@ -20,6 +22,8 @@ from jobrunner.ui_session import (
     ui_session,
 )
 from jobrunner.users import ROLE_LABELS, ROLES, CurrentUser, Users
+
+ModelT = TypeVar("ModelT", bound=BaseModel)
 
 WRONG_LOGIN_MSG = "Wrong username or password."
 DASHBOARD_ONLY_MSG = "This account can only use the dashboard."
@@ -362,6 +366,21 @@ async def read_bounded_body(request: Request, max_bytes: int = MAX_ACCOUNT_BODY_
             raise HTTPException(status_code=413, detail=REQUEST_TOO_LARGE_MSG)
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+def _reject_json_constant(_value: str) -> Any:
+    raise ValueError("Invalid JSON constant")
+
+
+def parse_strict_json(raw: bytes, model: Type[ModelT]) -> ModelT:
+    """A JSON object that fits `model` exactly, or 422 without repeating anything that was sent."""
+    try:
+        data = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+        if not isinstance(data, dict):
+            raise ValueError("JSON body must be an object")
+        return model.model_validate(data, strict=True)
+    except (UnicodeDecodeError, ValueError, ValidationError, RecursionError):
+        raise HTTPException(status_code=422, detail=INVALID_REQUEST_MSG) from None
 
 
 async def _sent_csrf(request: Request) -> Optional[str]:

@@ -5,7 +5,8 @@ from fastapi.responses import PlainTextResponse
 
 from workspace.catalog import workspace_paths
 from jobrunner.pages import Web
-from jobrunner.tables import create_statement, preview, table_history, table_infos, table_schema, tables_by_layer
+from jobrunner.tables import (create_statement, preview, table_history, table_infos, table_schema, tables_by_layer,
+                              total_size_mb)
 
 NOT_READY = "This table can't be read yet."
 
@@ -24,8 +25,9 @@ def _table_path(name: str) -> str:
 def register(app: FastAPI, web: Web) -> None:
     @app.get("/tables", dependencies=web.need("reader"))
     def tables_page(request: Request):
-        return web.render(request, "tables.html", active="/tables",
-                          layers=tables_by_layer(table_infos(_all_table_paths())))
+        infos = table_infos(_all_table_paths())
+        return web.render(request, "tables.html", active="/tables", layers=tables_by_layer(infos),
+                          total_size_mb=total_size_mb(infos))
 
     @app.get("/tables/{name}/preview", dependencies=web.need("reader"))
     def table_preview(request: Request, name: str):

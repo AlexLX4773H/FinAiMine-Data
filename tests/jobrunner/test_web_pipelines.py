@@ -165,13 +165,14 @@ def test_builtin_pipeline_page_lists_its_jobs_in_order(logged_in):
     assert 'href="/pipelines/builtin/pipeline_daily"' in logged_in.get("/pipelines").text
     daily = logged_in.get("/pipelines/builtin/pipeline_daily").text
     order = _positions(daily, ["Prices (yfinance)", "Bhavcopy + delivery % (NSE)", "News (RSS + yfinance)",
-                               "Fundamentals (yfinance)", "Mutual fund NAVs (mftool)", "Build Silver tables",
+                               "Fundamentals (yfinance)", "Mutual fund NAVs (mftool)", "Instrument lists (NSE, BSE, AMFI)",
+                               "Company logos (Wikidata, Wikipedia)", "Build Silver tables",
                                "Build Gold tables", "Data quality checks"])
     assert order == sorted(order)
-    assert "8 steps, in this order" in daily and "Train models" not in daily
+    assert "10 steps, in this order" in daily and "Train models" not in daily
     train = logged_in.get("/pipelines/builtin/pipeline_train").text
     order = _positions(train, ["Build Gold tables", "Train models + predictions", "Data quality checks"])
-    assert "9 steps, in this order" in train and order == sorted(order)
+    assert "11 steps, in this order" in train and order == sorted(order)
 
 
 @pytest.mark.parametrize("job_id", ["nope", "ingest_prices"])

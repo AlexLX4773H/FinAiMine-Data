@@ -33,6 +33,7 @@ from jobrunner.platform.calc import (
     spark_30,
     window_return_pct,
 )
+from jobrunner.platform.logos import logos_for
 from jobrunner.platform.schemas import (
     CloseBar,
     Fundamentals,
@@ -355,7 +356,7 @@ class StockView:
     delivery_ratio: float | None  # the warehouse's unrounded ratio, for ranking spikes
 
 
-def _view(t: Snapshot, stock: UniverseStock, s: Settings) -> StockView:
+def _view(t: Snapshot, stock: UniverseStock, s: Settings, logo_url: str | None) -> StockView:
     latest = _latest(t, stock.ticker, s)
     row = latest.row
     fundamentals = _latest_fundamentals(t, stock.ticker)
@@ -365,6 +366,7 @@ def _view(t: Snapshot, stock: UniverseStock, s: Settings) -> StockView:
         symbol=stock.symbol,
         ticker=stock.ticker,
         name=stock.name,
+        logo_url=logo_url,
         date=_session_date(t, latest),
         close=round_price(latest.close),
         change=round_price(None if latest.close is None or latest.prev_close is None else latest.close - latest.prev_close),
@@ -394,15 +396,16 @@ def _above_sma_200(close: float | None, sma_200: float | None) -> bool | None:
     return None if close is None or sma_200 is None else close > sma_200
 
 
-def stock_views(t: Snapshot, uni: Universe, s: Settings) -> tuple[StockView, ...]:
+def stock_views(t: Snapshot, uni: Universe, s: Settings, logos: Mapping[str, str]) -> tuple[StockView, ...]:
     """One view per enabled stock, sorted by symbol."""
-    return tuple(_view(t, stock, s) for stock in sorted(uni.stocks, key=lambda x: x.symbol))
+    return tuple(_view(t, stock, s, logos.get(stock.ticker)) for stock in sorted(uni.stocks, key=lambda x: x.symbol))
 
 
 def views_for(wh: Warehouse, t: Snapshot, uni: Universe, s: Settings) -> tuple[StockView, ...]:
-    """``stock_views``, memoised per (snapshot, universe, spike ratio). Shared: never mutate a view or its row."""
-    token = (t, tuple(uni.stocks), s.delivery_spike_ratio)
-    return wh.memo("stock_views", token, lambda: stock_views(t, uni, s))
+    """``stock_views``, memoised per (snapshot, universe, spike ratio, logos). Shared: never mutate a view or its row."""
+    logos = logos_for(wh)
+    token = (t, tuple(uni.stocks), s.delivery_spike_ratio, tuple(logos.items()))
+    return wh.memo("stock_views", token, lambda: stock_views(t, uni, s, logos))
 
 
 def rows_for(wh: Warehouse, t: Snapshot, uni: Universe, s: Settings) -> tuple[list[StockRow], list[float | None]]:

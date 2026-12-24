@@ -64,7 +64,7 @@ def test_v6_to_v7_preserves_four_scrypt_users_and_seeds_reservations(tmp_path):
     assert added == 1
 
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 8
         rows = conn.execute(
             "SELECT username, role, password_hash, disabled, session_epoch, created_at, updated_at, last_login_at, "
             "email, created_via FROM users ORDER BY username"

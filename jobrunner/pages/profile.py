@@ -1,14 +1,12 @@
 """Dashboard profile API routes (/api/me/*) and public viewer self-registration (/ui/signup*)."""
 
 import hmac
-import json
 import secrets
-from typing import Any, Optional, Type, TypeVar
+from typing import Optional
 from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
-from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from jobrunner.auth import (
@@ -22,6 +20,7 @@ from jobrunner.auth import (
     client_ip_key,
     make_ui_need,
     origin_allowed,
+    parse_strict_json,
     read_bounded_body,
     require_strict_json_write,
     require_strict_ui_scope_and_user,
@@ -65,22 +64,6 @@ from jobrunner.users import (
 )
 
 MISMATCH_MSG = "The passwords don't match."
-_ModelT = TypeVar("_ModelT", bound=BaseModel)
-
-
-def _reject_json_constant(_value: str) -> Any:
-    raise ValueError("Invalid JSON constant")
-
-
-def _parse_strict_json(raw: bytes, model: Type[_ModelT]) -> _ModelT:
-    try:
-        decoded = raw.decode("utf-8")
-        data = json.loads(decoded, parse_constant=_reject_json_constant)
-        if not isinstance(data, dict):
-            raise ValueError("JSON body must be an object")
-        return model.model_validate(data, strict=True)
-    except (UnicodeDecodeError, ValueError, ValidationError, RecursionError):
-        raise HTTPException(status_code=422, detail=INVALID_REQUEST_MSG) from None
 
 
 def _request_out(row: Optional[AccessRequestRow]) -> Optional[AccessRequestOut]:
@@ -277,7 +260,7 @@ def register(app: FastAPI, web: Web) -> None:
     async def put_email(request: Request) -> OkOut:
         _require_db_user_write(request)
         raw = await read_bounded_body(request, MAX_ACCOUNT_BODY_BYTES)
-        body = _parse_strict_json(raw, EmailIn)
+        body = parse_strict_json(raw, EmailIn)
         sess = ui_session(request)
         epoch = str(sess.get("epoch", "")) if sess is not None else ""
         try:
@@ -294,7 +277,7 @@ def register(app: FastAPI, web: Web) -> None:
     async def change_password(request: Request) -> OkOut:
         _require_db_user_write(request)
         raw = await read_bounded_body(request, MAX_ACCOUNT_BODY_BYTES)
-        body = _parse_strict_json(raw, PasswordChangeIn)
+        body = parse_strict_json(raw, PasswordChangeIn)
         try:
             check_password_rules(body.new)
         except ValueError:
@@ -345,7 +328,7 @@ def register(app: FastAPI, web: Web) -> None:
     async def create_access_request(request: Request) -> OkOut:
         _require_db_user_write(request)
         raw = await read_bounded_body(request, MAX_ACCOUNT_BODY_BYTES)
-        body = _parse_strict_json(raw, AccessRequestIn)
+        body = parse_strict_json(raw, AccessRequestIn)
         sess = ui_session(request)
         epoch = str(sess.get("epoch", "")) if sess is not None else ""
         try:
@@ -372,7 +355,7 @@ def register(app: FastAPI, web: Web) -> None:
     async def withdraw_access_request(request: Request, request_id: str) -> OkOut:
         _require_db_user_write(request)
         raw = await read_bounded_body(request, MAX_ACCOUNT_BODY_BYTES)
-        _parse_strict_json(raw, EmptyBodyIn)
+        parse_strict_json(raw, EmptyBodyIn)
         parsed_id = _parse_request_id(request_id)
         if parsed_id is None:
             raise HTTPException(status_code=409, detail=STALE_REQUEST_MSG)

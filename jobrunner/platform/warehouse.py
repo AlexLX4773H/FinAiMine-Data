@@ -17,6 +17,8 @@ TABLES: dict[str, str] = {
     "silver_news": "silver/news",
     "silver_fundamentals": "silver/fundamentals",
     "silver_mutual_funds": "silver/mutual_funds",
+    "silver_company_logos": "silver/company_logos",
+    "bronze_instruments": "bronze/instruments",
 }
 
 NIFTY_TICKER = "^NSEI"

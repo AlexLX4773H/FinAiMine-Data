@@ -5,9 +5,9 @@ import logging
 import re
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
 
 import yfinance as yf
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -24,6 +24,8 @@ from jobrunner.ui_session import platform_session_scope, session_for_scope
 logger = logging.getLogger(__name__)
 
 ALLOWED_QUOTE_TYPES = frozenset({"EQUITY", "ETF", "MUTUALFUND"})
+# A fund found through AMFI's list is requested as AMFI-<scheme code>, so enabling it needs nobody to look the code up.
+AMFI_SYMBOL_RE = re.compile(r"^AMFI-([0-9]{3,8})$")
 SYMBOL_RE = re.compile(r"^[A-Z0-9][A-Z0-9.&\-]{0,31}$")
 HISTORY_STAMP_RE = re.compile(r"^universe\.(\d{8}T\d{12}Z)\.[a-z0-9._-]{1,40}\.json$")
 HISTORY_STAMP_FORMAT = "%Y%m%dT%H%M%S%fZ"
@@ -218,6 +220,7 @@ def _enabled_symbols_from(universe: store.Universe) -> FrozenSet[str]:
     tickers = [s.ticker.strip().upper() for s in universe.stocks if s.enabled]
     tickers.extend(i.ticker.strip().upper() for i in universe.indices if i.enabled)
     tickers.extend(f.yahoo_symbol for f in universe.mutual_funds if f.enabled and f.yahoo_symbol)
+    tickers.extend(f"AMFI-{f.scheme_code}" for f in universe.mutual_funds if f.enabled)
     return frozenset(tickers)
 
 
@@ -436,7 +439,39 @@ def workspace_requests(
         rows = db.list_requested_symbols()
         snapshot = _load_universe_snapshot(root)
         statuses = _refresh_membership(db, [row.symbol for row in rows], snapshot)
-    return rows, statuses, dict(snapshot.fund_codes_by_symbol), snapshot.exists and snapshot.valid
+    codes = dict(snapshot.fund_codes_by_symbol)
+    codes.update((row.symbol, match.group(1)) for row in rows if (match := AMFI_SYMBOL_RE.match(row.symbol)))
+    return rows, statuses, codes, snapshot.exists and snapshot.valid
+
+
+def tracking_states(db: Db, root: Path, username: str, symbols: Set[str]) -> Dict[str, str]:
+    """Each symbol's state for one person: configured, their own request's status, or none. Writes nothing."""
+    if not symbols:
+        return {}
+    snapshot = _load_universe_snapshot(root, include_history=False)
+    if not (snapshot.exists and snapshot.valid):
+        return dict.fromkeys(symbols, "unknown")
+    asked = {row.symbol: row.review_status or "pending" for row in db.list_tracking_requests(username)}
+    return {s: "configured" if s in snapshot.enabled_symbols else asked.get(s, "none") for s in symbols}
+
+
+def record_requests(db: Db, root: Path, username: str, items: List[Dict[str, str]]) -> Dict[str, Tuple[str, bool]]:
+    """Request many symbols from the official lists at once: symbol -> (state, whether a new request was filed).
+
+    Symbols already enabled need no request. Raises FileNotFoundError when the universe can't be read, because then
+    nobody can tell which ones are enabled, and TooManyRequests when the batch is over the allowance.
+    """
+    with _MEMBERSHIP_LOCK:
+        snapshot = _load_universe_snapshot(root, include_history=False)
+        if not (snapshot.exists and snapshot.valid):
+            raise FileNotFoundError("The universe file is unavailable.")
+        wanted = [item for item in items if item["symbol"] not in snapshot.enabled_symbols]
+        now = _utc_now()
+        created = db.add_tracking_requests(username, wanted, requested_at=_iso_seconds(now),
+                                           last_checked_at=_iso_seconds(now),
+                                           since=_iso_seconds(now - timedelta(days=1))) if wanted else set()
+    states = tracking_states(db, root, username, {item["symbol"] for item in items})
+    return {symbol: (state, symbol in created) for symbol, state in states.items()}
 
 
 def _enable_entry(data: Dict[str, Any], universe: store.Universe, row: RequestedSymbol, code: str) -> bool:
@@ -454,6 +489,17 @@ def _enable_entry(data: Dict[str, Any], universe: store.Universe, row: Requested
 
     if row.type != "MUTUALFUND":
         raise ValueError("This instrument type is unsupported.")
+    listed = AMFI_SYMBOL_RE.match(row.symbol)
+    if listed:
+        entries = data.setdefault("mutual_funds", [])
+        for index, fund in enumerate(universe.mutual_funds):
+            if fund.scheme_code == listed.group(1):
+                if fund.enabled:
+                    return False
+                entries[index]["enabled"] = True
+                return True
+        entries.append({"scheme_code": listed.group(1), "name": row.name[:80], "enabled": True})
+        return True
     mapped = next((fund for fund in universe.mutual_funds if fund.yahoo_symbol == row.symbol), None)
     if mapped:
         if code and code != mapped.scheme_code:

@@ -104,6 +104,12 @@ MUTUAL_FUNDS_SCHEMA = pa.schema(
     ]
 )
 
+INSTRUMENTS_SCHEMA = pa.schema([(name, STRING) for name in (
+    "source", "code", "kind", "symbol", "name", "isin", "isin_alt", "series", "_run_id", "_ingested_at")])
+LOGOS_SCHEMA = pa.schema([(name, STRING) for name in (
+    "ticker", "logo_url", "logo_source", "source_page", "item_id", "checked_at", "_run_id")])
+RELIANCE_LOGO = "https://commons.wikimedia.org/wiki/Special:FilePath/Reliance.svg?width=128"
+
 
 def write_table(root: Path, key: str, rows: list[dict], schema: pa.Schema, partition_by: list[str] | None = None) -> None:
     """Write rows as a Delta table; keys a row omits become null."""
@@ -268,6 +274,27 @@ def _fund_rows() -> list[dict]:
     return rows
 
 
+def _instrument_rows() -> list[dict]:
+    def row(source, code, kind, symbol, name, isin, isin_alt=None):
+        return {"source": source, "code": code, "kind": kind, "symbol": symbol, "name": name, "isin": isin,
+                "isin_alt": isin_alt, "_ingested_at": "2026-12-09T13:00:00+00:00"}
+
+    return [
+        row("nse_equity", "RELIANCE", "EQUITY", "RELIANCE", "Reliance Industries Limited", "INE002A01018"),
+        row("nse_equity", "TCS", "EQUITY", "TCS", "Tata Consultancy Services Limited", "INE467B01029"),
+        row("nse_equity", "INFY", "EQUITY", "INFY", "Infosys Limited", "INE009A01021"),
+        row("nse_equity", "ITC", "EQUITY", "ITC", "ITC Limited", "INE154A01025"),
+        row("nse_etf", "NIFTYBEES", "ETF", "NIFTYBEES", "Nippon India ETF Nifty 50 BeES", "INF204KB14I2"),
+        row("bse", "500325", "EQUITY", "RELIANCE", "Reliance Industries Ltd", "INE002A01018"),
+        row("bse", "500166", "EQUITY", "GOODRICKE", "Goodricke Group Ltd", "INE300A01016"),
+        row("bse", "599999", "EQUITY", "TCS", "Another TCS Company Ltd", "INE144J01027"),
+        row("amfi", "120716", "MUTUALFUND", None, "UTI Nifty 50 Index Fund - Direct Plan - Growth", "INF789F01XA0"),
+        row("amfi", "120717", "MUTUALFUND", None, "UTI Nifty 50 Index Fund - Regular Plan - Growth", "INF879O01019",
+            "INF879O01027"),
+        row("amfi", "999001", "MUTUALFUND", None, "Nippon India ETF Nifty 50 BeES", "INF204KB14I2"),
+    ]
+
+
 def make_warehouse(root: Path) -> None:
     write_table(root, "gold_stock_features", _stock_feature_rows(), STOCK_FEATURES_SCHEMA, ["ticker"])
     write_table(root, "gold_sentiment_agg", _sentiment_rows(), SENTIMENT_AGG_SCHEMA, ["ticker"])
@@ -275,6 +302,10 @@ def make_warehouse(root: Path) -> None:
     write_table(root, "silver_news", _news_rows(), NEWS_SCHEMA, ["ticker"])
     write_table(root, "silver_fundamentals", _fundamentals_rows(), FUNDAMENTALS_SCHEMA, ["ticker"])
     write_table(root, "silver_mutual_funds", _fund_rows(), MUTUAL_FUNDS_SCHEMA)
+    write_table(root, "bronze_instruments", _instrument_rows(), INSTRUMENTS_SCHEMA)
+    write_table(root, "silver_company_logos", [{"ticker": "RELIANCE.NS", "logo_url": RELIANCE_LOGO},
+                                               {"ticker": "TCS.NS", "logo_url": None},
+                                               {"ticker": "INFY.NS", "logo_url": "javascript:alert(1)"}], LOGOS_SCHEMA)
 
 
 def make_config_store(root: Path) -> None:

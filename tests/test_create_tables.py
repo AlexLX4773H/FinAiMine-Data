@@ -39,7 +39,7 @@ def test_medallion_ddls_cover_every_table_in_table_paths():
     assert len(covered) == len(set(covered)) == len(TABLE_PATHS)
     assert set(covered) == set(TABLE_PATHS)
     assert set(BACKUP_TABLE_PATHS) == {f"backup_{k}" for k in TABLE_PATHS}
-    assert len(BRONZE_DDLS) == 5 and len(SILVER_DDLS) == 4 and len(GOLD_DDLS) == 4
+    assert len(BRONZE_DDLS) == 6 and len(SILVER_DDLS) == 5 and len(GOLD_DDLS) == 4
 
 
 def test_build_create_sql_includes_columns_partition_and_location(tmp_path):
@@ -77,7 +77,8 @@ def test_recreate_drops_clears_and_creates_in_order(tmp_path):
 
     spark = _FakeSpark()
     created = recreate_medallion_tables("silver", SILVER_DDLS, spark=spark, table_paths=paths, warehouse_root=wh)
-    assert created == ["silver.prices", "silver.news", "silver.fundamentals", "silver.mutual_funds"]
+    assert created == ["silver.prices", "silver.news", "silver.fundamentals", "silver.mutual_funds",
+                       "silver.company_logos"]
     assert not old_file.exists()
     assert spark.calls[0] == "CREATE DATABASE IF NOT EXISTS silver"
     assert "DROP TABLE IF EXISTS silver.prices" in spark.calls

@@ -50,6 +50,11 @@ TABLE_DOCS = {
         "Stores scheme code and name, date and NAV. Ingestion supports latest observations and historical backfill.",
         ("source:amfi",), "ingest_mutual_funds",
     ),
+    "bronze_instruments": (
+        "Every listed stock, ETF and mutual fund, one row per official list and code",
+        "Keeps the exchange symbol or scheme code, name and ISIN from the NSE, BSE and AMFI lists. A list that can't be loaded keeps its rows from the last good load.",
+        ("source:instrument_lists",), "ingest_instruments",
+    ),
     "silver_prices": (
         "Clean daily equity and index bars per ticker and session",
         "Types prices, deduplicates ticker/date, computes daily return and price change, and joins NSE delivery statistics by symbol and date.",
@@ -69,6 +74,11 @@ TABLE_DOCS = {
         "Clean daily NAV history per AMFI scheme",
         "Normalizes scheme and NAV fields, deduplicates per scheme and date, and derives daily NAV change within each scheme.",
         ("table:bronze_mutual_funds",), "transform_silver",
+    ),
+    "silver_company_logos": (
+        "Link to each tracked company's logo, one row per ticker",
+        "Matches companies by ISIN, NSE symbol or official website. Stores the link and the page it came from, never the image. A null link means no confirmed logo.",
+        ("source:wikimedia", "table:bronze_instruments"), "ingest_logos",
     ),
     "gold_sentiment_agg": (
         "Daily article counts and mean sentiment per ticker",
@@ -99,6 +109,8 @@ SOURCES = {
     "news_feeds": ("News RSS feeds", "Economic Times and Moneycontrol feeds supply headlines. Google News ticker feeds can contribute additional articles when enabled."),
     "newsapi": ("NewsAPI", "Adds ticker-related articles when configured and available."),
     "fmp": ("Financial Modeling Prep", "Fundamentals are fetched from FMP when configured and available. The job falls back to yfinance."),
+    "instrument_lists": ("NSE, BSE and AMFI lists", "Official lists of shares, trusts, ETFs and mutual fund schemes with their ISINs."),
+    "wikimedia": ("Wikidata and Wikipedia", "Supply links to company logos, matched by ISIN, NSE symbol or official website."),
     "amfi": ("AMFI NAVs via mftool", "AMFI supplies current and historical mutual fund NAVs for tracked schemes."),
 }
 
@@ -106,6 +118,8 @@ API_READERS = {
     "silver_news": "News feed and article sentiment.",
     "silver_fundamentals": "Stock snapshots and stock detail.",
     "silver_mutual_funds": "Fund snapshots, detail and NAV history.",
+    "silver_company_logos": "Logos on stock rows and in portfolios.",
+    "bronze_instruments": "Matching the holdings of an uploaded file.",
     "gold_sentiment_agg": "Stock snapshots and stock detail.",
     "gold_stock_features": "Market overview, stock snapshots, stock history and index history.",
     "gold_predictions": "Stock snapshots and stock detail.",
@@ -317,7 +331,7 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
     for key in built_ins:
         steps = [
             "ingest_prices", "ingest_bhavcopy", "ingest_news", "ingest_fundamentals", "ingest_mutual_funds",
-            "transform_silver", "transform_gold", *(["train_models"] if key == "pipeline_train" else []),
+            "ingest_instruments", "ingest_logos", "transform_silver", "transform_gold", *(["train_models"] if key == "pipeline_train" else []),
             "qa_checks",
         ]
         workflow(_id("pipeline", key), [_id("job", step) for step in steps])

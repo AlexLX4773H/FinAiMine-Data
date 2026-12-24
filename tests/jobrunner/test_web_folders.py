@@ -1,6 +1,11 @@
 """Sidebar sections, collapsible job and table folders, and the Pipelines tab (NEW_PLAN_04 Task 1)."""
 
+import pandas as pd
+from deltalake import write_deltalake
+
 from jobrunner.db import RunRow
+from jobrunner.pages import catalog
+from jobrunner.tables import fmt_size, table_infos
 
 
 def _last_run(db, settings, run_id, job_id, status):
@@ -29,7 +34,7 @@ def test_job_groups_render_as_closed_folders(logged_in):
 def test_folder_summary_counts_running_and_failed(logged_in, db, settings):
     _last_run(db, settings, "r1", "ingest_prices", "RUNNING")
     _last_run(db, settings, "r2", "ingest_news", "FAILED")
-    assert "5 jobs · ⟳ 1 running · ✗ 1 failed" in logged_in.get("/").text
+    assert "7 jobs · ⟳ 1 running · ✗ 1 failed" in logged_in.get("/").text
 
 
 def test_jobs_partial_renders_whole_table_for_polling(logged_in):
@@ -45,8 +50,20 @@ def test_run_from_pipelines_page_returns_pipeline_table(logged_in):
 
 def test_tables_page_groups_tables_by_layer(logged_in):
     page = logged_in.get("/tables").text
-    for layer, count in (("bronze", 5), ("silver", 4), ("gold", 4), ("backup", 13)):
+    for layer, count in (("bronze", 6), ("silver", 5), ("gold", 4), ("backup", 15)):
         assert f'data-folder="tables:{layer}"' in page and f"{count} tables" in page
+
+
+def test_tables_page_shows_the_size_of_each_layer(logged_in, tmp_path, monkeypatch):
+    path = str(tmp_path / "t")
+    write_deltalake(path, pd.DataFrame({"a": range(50_000)}))
+    monkeypatch.setattr(catalog, "_all_table_paths",
+                        lambda: {"bronze_prices": path, "bronze_news": path, "silver_prices": str(tmp_path / "no")})
+    size = table_infos({"t": path})[0].size_mb
+    page = logged_in.get("/tables").text
+    assert size > 0 and f"2 tables · {fmt_size(size * 2)} · newest change" in page
+    assert "1 table · none created yet</span>" in page
+    assert f"All tables together: {fmt_size(size * 2)}" in page
 
 
 def test_sidebar_has_sections(logged_in):

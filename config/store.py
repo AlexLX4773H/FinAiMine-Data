@@ -26,8 +26,8 @@ from config import settings
 logger = logging.getLogger(__name__)
 
 CONFIG_NAMES = ("universe", "ingestion", "scoring")
-STATE_SOURCES = ("prices", "bhavcopy", "mutual_funds", "news", "fundamentals", "transform_silver",
-                 "transform_gold", "train", "qa")
+STATE_SOURCES = ("prices", "bhavcopy", "mutual_funds", "news", "fundamentals", "instruments",
+                 "logos", "transform_silver", "transform_gold", "train", "qa")
 WINDOWED_SOURCES = ("prices", "bhavcopy", "mutual_funds")
 HISTORY_KEEP = 20
 MAX_BYTES = 256 * 1024
@@ -39,6 +39,7 @@ LEGACY_ENV = {"TRACKED_TICKERS": "universe", "TRACKED_MF_SCHEMES": "universe", "
 
 _TICKER_RE = re.compile(r"^[A-Z0-9&^.\-]{1,20}$")
 _SCHEME_RE = re.compile(r"^\d{3,8}$")
+_HTTPS_RE = re.compile(r"^https://[a-z0-9.-]+/[!-~]*$", re.IGNORECASE)
 _FACTOR_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 _STAMP_FORMAT = "%Y%m%dT%H%M%S%fZ"
 _VERSION_RE = re.compile(r"^(universe|ingestion|scoring)\.(\d{8}T\d{12}Z)\.([a-z0-9._-]{1,40})\.json$")
@@ -89,6 +90,7 @@ class _Entry(_Strict):
 
 class Stock(_Entry):
     ticker: str
+    logo_url: Optional[str] = Field(default=None, max_length=500)  # wins over the logo the job finds
 
     _clean = field_validator("ticker", mode="before")(_clean_ticker)
 
@@ -99,6 +101,13 @@ class Stock(_Entry):
             raise ValueError("a ticker is 1–20 of A–Z, 0–9, & ^ . -")
         if v.startswith("^"):
             raise ValueError("tickers starting with ^ are indices: put them under indices")
+        return v
+
+    @field_validator("logo_url")
+    @classmethod
+    def _check_logo(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and not _HTTPS_RE.match(v):
+            raise ValueError("a logo link starts with https:// and has no spaces")
         return v
 
 
@@ -186,6 +195,7 @@ class Sources(_Strict):
     news: NewsSource = Field(default_factory=NewsSource)
     fundamentals: SourceSwitch = Field(default_factory=SourceSwitch)
     mutual_funds: FundSource = Field(default_factory=FundSource)
+    logos: SourceSwitch = Field(default_factory=SourceSwitch)
 
 
 class Ingestion(_Versioned):

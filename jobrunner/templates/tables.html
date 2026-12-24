@@ -3,7 +3,8 @@
 {% block content %}
 <div class="page-head">
   <h1>Tables</h1>
-  <p class="muted">How fresh each Delta table is. Row counts come from the table's own file statistics.</p>
+  <p class="muted">How fresh each Delta table is. Row counts and sizes come from the table's own file statistics; a size covers the current version, not the older ones kept for history.</p>
+  {% if total_size_mb is not none %}<p class="muted">All tables together: {{ total_size_mb|size }}</p>{% endif %}
 </div>
 <div class="card">
   <div class="table-scroll">
@@ -17,7 +18,7 @@
     <tbody class="folder" data-folder="tables:{{ g.name }}">
       <tr class="folder-head"><td colspan="7">
         <button type="button" class="folder-toggle" aria-expanded="false">{{ g.name }}</button>
-        <span class="folder-summary">{{ g.tables|length }} table{{ '' if g.tables|length == 1 else 's' }}{% if g.newest_commit_utc %} · newest change {{ g.newest_commit_utc|when }} IST{% endif %}</span>
+        <span class="folder-summary">{{ g.tables|length }} table{{ '' if g.tables|length == 1 else 's' }}{% if g.size_mb is not none %} · {{ g.size_mb|size }}{% else %} · none created yet{% endif %}{% if g.newest_commit_utc %} · newest change {{ g.newest_commit_utc|when }} IST{% endif %}</span>
       </td></tr>
       {% for t in g.tables %}
       <tr>
@@ -27,7 +28,7 @@
           <td class="num">{{ t.version }}</td>
           <td class="nowrap" data-sort="{{ t.last_commit_utc or '' }}">{{ t.last_commit_utc|when }} IST</td>
           <td>{{ t.last_operation or '—' }}</td>
-          <td class="num nowrap" data-sort="{{ t.size_mb }}">{{ t.size_mb }} MB</td>
+          <td class="num nowrap" data-sort="{{ t.size_mb }}">{{ t.size_mb|size }}</td>
           <td class="actions-col">
             <div class="tables-actions">
             {% for action, label in (('preview', 'Preview'), ('schema', 'Schema'), ('history', 'History'), ('ddl', 'CREATE')) %}

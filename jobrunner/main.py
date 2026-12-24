@@ -69,6 +69,7 @@ from jobrunner.pages import config_api as config_api_pages
 from jobrunner.pages import job_notebooks as job_notebook_pages
 from jobrunner.pages import notebooks as notebook_pages
 from jobrunner.pages import pipelines as pipelines_pages
+from jobrunner.pages import portfolio as portfolio_pages
 from jobrunner.pages import profile as profile_pages
 from jobrunner.pages import sql as sql_pages
 from jobrunner.pages import storage as storage_pages
@@ -80,6 +81,7 @@ from jobrunner.runner import RunQueue
 from jobrunner.scheduler import JobScheduler, format_ist
 from jobrunner.spark_status import fetch_cluster_status
 from jobrunner.sql_engine import SqlEngine
+from jobrunner.tables import fmt_size
 from jobrunner.users import ROLE_LABELS, PasswordBusyError, TOO_MANY_ATTEMPTS_MSG, Users, sees_predictions
 
 logger = logging.getLogger(__name__)
@@ -305,7 +307,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters.update(time=fmt_time, when=fmt_when, duration=fmt_duration, duration_s=duration_seconds,
-                                 logclass=log_class)
+                                 logclass=log_class, size=fmt_size)
     templates.env.globals.update(status_label=status_label, nav=nav_sections(settings),
                                  job_notebook=lambda spec: inspect_job(spec, settings.repo_dir),
                                  links={"master": settings.link_master, "history": settings.link_history,
@@ -880,6 +882,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     job_notebook_pages.register(app, web)
     users_pages.register(app, web)
     profile_pages.register(app, web)
+    portfolio_pages.register(app, web)
     platform_routes.register(app, web)
     from jobrunner.tracking import router as tracking_router
     app.include_router(tracking_router)

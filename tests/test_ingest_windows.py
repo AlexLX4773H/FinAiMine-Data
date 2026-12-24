@@ -246,7 +246,8 @@ def test_check_sources_skips_google_news_when_switched_off(cfg):
 def test_the_pipeline_pages_list_what_run_pipeline_really_does(cfg, monkeypatch):
     functions = {"run_ingest_prices": "ingest_prices", "run_ingest_bhavcopy": "ingest_bhavcopy",
                  "run_ingest_news": "ingest_news", "run_ingest_fundamentals": "ingest_fundamentals",
-                 "run_ingest_mutual_funds": "ingest_mutual_funds", "run_silver_pipeline": "transform_silver",
+                 "run_ingest_mutual_funds": "ingest_mutual_funds", "run_ingest_instruments": "ingest_instruments",
+                 "run_ingest_logos": "ingest_logos", "run_silver_pipeline": "transform_silver",
                  "run_gold_pipeline": "transform_gold", "train_and_predict_all": "train_models", "run_qa": "qa_checks"}
     ran = []
     for name, job_id in functions.items():
@@ -261,7 +262,7 @@ def test_pipeline_backfill_flag_reaches_prices_and_funds(cfg, monkeypatch):
     seen = {}
     monkeypatch.setattr(run_pipeline, "run_ingest_prices", lambda **kw: seen.setdefault("prices", kw))
     monkeypatch.setattr(run_pipeline, "run_ingest_mutual_funds", lambda **kw: seen.setdefault("funds", kw))
-    for name in ("run_ingest_bhavcopy", "run_ingest_news", "run_ingest_fundamentals", "run_silver_pipeline",
+    for name in ("run_ingest_bhavcopy", "run_ingest_instruments", "run_ingest_logos", "run_ingest_news", "run_ingest_fundamentals", "run_silver_pipeline",
                  "run_gold_pipeline", "run_qa"):
         monkeypatch.setattr(run_pipeline, name, lambda **kw: None)
     run_pipeline.main(["--tickers", "TCS.NS", "--backfill", "--skip-news"])

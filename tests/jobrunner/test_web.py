@@ -214,6 +214,12 @@ def test_every_route_goes_through_need(app):
         "/api/me/password",
         "/api/me/access-requests",
         "/api/me/access-requests/{request_id}/withdraw",
+        "/api/me/portfolios",
+        "/api/me/portfolios/{portfolio_id}/holdings",
+        "/api/me/portfolios/{portfolio_id}/rename",
+        "/api/me/portfolios/{portfolio_id}/delete",
+        "/api/me/holdings/match",
+        "/api/me/holdings/track",
     }
     for route in _api_routes(app.routes):
         deps = [d.dependency for d in route.dependencies]

@@ -106,7 +106,7 @@ def _delivery_spikes(views: tuple[StockView, ...]) -> list[StockRow]:
 # ---- news and sentiment ----------------------------------------------------------------
 
 
-def _news_counts(days: pd.DataFrame, t: Snapshot, uni: Universe) -> dict[str, int]:
+def news_counts(days: pd.DataFrame, t: Snapshot, uni: Universe) -> dict[str, int]:
     """symbol -> latest-session ``news_count`` (a valid sentiment day only); no or zero news is left out."""
     symbol_of_ticker = {st.ticker: st.symbol for st in uni.stocks}
     counts: dict[str, int] = {}
@@ -117,7 +117,7 @@ def _news_counts(days: pd.DataFrame, t: Snapshot, uni: Universe) -> dict[str, in
     return counts
 
 
-def _ranked_by_news(counts: dict[str, int]) -> list[tuple[str, int]]:
+def ranked_by_news(counts: dict[str, int]) -> list[tuple[str, int]]:
     return sorted(counts.items(), key=lambda item: (-item[1], item[0]))
 
 
@@ -127,7 +127,7 @@ def _counts_of(row: pd.Series) -> SentimentCounts:
     )
 
 
-def _sentiment(days: pd.DataFrame, t: Snapshot, ranked: list[tuple[str, int]]) -> SentimentOverview:
+def sentiment_overview(days: pd.DataFrame, t: Snapshot, ranked: list[tuple[str, int]]) -> SentimentOverview:
     """``days`` are the enabled stocks' valid sentiment days, none dated after ``as_of``; ``ranked`` is by news."""
     daily = days.groupby("date")[SENTIMENT_COUNTS].sum().sort_index()
     # The schema makes the counts ints, so a session with no sentiment rows is 0/0/0.
@@ -157,7 +157,7 @@ def _median(values: list[float | None]) -> float | None:
     return round_value(statistics.median(present)) if present else None
 
 
-def _model_block(t: Snapshot, uni: Universe) -> OverviewModel:
+def model_overview(t: Snapshot, uni: Universe) -> OverviewModel:
     """Every enabled stock's latest prediction that passes the one model rule (``model_for``)."""
     eligible = [(st, m) for st in uni.stocks if (m := model_for(t, st.ticker)) is not None]
     beating = [(st, m) for st, m in eligible if m.beats_baseline]
@@ -190,7 +190,7 @@ def build_market_overview(
         views = tuple(StockView(row=strip_row_predictions(v.row), delivery_ratio=v.delivery_ratio) for v in views)
     rows = [v.row for v in views]
     days = sentiment_day_rows(t, [st.ticker for st in uni.stocks])
-    ranked = _ranked_by_news(_news_counts(days, t, uni))
+    ranked = ranked_by_news(news_counts(days, t, uni))
     by_symbol = {r.symbol: r for r in rows}
     return MarketOverview(
         as_of=t.as_of,
@@ -204,6 +204,6 @@ def build_market_overview(
             most_news=[by_symbol[symbol] for symbol, _ in ranked[:MOVERS_LIMIT]],
         ),
         map=[MapEntry(symbol=r.symbol, name=r.name, market_cap=r.market_cap, ret_1d_pct=r.ret_1d_pct) for r in rows],
-        sentiment=_sentiment(days, t, ranked),
-        model=_model_block(t, uni) if include_predictions else None,
+        sentiment=sentiment_overview(days, t, ranked),
+        model=model_overview(t, uni) if include_predictions else None,
     )

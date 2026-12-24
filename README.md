@@ -20,7 +20,7 @@ All three can share one machine or run on separate machines in the same LAN.
 
 ```mermaid
 flowchart LR
-    S["Yahoo Finance<br>NSE Bhavcopy<br>AMFI NAVs<br>News feeds"] --> B["Bronze<br>raw rows"]
+    S["Yahoo Finance<br>NSE Bhavcopy<br>AMFI NAVs<br>News feeds<br>Instrument lists"] --> B["Bronze<br>raw rows"]
     B --> V["Silver<br>cleaned and typed"]
     V --> G["Gold<br>features and predictions"]
     G --> W["Workspace :8090"]
@@ -30,14 +30,28 @@ flowchart LR
 
 | Layer | What it holds |
 |---|---|
-| **Bronze** | Rows as they arrive: daily prices and corporate actions, NSE trade and delivery figures, news, company fundamentals and fund NAVs |
-| **Silver** | The same data with types fixed, duplicates removed, daily returns added and news scored for sentiment |
+| **Bronze** | Rows as they arrive: daily prices and corporate actions, NSE trade and delivery figures, news, company fundamentals, fund NAVs, and the NSE, BSE and AMFI lists of every stock, ETF and fund with its ISIN |
+| **Silver** | The same data with types fixed, duplicates removed, daily returns added and news scored for sentiment. Also a link to each tracked company's logo |
 | **Gold** | Per-stock features such as moving averages, RSI, MACD, volatility and delivery spikes, plus daily sentiment, a portfolio summary and model predictions |
 | **Operations** | Requests from users to track more stocks, ETFs or funds |
 
 A new install tracks 51 large Indian stocks based on the Nifty 50, the Nifty 50 index and eight mutual funds. You can change that list on the Config page, or approve requests that people send from the dashboard.
 
 Every source in the diagram works without an API key. Keys for NewsAPI and Financial Modeling Prep are optional extras.
+
+### Company logos
+
+`silver.company_logos` holds a link to each tracked company's logo, never the picture. The **Company logos** job finds it through the company's ISIN on Wikidata, or its Wikipedia article, and tries a company again after 30 days. It doesn't fall back to website icons, so a company without a confirmed logo shows its initials in the dashboard. On a new install about three in four of the default stocks get one.
+
+- To choose a logo yourself, set `logo_url` for that stock in `universe.json` on the Config page.
+- To stop the lookups, set `sources.logos.enabled` to `false` in `ingestion.json`.
+- Logos are trademarks of their companies, and some on Wikipedia are not freely licensed. Check that before you publish the dashboard to other people.
+
+### Portfolios
+
+People can upload their holdings in the dashboard. The file is read in their browser and never reaches this service. It receives names and codes, matches them against `bronze.instruments`, and saves the quantities and costs they confirm in `jobrunner.db`. Portfolios aren't in the warehouse, the SQL editor or the Wiki, and no page here shows them. Anyone who can run code on this server or read its backups can still open that file, and that includes Contributors.
+
+Holdings that aren't tracked arrive on **Tracking requests** like any other request, so you still decide what gets collected.
 
 Some choices worth knowing:
 
@@ -53,7 +67,7 @@ This is a research tool, not financial advice.
 |---|---|
 | **Jobs, Runs, Schedules** | Run ingestion, transforms, training, backups and maintenance by hand or on a timetable, with live logs. **Refresh** on Runs shows what is running now |
 | **Pipelines** | Chain jobs and notebooks into one run. Click a pipeline to see the jobs it runs, in order |
-| **Tables, SQL editor** | Browse table schemas and rows, and run read-only SQL |
+| **Tables, SQL editor** | Browse table schemas and rows, see how much disk space each table and each layer takes, and run read-only SQL |
 | **Notebooks** | JupyterLab with Spark ready to use |
 | **Config** | Choose what to collect and how far back, with version history |
 | **Tracking requests** | Enable, hold or reject instruments people have asked for |
@@ -106,7 +120,7 @@ Signed-in users can request a higher role from the dashboard profile page (`/pro
 
 ### Where accounts are stored
 
-- **Authority:** `state_dir/jobrunner.db` (SQLite, schema v7) holds accounts, `session_epoch`, `last_login_at`, `signup_daily_counts`, `reserved_usernames`, `access_requests`, runs, schedules, pipelines, tokens and query history.
+- **Authority:** `state_dir/jobrunner.db` (SQLite, schema v8) holds accounts, `session_epoch`, `last_login_at`, `signup_daily_counts`, `reserved_usernames`, `access_requests`, uploaded portfolios, runs, schedules, pipelines, tokens and query history.
 - **Delta mirror:** `state_dir/accounts_delta` is a separate operational Delta table maintained off the event loop by `finaimine-jobs`. It stores `username`, `email`, `role`, `password_hash` (Argon2id/scrypt hash string, never a plaintext password), `disabled`, `created_via`, `created_at`, and `updated_at` — **not** `session_epoch`, `last_login_at`, or access requests. Change Data Feed is never enabled on it. It is outside the warehouse, `TABLE_PATHS`, Spark catalog, Tables, Storage, wiki and AI mounts.
 - A plain login updates only `last_login_at` in SQLite and causes no Delta commit unless it upgrades a legacy scrypt hash.
 - **Not a backup substitute:** `accounts_delta` is a mirror only, with no restore command. Always back up `jobrunner.db` (and `user_state.db`, AI state, warehouse and config) consistently. Vacuum runs daily with a 168-hour minimum retention, so old Parquet files and backups can retain removed usernames past vacuum.
@@ -404,7 +418,9 @@ sudo docker compose -f /var/lib/casaos/apps/finaimine-data/docker-compose.yml up
 
 Back up the warehouse, config and state (`jobrunner.db`, `user_state.db`, and AI's `chat.db`) together, with the containers stopped (or using SQLite's backup API). The key that hides usernames in tracking requests lives in `jobrunner.db`, and `state_dir/accounts_delta` is a mirror only — never a replacement for backing up `jobrunner.db`.
 
-For a rollback from schema v7, stop all writes and close public ingress first, restore matching pre-upgrade backups and images together, delete stale `-wal`/`-shm` sidecars from the restore target, and archive `state_dir/accounts_delta` so it rebuilds cleanly from the restored SQLite database. Older images skip v7 and cannot verify Argon2id hashes, so never just downgrade `PRAGMA user_version`.
+**Coming from a version without portfolios:** run **Instrument lists (NSE, BSE, AMFI)** and **Company logos (Wikidata, Wikipedia)** once from **Jobs** after updating. The daily pipeline keeps both current from then on. Don't run the "Create" table jobs for this, because they empty existing tables.
+
+For a rollback from schema v7 or v8, stop all writes and close public ingress first, restore matching pre-upgrade backups and images together, delete stale `-wal`/`-shm` sidecars from the restore target, and archive `state_dir/accounts_delta` so it rebuilds cleanly from the restored SQLite database. Older images skip newer versions and cannot verify Argon2id hashes, so never just downgrade `PRAGMA user_version`.
 
 <details>
 <summary><strong>Upgrading an older Windows install</strong></summary>
@@ -511,6 +527,7 @@ fi
 | "Permission denied" under `/data` on Linux or CasaOS | The host folders must belong to `APP_UID` and `APP_GID` from `.env`. If you change those two, rebuild |
 | Jobs wait forever or Spark runs out of memory | Give Docker more memory, or set `FINAIMINE_PROFILE=auto` |
 | The dashboard has no data | Run the full pipeline once |
+| Uploaded holdings aren't matched | Run **Instrument lists (NSE, BSE, AMFI)** once |
 | The Assistant page says it is unavailable | Start FinAiMine-AI and check `ASSISTANT_API_URL` |
 
 Working on the code? [CLAUDE.md](CLAUDE.md) covers the architecture, tests and conventions.

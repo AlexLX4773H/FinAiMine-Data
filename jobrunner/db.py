@@ -211,7 +211,34 @@ INSERT OR IGNORE INTO reserved_usernames (username, reason, reserved_at)
     AND lower(trim(username)) NOT IN (SELECT username FROM users);
 """
 
-MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7}
+# v8: the portfolios people upload on the dashboard. owner is user:<name> or admin:<name>; the .env admin has no row
+# in users, so delete_user removes a person's portfolios instead of a foreign key.
+_V8 = """
+CREATE TABLE portfolios (
+  id         TEXT PRIMARY KEY,
+  owner      TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  name_key   TEXT NOT NULL,
+  version    INTEGER NOT NULL CHECK (version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (owner, name_key)
+);
+CREATE TABLE portfolio_holdings (
+  portfolio_id   TEXT NOT NULL REFERENCES portfolios(id) ON DELETE CASCADE,
+  instrument_key TEXT NOT NULL,
+  kind           TEXT NOT NULL CHECK (kind IN ('EQUITY','ETF','MUTUALFUND')),
+  name           TEXT NOT NULL,
+  ticker         TEXT,
+  scheme_code    TEXT,
+  quantity       REAL NOT NULL CHECK (quantity > 0),
+  cost           REAL CHECK (cost >= 0),
+  PRIMARY KEY (portfolio_id, instrument_key),
+  CHECK ((ticker IS NULL) != (scheme_code IS NULL))
+);
+"""
+
+MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8}
 SCHEMA_VERSION = max(MIGRATIONS)
 QUERY_HISTORY_KEEP = 500
 
@@ -881,11 +908,12 @@ class Db(TrackingStore):
             return True
 
     def delete_user(self, username: str) -> None:
-        """Delete user (cascading access_requests) and reserve the name against public sign-up."""
+        """Delete user (cascading access_requests) with their portfolios, and reserve the name against public sign-up."""
         now = utc_now_iso()
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             cur = conn.execute("DELETE FROM users WHERE username = ?", (username,))
+            conn.execute("DELETE FROM portfolios WHERE owner = ?", (f"user:{username}",))
             if cur.rowcount == 1:
                 conn.execute(
                     "INSERT OR IGNORE INTO reserved_usernames (username, reason, reserved_at) "

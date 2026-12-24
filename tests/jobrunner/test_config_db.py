@@ -245,7 +245,7 @@ def test_v5_database_migrates_to_v6_preserving_users_and_api_token_rules(tmp_pat
     db = Db(path)
     db.init()
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 8
         actual_users = conn.execute(
             "SELECT username, role, password_hash, disabled, session_epoch, created_at, updated_at, last_login_at "
             "FROM users ORDER BY username"
@@ -267,7 +267,7 @@ def test_v5_database_migrates_to_v6_preserving_users_and_api_token_rules(tmp_pat
     assert db.get_user("v_user").role == "viewer"
     db.init()  # running init twice is harmless
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
         assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 4
 
 

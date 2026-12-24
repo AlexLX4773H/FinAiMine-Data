@@ -17,6 +17,14 @@ from deltalake import DeltaTable, write_deltalake
 from config import settings as cfg
 
 REVIEW_STATUSES = frozenset({"rejected", "on_hold"})
+# An uploaded file can ask for hundreds of symbols at once, so what one person (or everyone together) can put in
+# front of the people who review requests is bounded.
+MAX_NEW_PER_PERSON_PER_DAY = 500
+MAX_UNREVIEWED_SYMBOLS = 2000
+
+
+class TooManyRequests(Exception):
+    pass
 
 _SCHEMA = pa.schema([
     ("request_id", pa.string()), ("symbol", pa.string()), ("name", pa.string()),
@@ -150,6 +158,30 @@ class TrackingStore:
             if last_checked_at is not None:
                 self._apply(rows, {symbol: (configured, configured_at, last_checked_at)})
         return self._personal(username, row), created
+
+    def add_tracking_requests(self, username, items, requested_at, last_checked_at, since):
+        """File many requests in one commit; symbols this person already asked for stay untouched.
+
+        `items` are dicts of symbol, name, exchange and type, none of them enabled for ingestion. `since` is when the
+        daily allowance started. Returns the set of symbols that are new. Raises TooManyRequests and files nothing.
+        """
+        with self._edit_requests() as rows:
+            new = {i["symbol"]: i for i in items if self._id(username, i["symbol"]) not in rows}
+            if not new:
+                return set()
+            recent = sum(1 for key, row in rows.items()
+                         if row["requested_at"] >= since and key == self._id(username, row["symbol"]))
+            if recent + len(new) > MAX_NEW_PER_PERSON_PER_DAY:
+                raise TooManyRequests(f"You can request up to {MAX_NEW_PER_PERSON_PER_DAY} new symbols a day.")
+            waiting = {r["symbol"] for r in rows.values() if not r["configured"] and r.get("review_status") is None}
+            if len(waiting | set(new)) > MAX_UNREVIEWED_SYMBOLS:
+                raise TooManyRequests("Too many requests are waiting for review. Try again after they are reviewed.")
+            for symbol, item in new.items():
+                review_status, reviewed_at = self._symbol_review_state(rows, symbol)
+                key = self._id(username, symbol)
+                rows[key] = dict(item, request_id=key, requested_at=requested_at, configured=False, configured_at=None,
+                                 last_checked_at=last_checked_at, review_status=review_status, reviewed_at=reviewed_at)
+        return set(new)
 
     def get_tracking_request(self, username, symbol):
         row = self._read_requests().get(self._id(username, symbol))

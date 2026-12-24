@@ -22,6 +22,9 @@
     "mutual_funds": {
       "enabled": true,
       "backfill_history": true
+    },
+    "logos": {
+      "enabled": true
     }
   }
 }

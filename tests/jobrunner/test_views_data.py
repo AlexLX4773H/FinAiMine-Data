@@ -3,7 +3,7 @@ import pandas as pd
 from deltalake import write_deltalake
 
 from jobrunner.spark_status import fetch_cluster_status
-from jobrunner.tables import preview, table_infos
+from jobrunner.tables import TableInfo, fmt_size, preview, table_infos, tables_by_layer, total_size_mb
 
 
 def test_table_infos_reports_version_rows_and_operation(tmp_path):
@@ -22,6 +22,20 @@ def test_table_infos_never_raises_on_a_non_delta_folder(tmp_path):
     (folder / "data.csv").write_text("a\n1\n")
     info = table_infos({"old": str(folder)})
     assert (info[0].exists, info[0].version) == (False, None)
+
+
+def test_layers_add_up_the_sizes_of_their_tables():
+    infos = [TableInfo("bronze_prices", "a", True, size_mb=1.25), TableInfo("bronze_news", "b", True, size_mb=2.5),
+             TableInfo("silver_prices", "c", True, size_mb=0.5), TableInfo("gold_predictions", "d", False)]
+    sizes = {g.name: g.size_mb for g in tables_by_layer(infos)}
+    assert sizes == {"bronze": 3.75, "silver": 0.5, "gold": None}  # nothing created is unknown, not 0
+    assert total_size_mb(infos) == 4.25 and total_size_mb([]) is None
+
+
+def test_sizes_switch_to_gb_and_never_show_a_missing_size_as_zero():
+    assert fmt_size(3.75) == "3.75 MB" and fmt_size(1023.99) == "1,023.99 MB"
+    assert fmt_size(0.5) == "512 KB" and fmt_size(0.0001) == "1 KB" and fmt_size(0) == "0.00 MB"
+    assert fmt_size(1536) == "1.50 GB" and fmt_size(None) == "—"
 
 
 def test_preview_limits_rows(tmp_path):

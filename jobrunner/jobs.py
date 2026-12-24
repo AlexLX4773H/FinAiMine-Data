@@ -55,6 +55,13 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
     JobSpec("ingest_mutual_funds", "Ingest", "Mutual fund NAVs (mftool)",
             "Latest NAV for the tracked AMFI schemes into bronze/mutual_funds.",
             ("python", "-m", "etl.ingest_mutual_funds"), (), 15),
+    JobSpec("ingest_instruments", "Ingest", "Instrument lists (NSE, BSE, AMFI)",
+            "Every listed stock, ETF and mutual fund with its ISIN into bronze/instruments. Uploaded holdings are "
+            "matched against it.",
+            ("python", "-m", "etl.ingest_instruments"), (), 15),
+    JobSpec("ingest_logos", "Ingest", "Company logos (Wikidata, Wikipedia)",
+            "A link to each tracked company's logo into silver/company_logos. Looks a stock up again after 30 days.",
+            ("python", "-m", "etl.ingest_logos"), (), 15),
     JobSpec("transform_silver", "Transform", "Build Silver tables",
             "Clean, type and de-duplicate Bronze; score news sentiment.",
             ("python", "-m", "etl.transform_silver"), (), 30),
@@ -114,7 +121,7 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
 # What run_pipeline.py does, in order, as the jobs that do the same work one at a time.
 # tests/test_ingest_windows.py runs run_pipeline.py against this list, so the two can't drift apart.
 _PIPELINE_STEPS = ("ingest_prices", "ingest_bhavcopy", "ingest_news", "ingest_fundamentals", "ingest_mutual_funds",
-                   "transform_silver", "transform_gold", "train_models", "qa_checks")
+                   "ingest_instruments", "ingest_logos", "transform_silver", "transform_gold", "train_models", "qa_checks")
 
 
 def pipeline_steps(job_id: str) -> List[JobSpec]:

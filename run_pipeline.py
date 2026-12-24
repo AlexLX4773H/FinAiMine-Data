@@ -16,6 +16,8 @@ from config import store
 from config.settings import new_run_id
 from etl.ingest_bhavcopy import run_ingest_bhavcopy
 from etl.ingest_fundamentals import run_ingest_fundamentals
+from etl.ingest_instruments import run_ingest_instruments
+from etl.ingest_logos import run_ingest_logos
 from etl.ingest_mutual_funds import run_ingest_mutual_funds
 from etl.ingest_news import run_ingest_news
 from etl.ingest_prices import run_ingest_prices
@@ -55,6 +57,8 @@ def run_full_pipeline(
         run_ingest_news(tickers=names, run_id=rid)
     run_ingest_fundamentals(tickers=names, run_id=rid)
     run_ingest_mutual_funds(run_id=rid, backfill=backfill)
+    run_ingest_instruments(run_id=rid)
+    run_ingest_logos(run_id=rid)
 
     logger.info(">>> STEP 2: SILVER")
     run_silver_pipeline(run_id=rid)

@@ -103,6 +103,18 @@ SILVER_DDLS = (
             ("_transformed_at", "STRING"),
         ),
     ),
+    TableDDL(
+        key="silver_company_logos",
+        columns=(
+            ("ticker", "STRING"),
+            ("logo_url", "STRING"),
+            ("logo_source", "STRING"),
+            ("source_page", "STRING"),
+            ("item_id", "STRING"),
+            ("checked_at", "STRING"),
+            ("_run_id", "STRING"),
+        ),
+    ),
 )
 
 

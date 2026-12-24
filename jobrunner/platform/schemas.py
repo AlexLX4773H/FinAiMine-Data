@@ -4,9 +4,9 @@ Every field is required; "number | null" in the contract is ``float | None`` her
 value must be sent as an explicit null, never omitted and never 0.
 """
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 Role = Literal["viewer", "reader", "writer", "contributor", "admin"]
 
@@ -38,6 +38,7 @@ class StockRow(_Contract):
     symbol: str
     ticker: str
     name: str
+    logo_url: str | None
     date: str | None
     close: float | None
     change: float | None
@@ -440,3 +441,176 @@ class StatePutIn(_Contract):
 class StatePutOut(_Contract):
     key: str
     version: int
+
+
+# ---- portfolios and uploaded holdings --------------------------------------------------
+
+InstrumentType = Literal["EQUITY", "ETF", "MUTUALFUND"]
+TrackingState = Literal["configured", "pending", "on_hold", "rejected", "none", "unknown"]
+_Quantity = Annotated[float, Field(gt=0, le=1e12, allow_inf_nan=False)]
+_Cost = Annotated[float, Field(ge=0, le=1e15, allow_inf_nan=False)]
+_Key = Annotated[str, Field(min_length=4, max_length=20)]
+
+
+class MatchRowIn(_Contract):
+    row: int
+    isin: Annotated[str, Field(max_length=20)] = ""
+    symbol: Annotated[str, Field(max_length=60)] = ""
+    exchange: Annotated[str, Field(max_length=20)] = ""
+    scheme_code: Annotated[str, Field(max_length=12)] = ""
+    name: Annotated[str, Field(max_length=200)] = ""
+
+
+class MatchIn(_Contract):
+    rows: Annotated[list[MatchRowIn], Field(min_length=1, max_length=500)]
+
+
+class CandidateOut(_Contract):
+    key: str
+    type: InstrumentType
+    name: str
+    symbol: str | None
+    scheme_code: str | None
+    exchange: str
+    tracking: TrackingState
+
+
+class MatchRowOut(_Contract):
+    row: int
+    status: Literal["matched", "choose", "unmatched"]
+    reason: Literal["bad_isin", "foreign", "partly_paid", "bond", "not_listed", "name_only"] | None
+    exact: bool  # the first candidate has exactly the words of the name asked for
+    candidates: list[CandidateOut]
+
+
+class MatchOut(_Contract):
+    lists_date: str | None
+    rows: list[MatchRowOut]
+
+
+class TrackIn(_Contract):
+    keys: Annotated[list[_Key], Field(min_length=1, max_length=500)]
+
+
+class TrackResult(_Contract):
+    key: str
+    status: TrackingState
+    created: bool
+
+
+class TrackOut(_Contract):
+    results: list[TrackResult]
+
+
+class HoldingIn(_Contract):
+    key: _Key
+    quantity: _Quantity
+    cost: _Cost | None
+
+
+_Holdings = Annotated[list[HoldingIn], Field(min_length=1, max_length=500)]
+
+
+class PortfolioCreateIn(_Contract):
+    name: Annotated[str, Field(max_length=200)]
+    holdings: _Holdings
+
+
+class PortfolioReplaceIn(_Contract):
+    version: int
+    holdings: _Holdings
+
+
+class PortfolioRenameIn(_Contract):
+    version: int
+    name: Annotated[str, Field(max_length=200)]
+
+
+class PortfolioDeleteIn(_Contract):
+    version: int
+
+
+class PortfolioItem(_Contract):
+    id: str
+    name: str
+    version: int
+    holdings: int
+    updated_at: str
+
+
+class PortfoliosOut(_Contract):
+    portfolios: list[PortfolioItem]
+    max_portfolios: int
+    max_holdings: int
+
+
+class PortfolioDay(_Contract):
+    change: float | None
+    pct: float | None
+    counted: int  # holdings with a latest price and the one before it
+
+
+class PortfolioPnl(_Contract):
+    amount: float | None
+    pct: float | None
+    cost: float | None  # what the counted holdings were bought for
+    counted: int  # priced holdings whose cost is known
+
+
+class PortfolioBreadth(_Contract):
+    up: int
+    down: int
+    unchanged: int
+    missing: int
+
+
+class PortfolioPoint(_Contract):
+    date: str
+    value: float | None
+    nifty: float | None
+
+
+class PortfolioChart(_Contract):
+    points: list[PortfolioPoint]
+    counted: int
+    limited_by: str | None  # the holding whose short price history the chart starts with
+
+
+class HoldingRow(_Contract):
+    key: str
+    type: InstrumentType
+    name: str
+    ticker: str | None
+    symbol: str | None
+    scheme_code: str | None
+    logo_url: str | None
+    quantity: float
+    cost: float | None
+    average_cost: float | None
+    price: float | None
+    price_date: str | None
+    value: float | None
+    weight_pct: float | None
+    day_change: float | None
+    day_pct: float | None
+    pnl: float | None
+    pnl_pct: float | None
+    spark_30: Spark
+    tracking: TrackingState
+    reason: Literal["not_tracked", "waiting", "old_price"] | None
+
+
+class PortfolioOverview(_Contract):
+    as_of: str | None
+    stock_date: str | None
+    fund_date: str | None
+    holdings_total: int
+    holdings_priced: int
+    value: float | None
+    day: PortfolioDay
+    pnl: PortfolioPnl
+    breadth: PortfolioBreadth
+    chart: PortfolioChart
+    sentiment: SentimentOverview | None
+    model: OverviewModel | None
+    holdings: list[HoldingRow]

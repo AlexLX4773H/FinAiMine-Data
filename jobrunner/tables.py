@@ -40,6 +40,23 @@ class LayerGroup:
     name: str
     tables: List[TableInfo]
     newest_commit_utc: Optional[str]
+    size_mb: Optional[float] = None  # None when no table in the layer has a known size
+
+
+def fmt_size(size_mb: Optional[float]) -> str:
+    """A size in MB as text: KB under 1 MB, GB from 1,024 MB up. An unknown size is a dash, never 0."""
+    if size_mb is None:
+        return "—"
+    if size_mb >= 1024:
+        return f"{size_mb / 1024:,.2f} GB"
+    if 0 < size_mb < 1:
+        return f"{max(1, round(size_mb * 1024)):,} KB"
+    return f"{size_mb:,.2f} MB"
+
+
+def total_size_mb(infos: List[TableInfo]) -> Optional[float]:
+    sizes = [t.size_mb for t in infos if t.size_mb is not None]
+    return sum(sizes) if sizes else None
 
 
 def tables_by_layer(infos: List[TableInfo]) -> List[LayerGroup]:
@@ -53,7 +70,7 @@ def tables_by_layer(infos: List[TableInfo]) -> List[LayerGroup]:
     for layer in layers:
         tables = [t for t in infos if t.layer == layer]
         stamps = [t.last_commit_utc for t in tables if t.last_commit_utc]
-        groups.append(LayerGroup(layer, tables, max(stamps) if stamps else None))
+        groups.append(LayerGroup(layer, tables, max(stamps) if stamps else None, total_size_mb(tables)))
     return groups
 
 
@@ -71,7 +88,7 @@ def _info(name: str, path: str) -> TableInfo:
                      if stamp else None)
         return TableInfo(name, path, exists=True, version=dt.version(), last_commit_utc=committed,
                          last_operation=last.get("operation"), row_count=int(rows),
-                         size_mb=round(size / 1_048_576, 2))
+                         size_mb=round(size / 1_048_576, 4))
     except Exception:
         return TableInfo(name, path, exists=False)
 

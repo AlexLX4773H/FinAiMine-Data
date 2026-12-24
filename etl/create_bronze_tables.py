@@ -114,6 +114,21 @@ BRONZE_DDLS = (
             ("symbol", "STRING"),
         ),
     ),
+    TableDDL(
+        key="bronze_instruments",
+        columns=(
+            ("source", "STRING"),
+            ("code", "STRING"),
+            ("kind", "STRING"),
+            ("symbol", "STRING"),
+            ("name", "STRING"),
+            ("isin", "STRING"),
+            ("isin_alt", "STRING"),
+            ("series", "STRING"),
+            ("_run_id", "STRING"),
+            ("_ingested_at", "STRING"),
+        ),
+    ),
 )
 
 
