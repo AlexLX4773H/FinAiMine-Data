@@ -81,6 +81,27 @@ def test_split_strips_comments_and_keeps_strings():
     "SELECT system.builtin.java_method('a','b')",
     "SELECT IDENTIFIER /* c */ ('java_method')('a','b')",
     "SELECT TRANSFORM(a) USING/**/r'cat' FROM t",
+    # By-path Delta / file reads (ruling 3).
+    "SELECT * FROM table_changes_by_path('/data/state/accounts_delta', 0)",
+    "SELECT * FROM TABLE_CHANGES_BY_PATH /* c */ ('/tmp/t', 0)",
+    "SELECT * FROM `table_changes_by_path`('/tmp/t', 0)",
+    "SELECT * FROM system.builtin.table_changes_by_path('/tmp/t', 0)",
+    "DESCRIBE DETAIL '/data/state/accounts_delta'",
+    'DESCRIBE DETAIL "/data/state/accounts_delta"',
+    "desc /* c */ detail /* c */ r'/tmp/t'",
+    "DESCRIBE HISTORY '/data/state/accounts_delta'",
+    "DESC HISTORY '/tmp/t'",
+    "DESCRIBE /* c */ HISTORY /* c */ '/tmp/t'",
+    "DESCRIBE DETAIL delta.`/data/state/accounts_delta`",
+    "DESCRIBE HISTORY `delta`.`/data/state/accounts_delta`",
+    "DESCRIBE DETAIL delta.'/tmp/t'",
+    "DESCRIBE HISTORY `/tmp/t`",
+    "SELECT * FROM delta.`/data/state/accounts_delta`",
+    "SELECT * FROM delta.'/tmp/t'",
+    "SELECT * FROM parquet.`/tmp/file.parquet`",
+    "SELECT * FROM text.`/etc/passwd`",
+    "TABLE delta.`/tmp/t`",
+    "DESCRIBE delta.`/tmp/t`",
 ])
 def test_blocked_features_are_refused(sql):
     with pytest.raises(BlockedFeatureError, match=re.escape(BLOCKED_MESSAGE)):
@@ -97,6 +118,12 @@ def test_blocked_features_are_refused(sql):
     'SELECT "reflect(" AS s',
     "SELECT 1 -- java_method('a', 'b')",
     "SELECT * FROM a JOIN b USING (id) WHERE r = ''",
+    # Catalog-name table_changes and DESCRIBE HISTORY/DETAIL keep working (ruling 3).
+    "SELECT * FROM table_changes('bronze.prices', 0)",
+    "DESCRIBE HISTORY bronze.prices",
+    "DESCRIBE DETAIL gold.stock_features",
+    "DESCRIBE HISTORY `bronze`.`prices`",
+    "DESC DETAIL `gold`.`stock_features`",
 ])
 def test_ordinary_queries_still_pass(sql):
     assert check_read_only(sql)

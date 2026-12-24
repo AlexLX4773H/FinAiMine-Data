@@ -41,7 +41,9 @@
   </form>
   {% endif %}
   <a class="btn btn-ghost btn-sm nb-lab-link" href="/notebooks/export.zip" download title="Export all notebooks as a .zip">⤓ Export all (.zip)</a>
+  {% if not is_public_host %}
   <a class="btn btn-ghost btn-sm" href="{{ jupyter_url }}/lab" target="_blank" rel="noopener">JupyterLab ↗</a>
+  {% endif %}
 </div>
 <div class="card nb-tree">
   {% if tree.folders or tree.notebooks %}

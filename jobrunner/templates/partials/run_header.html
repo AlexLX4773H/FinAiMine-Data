@@ -16,8 +16,10 @@
     {% if run.exit_code is not none %} · exit {{ run.exit_code }}{% endif %}
     {% if run.message %} · {{ run.message }}{% endif %}
   </p>
+  {% if not is_public_host %}
   <p class="muted small">Spark:
     <a href="{{ links.live }}" target="_blank" rel="noopener">live job ↗ :9040</a> ·
     <a href="{{ links.history }}" target="_blank" rel="noopener">history ↗ :9180</a>
   </p>
+  {% endif %}
 </div>

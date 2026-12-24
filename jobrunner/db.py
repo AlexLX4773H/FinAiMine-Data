@@ -170,7 +170,48 @@ DROP TABLE users;
 ALTER TABLE users_v6 RENAME TO users;
 """
 
-MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6}
+# v7: account email/origin, signup daily counter, reserved usernames, and role access requests.
+_V7 = """
+ALTER TABLE users ADD COLUMN email TEXT;
+ALTER TABLE users ADD COLUMN created_via TEXT NOT NULL DEFAULT 'admin' CHECK (created_via IN ('admin','signup'));
+CREATE TABLE signup_daily_counts (
+  utc_date TEXT PRIMARY KEY,
+  count    INTEGER NOT NULL CHECK (count >= 0)
+);
+CREATE TABLE reserved_usernames (
+  username    TEXT PRIMARY KEY,
+  reason      TEXT NOT NULL,
+  reserved_at TEXT NOT NULL
+);
+CREATE TABLE access_requests (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  username       TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+  from_role      TEXT NOT NULL CHECK (from_role IN ('viewer','reader','writer','contributor')),
+  requested_role TEXT NOT NULL CHECK (requested_role IN ('reader','writer','contributor')),
+  reason         TEXT NOT NULL DEFAULT '',
+  status         TEXT NOT NULL CHECK (status IN ('pending','approved','rejected','withdrawn','cancelled')),
+  created_at     TEXT NOT NULL,
+  CHECK (
+    (from_role = 'viewer' AND requested_role IN ('reader','writer','contributor'))
+    OR (from_role = 'reader' AND requested_role IN ('writer','contributor'))
+    OR (from_role = 'writer' AND requested_role = 'contributor')
+  )
+);
+CREATE UNIQUE INDEX idx_access_requests_pending ON access_requests(username) WHERE status = 'pending';
+CREATE INDEX idx_access_requests_user_id ON access_requests(username, id DESC);
+INSERT OR IGNORE INTO reserved_usernames (username, reason, reserved_at)
+  SELECT DISTINCT lower(trim(started_by)), 'history', strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')
+  FROM runs
+  WHERE started_by IS NOT NULL AND trim(started_by) != ''
+    AND lower(trim(started_by)) NOT IN (SELECT username FROM users);
+INSERT OR IGNORE INTO reserved_usernames (username, reason, reserved_at)
+  SELECT DISTINCT lower(trim(username)), 'history', strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')
+  FROM query_history
+  WHERE username IS NOT NULL AND trim(username) != ''
+    AND lower(trim(username)) NOT IN (SELECT username FROM users);
+"""
+
+MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7}
 SCHEMA_VERSION = max(MIGRATIONS)
 QUERY_HISTORY_KEEP = 500
 
@@ -178,8 +219,45 @@ _RUN_FIELDS = ("job_id", "params", "status", "trigger", "queued_at", "started_at
                "finished_at", "exit_code", "message", "log_path", "parent_run_id", "step_index",
                "output_path", "spec", "started_by")
 _SCHEDULE_FIELDS = ("name", "job_id", "cron", "params", "enabled")
-_USER_FIELDS = ("role", "password_hash", "disabled", "session_epoch", "updated_at", "last_login_at")
+_USER_FIELDS = ("role", "password_hash", "disabled", "session_epoch", "updated_at", "last_login_at", "email")
 _COLUMNS = {"params": "params_json", "trigger": '"trigger"', "spec": "spec_json"}
+_ROLE_RANK = {"viewer": 0, "reader": 1, "writer": 2, "contributor": 3}
+
+
+class UsernameTakenError(Exception):
+    pass
+
+
+class DailySignupLimitError(Exception):
+    pass
+
+
+class StaleAccountError(Exception):
+    pass
+
+
+class PendingEmailChangeError(Exception):
+    pass
+
+
+class PendingRequestExistsError(Exception):
+    pass
+
+
+class EmailRequiredError(Exception):
+    pass
+
+
+class InvalidRoleRequestError(Exception):
+    pass
+
+
+class StaleRequestError(Exception):
+    pass
+
+
+class NoSuchUserError(Exception):
+    pass
 
 
 def utc_now_iso() -> str:
@@ -244,6 +322,22 @@ class UserRecord:
     created_at: str
     updated_at: str
     last_login_at: Optional[str] = None
+    email: Optional[str] = None
+    created_via: str = "admin"
+
+
+@dataclass(frozen=True)
+class AccessRequestRow:
+    id: int
+    username: str
+    from_role: str
+    requested_role: str
+    reason: str
+    status: str
+    created_at: str
+    email: Optional[str] = None
+    current_role: Optional[str] = None
+    disabled: bool = False
 
 
 @dataclass
@@ -313,6 +407,23 @@ def _user_from(row: sqlite3.Row) -> UserRecord:
         username=row["username"], role=row["role"], password_hash=row["password_hash"],
         disabled=bool(row["disabled"]), session_epoch=row["session_epoch"], created_at=row["created_at"],
         updated_at=row["updated_at"], last_login_at=row["last_login_at"],
+        email=row["email"], created_via=row["created_via"],
+    )
+
+
+def _access_request_from(row: sqlite3.Row) -> AccessRequestRow:
+    keys = row.keys()
+    return AccessRequestRow(
+        id=int(row["id"]),
+        username=row["username"],
+        from_role=row["from_role"],
+        requested_role=row["requested_role"],
+        reason=row["reason"],
+        status=row["status"],
+        created_at=row["created_at"],
+        email=row["email"] if "email" in keys else None,
+        current_role=row["current_role"] if "current_role" in keys else None,
+        disabled=bool(row["disabled"]) if "disabled" in keys else False,
     )
 
 
@@ -324,9 +435,14 @@ class Db(TrackingStore):
     def _conn(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.path, timeout=10)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
         try:
             yield conn
             conn.commit()
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
         finally:
             conn.close()
 
@@ -336,9 +452,18 @@ class Db(TrackingStore):
         with self._conn() as conn:
             conn.executescript(SCHEMA)
             version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"Database schema version {version} is newer than supported version {SCHEMA_VERSION}."
+                )
             for number in sorted(MIGRATIONS):
                 if number > version:
-                    conn.executescript(f"BEGIN;\n{MIGRATIONS[number]}\nPRAGMA user_version = {number};\nCOMMIT;")
+                    try:
+                        conn.executescript(f"BEGIN;\n{MIGRATIONS[number]}\nPRAGMA user_version = {number};\nCOMMIT;")
+                    except BaseException:
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK")
+                        raise
 
         self._init_tracking()
 
@@ -513,15 +638,102 @@ class Db(TrackingStore):
         return [QueryRow(**dict(r)) for r in rows]
 
     # ---------------------------------------------------------------- users
-    def insert_user(self, rec: UserRecord) -> None:
+    def insert_user(self, rec: UserRecord, *, lift_reservation: bool = False) -> None:
         """Raises sqlite3.IntegrityError if the username exists."""
         with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "INSERT INTO users (username, role, password_hash, disabled, session_epoch, created_at, "
-                "updated_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "updated_at, last_login_at, email, created_via) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (rec.username, rec.role, rec.password_hash, _value("disabled", rec.disabled), rec.session_epoch,
-                 rec.created_at, rec.updated_at, rec.last_login_at),
+                 rec.created_at, rec.updated_at, rec.last_login_at, rec.email, rec.created_via),
             )
+            if lift_reservation:
+                conn.execute("DELETE FROM reserved_usernames WHERE username = ?", (rec.username,))
+
+    def create_signup_user(self, rec: UserRecord, utc_date: str, daily_limit: int) -> None:
+        """Atomically reserve-check, cap-check, insert a signup viewer, and increment the UTC day counter."""
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM reserved_usernames WHERE username = ?", (rec.username,)).fetchone():
+                raise UsernameTakenError()
+            if conn.execute("SELECT 1 FROM users WHERE username = ?", (rec.username,)).fetchone():
+                raise UsernameTakenError()
+            row = conn.execute("SELECT count FROM signup_daily_counts WHERE utc_date = ?", (utc_date,)).fetchone()
+            current_count = int(row["count"]) if row else 0
+            if current_count >= daily_limit:
+                raise DailySignupLimitError()
+            try:
+                conn.execute(
+                    "INSERT INTO users (username, role, password_hash, disabled, session_epoch, created_at, "
+                    "updated_at, last_login_at, email, created_via) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (rec.username, rec.role, rec.password_hash, _value("disabled", rec.disabled), rec.session_epoch,
+                     rec.created_at, rec.updated_at, rec.last_login_at, rec.email, rec.created_via),
+                )
+            except sqlite3.IntegrityError:
+                raise UsernameTakenError() from None
+            conn.execute(
+                "INSERT INTO signup_daily_counts (utc_date, count) VALUES (?, 1) "
+                "ON CONFLICT (utc_date) DO UPDATE SET count = count + 1",
+                (utc_date,),
+            )
+
+    def signup_count_for_date(self, utc_date: str) -> int:
+        with self._conn() as conn:
+            row = conn.execute("SELECT count FROM signup_daily_counts WHERE utc_date = ?", (utc_date,)).fetchone()
+        return int(row["count"]) if row else 0
+
+    def is_username_reserved(self, username: str) -> bool:
+        with self._conn() as conn:
+            row = conn.execute("SELECT 1 FROM reserved_usernames WHERE username = ?", (username,)).fetchone()
+        return row is not None
+
+    def reserve_usernames(self, names: Sequence[str], reason: str = "manual") -> int:
+        """Reserve normalized usernames that do not currently have an account in `users`."""
+        now = utc_now_iso()
+        added = 0
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for name in names:
+                if conn.execute("SELECT 1 FROM users WHERE username = ?", (name,)).fetchone():
+                    continue
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO reserved_usernames (username, reason, reserved_at) VALUES (?, ?, ?)",
+                    (name, reason, now),
+                )
+                added += cur.rowcount
+        return added
+
+    def list_reserved_usernames(self) -> List[str]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT username FROM reserved_usernames ORDER BY username").fetchall()
+        return [r["username"] for r in rows]
+
+    def seed_reservations_from_user_state(self, state_db_path: Path) -> int:
+        """Reserve orphan username-keyed rows from Data's user_state.db at startup."""
+        path = Path(state_db_path)
+        if not path.is_file():
+            return 0
+        try:
+            state_conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5)
+            try:
+                has_table = state_conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_state'"
+                ).fetchone()
+                if not has_table:
+                    return 0
+                raw_names = [
+                    str(row[0]).strip().lower()
+                    for row in state_conn.execute(
+                        "SELECT DISTINCT username FROM user_state WHERE username IS NOT NULL AND trim(username) != ''"
+                    ).fetchall()
+                ]
+            finally:
+                state_conn.close()
+        except sqlite3.Error:
+            return 0
+        names = [n for n in raw_names if n]
+        return self.reserve_usernames(names, reason="user_state") if names else 0
 
     def get_user(self, username: str) -> Optional[UserRecord]:
         with self._conn() as conn:
@@ -533,6 +745,27 @@ class Db(TrackingStore):
             rows = conn.execute("SELECT * FROM users ORDER BY username").fetchall()
         return [_user_from(r) for r in rows]
 
+    def list_users_for_mirror(self) -> List[Dict[str, Any]]:
+        """Sorted projection for the accounts Delta mirror (excludes session_epoch and last_login_at)."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT username, email, role, password_hash, disabled, created_via, created_at, updated_at "
+                "FROM users ORDER BY username"
+            ).fetchall()
+        return [
+            {
+                "username": row["username"],
+                "email": row["email"],
+                "role": row["role"],
+                "password_hash": row["password_hash"],
+                "disabled": bool(row["disabled"]),
+                "created_via": row["created_via"],
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+            for row in rows
+        ]
+
     def update_user(self, username: str, **fields) -> None:
         if not fields:
             return
@@ -540,9 +773,241 @@ class Db(TrackingStore):
         with self._conn() as conn:
             conn.execute(f"UPDATE users SET {sql} WHERE username = ?", values + [username])
 
-    def delete_user(self, username: str) -> None:
+    def rehash_password_cas(self, username: str, old_hash: str, expected_epoch: int,
+                            new_hash: str, updated_at: str) -> bool:
+        """Upgrade a verified password hash without changing session_epoch."""
         with self._conn() as conn:
-            conn.execute("DELETE FROM users WHERE username = ?", (username,))
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                "UPDATE users SET password_hash = ?, updated_at = ? "
+                "WHERE username = ? AND password_hash = ? AND session_epoch = ? AND disabled = 0",
+                (new_hash, updated_at, username, old_hash, expected_epoch),
+            )
+            return cur.rowcount == 1
+
+    def change_own_password_cas(self, username: str, expected_epoch: int, old_hash: str,
+                                new_hash: str, new_epoch: int, updated_at: str) -> int:
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                "UPDATE users SET password_hash = ?, session_epoch = ?, updated_at = ? "
+                "WHERE username = ? AND session_epoch = ? AND password_hash = ? AND disabled = 0",
+                (new_hash, new_epoch, updated_at, username, expected_epoch, old_hash),
+            )
+            if cur.rowcount != 1:
+                raise StaleAccountError()
+            return new_epoch
+
+    def reset_user_password(self, username: str, new_hash: str, new_epoch: int, updated_at: str) -> None:
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                "UPDATE users SET password_hash = ?, session_epoch = ?, updated_at = ? WHERE username = ?",
+                (new_hash, new_epoch, updated_at, username),
+            )
+            if cur.rowcount != 1:
+                raise NoSuchUserError()
+
+    def set_user_role(self, username: str, role: str, updated_at: str) -> bool:
+        """Change a user's role; cancels pending access requests only when the role actually changes."""
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT role FROM users WHERE username = ?", (username,)).fetchone()
+            if row is None:
+                raise NoSuchUserError()
+            if row["role"] == role:
+                return False
+            cur = conn.execute(
+                "UPDATE users SET role = ?, updated_at = ? WHERE username = ? AND role = ?",
+                (role, updated_at, username, row["role"]),
+            )
+            if cur.rowcount != 1:
+                raise NoSuchUserError()
+            conn.execute(
+                "UPDATE access_requests SET status = 'cancelled' WHERE username = ? AND status = 'pending'",
+                (username,),
+            )
+            return True
+
+    def set_user_disabled(self, username: str, disabled: bool, new_epoch: int, updated_at: str) -> bool:
+        """Enable or disable a user; disabling revokes sessions and cancels any pending request."""
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT disabled FROM users WHERE username = ?", (username,)).fetchone()
+            if row is None:
+                raise NoSuchUserError()
+            changed = bool(row["disabled"]) != bool(disabled)
+            if disabled:
+                conn.execute(
+                    "UPDATE users SET disabled = 1, session_epoch = ?, updated_at = ? WHERE username = ?",
+                    (new_epoch, updated_at, username),
+                )
+                conn.execute(
+                    "UPDATE access_requests SET status = 'cancelled' WHERE username = ? AND status = 'pending'",
+                    (username,),
+                )
+            else:
+                conn.execute(
+                    "UPDATE users SET disabled = 0, updated_at = ? WHERE username = ?",
+                    (updated_at, username),
+                )
+            return changed
+
+    def update_own_email(self, username: str, expected_epoch: int, email: Optional[str],
+                         updated_at: str) -> bool:
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT email FROM users WHERE username = ? AND session_epoch = ? AND disabled = 0",
+                (username, expected_epoch),
+            ).fetchone()
+            if row is None:
+                raise StaleAccountError()
+            if row["email"] == email:
+                return False
+            pending = conn.execute(
+                "SELECT 1 FROM access_requests WHERE username = ? AND status = 'pending'",
+                (username,),
+            ).fetchone()
+            if pending is not None:
+                raise PendingEmailChangeError()
+            cur = conn.execute(
+                "UPDATE users SET email = ?, updated_at = ? "
+                "WHERE username = ? AND session_epoch = ? AND disabled = 0",
+                (email, updated_at, username, expected_epoch),
+            )
+            if cur.rowcount != 1:
+                raise StaleAccountError()
+            return True
+
+    def delete_user(self, username: str) -> None:
+        """Delete user (cascading access_requests) and reserve the name against public sign-up."""
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute("DELETE FROM users WHERE username = ?", (username,))
+            if cur.rowcount == 1:
+                conn.execute(
+                    "INSERT OR IGNORE INTO reserved_usernames (username, reason, reserved_at) "
+                    "VALUES (?, 'deleted', ?)",
+                    (username, now),
+                )
+
+    # ---------------------------------------------------------------- access requests
+    def get_latest_access_request(self, username: str) -> Optional[AccessRequestRow]:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM access_requests WHERE username = ? ORDER BY id DESC LIMIT 1",
+                (username,),
+            ).fetchone()
+        return _access_request_from(row) if row else None
+
+    def list_pending_access_requests(self) -> List[AccessRequestRow]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT r.*, u.email AS email, u.role AS current_role, u.disabled AS disabled "
+                "FROM access_requests r JOIN users u ON u.username = r.username "
+                "WHERE r.status = 'pending' ORDER BY r.id ASC"
+            ).fetchall()
+        return [_access_request_from(r) for r in rows]
+
+    def count_pending_access_requests(self) -> int:
+        with self._conn() as conn:
+            row = conn.execute("SELECT COUNT(*) FROM access_requests WHERE status = 'pending'").fetchone()
+        return int(row[0])
+
+    def create_access_request(self, username: str, expected_epoch: int, requested_role: str,
+                              reason: str, created_at: str) -> AccessRequestRow:
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            user = conn.execute(
+                "SELECT role, email FROM users WHERE username = ? AND session_epoch = ? AND disabled = 0",
+                (username, expected_epoch),
+            ).fetchone()
+            if user is None:
+                raise StaleAccountError()
+            from_role = user["role"]
+            if requested_role not in ("reader", "writer", "contributor"):
+                raise InvalidRoleRequestError()
+            if _ROLE_RANK[requested_role] <= _ROLE_RANK[from_role]:
+                raise InvalidRoleRequestError()
+            if not user["email"]:
+                raise EmailRequiredError()
+            try:
+                cur = conn.execute(
+                    "INSERT INTO access_requests (username, from_role, requested_role, reason, status, created_at) "
+                    "VALUES (?, ?, ?, ?, 'pending', ?)",
+                    (username, from_role, requested_role, reason, created_at),
+                )
+            except sqlite3.IntegrityError:
+                raise PendingRequestExistsError() from None
+            row = conn.execute("SELECT * FROM access_requests WHERE id = ?", (int(cur.lastrowid),)).fetchone()
+            return _access_request_from(row)
+
+    def withdraw_access_request(self, username: str, expected_epoch: int, request_id: int) -> None:
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            user = conn.execute(
+                "SELECT 1 FROM users WHERE username = ? AND session_epoch = ? AND disabled = 0",
+                (username, expected_epoch),
+            ).fetchone()
+            if user is None:
+                raise StaleAccountError()
+            cur = conn.execute(
+                "UPDATE access_requests SET status = 'withdrawn' "
+                "WHERE id = ? AND username = ? AND status = 'pending'",
+                (request_id, username),
+            )
+            if cur.rowcount != 1:
+                raise StaleRequestError()
+
+    def approve_access_request(self, request_id: int, env_admin_name: str,
+                               updated_at: str) -> Tuple[str, str, str]:
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            req = conn.execute(
+                "SELECT * FROM access_requests WHERE id = ? AND status = 'pending'",
+                (request_id,),
+            ).fetchone()
+            if req is None:
+                raise StaleRequestError()
+            username = req["username"]
+            if username == env_admin_name:
+                raise StaleRequestError()
+            user = conn.execute(
+                "SELECT role, email, disabled FROM users WHERE username = ?",
+                (username,),
+            ).fetchone()
+            if user is None or user["disabled"] or user["role"] != req["from_role"] or not user["email"]:
+                raise StaleRequestError()
+            if req["requested_role"] not in ("reader", "writer", "contributor"):
+                raise StaleRequestError()
+            if _ROLE_RANK[req["requested_role"]] <= _ROLE_RANK[user["role"]]:
+                raise StaleRequestError()
+            cur_user = conn.execute(
+                "UPDATE users SET role = ?, updated_at = ? "
+                "WHERE username = ? AND role = ? AND disabled = 0 AND email IS NOT NULL AND email != ''",
+                (req["requested_role"], updated_at, username, req["from_role"]),
+            )
+            if cur_user.rowcount != 1:
+                raise StaleRequestError()
+            cur_req = conn.execute(
+                "UPDATE access_requests SET status = 'approved' WHERE id = ? AND status = 'pending'",
+                (request_id,),
+            )
+            if cur_req.rowcount != 1:
+                raise StaleRequestError()
+            return username, req["from_role"], req["requested_role"]
+
+    def reject_access_request(self, request_id: int) -> None:
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                "UPDATE access_requests SET status = 'rejected' WHERE id = ? AND status = 'pending'",
+                (request_id,),
+            )
+            if cur.rowcount != 1:
+                raise StaleRequestError()
 
     # ---------------------------------------------------------------- API tokens
     def insert_token(self, name: str, role: str, token_hash: str, created_at: str) -> None:

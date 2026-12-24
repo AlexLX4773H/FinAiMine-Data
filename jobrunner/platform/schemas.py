@@ -109,6 +109,49 @@ class Me(_Contract):
     username: str
     role: Role
     predictions: bool
+    workspace_url: str | None = None
+
+
+RequestStatus = Literal["pending", "approved", "rejected", "withdrawn", "cancelled"]
+RequestableRole = Literal["reader", "writer", "contributor"]
+
+
+class AccessRequestOut(_Contract):
+    id: str
+    requested_role: RequestableRole
+    reason: str
+    status: RequestStatus
+    created_at: str
+
+
+class ProfileOut(_Contract):
+    username: str
+    role: Role
+    email: str | None
+    access_request: AccessRequestOut | None
+
+
+class EmailIn(_Contract):
+    email: str
+
+
+class PasswordChangeIn(_Contract):
+    current: str
+    new: str
+    confirm: str
+
+
+class AccessRequestIn(_Contract):
+    requested_role: str
+    reason: str = ""
+
+
+class EmptyBodyIn(_Contract):
+    pass
+
+
+class OkOut(_Contract):
+    ok: bool = True
 
 
 # ---- GET /api/market/overview ----------------------------------------------------------

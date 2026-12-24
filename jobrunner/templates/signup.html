@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Create account{% endblock %}
+{% block login %}
+<div class="login-card">
+  <div class="brand brand-lg"><span class="brand-mark">◆ FINAIMINE</span><span class="brand-sub">· {{ app_label or 'DASHBOARD' }}</span></div>
+  <div class="rule"></div>
+  <p class="login-note muted small">New accounts start as <strong>Viewer</strong> (dashboard access only). Email is optional and unverified.</p>
+  <form method="post" action="/ui/signup" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+    <label for="username">Username</label>
+    <input id="username" name="username" value="{{ username or '' }}" autocomplete="username" autocapitalize="none"
+           spellcheck="false" minlength="3" maxlength="32" required autofocus>
+    <label for="email">Email <span class="muted small">(optional, unverified)</span></label>
+    <input id="email" name="email" type="email" value="{{ email or '' }}" autocomplete="email" maxlength="254">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required>
+    <label for="confirm">Confirm password</label>
+    <input id="confirm" name="confirm" type="password" autocomplete="new-password" minlength="12" maxlength="256" required>
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <div class="login-actions">
+      <button class="btn btn-primary">Create account</button>
+      <a class="btn btn-ghost" href="/ui/login{% if next %}?next={{ next|urlencode }}{% endif %}">Log in</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

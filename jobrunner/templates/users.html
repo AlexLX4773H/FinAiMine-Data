@@ -14,14 +14,50 @@
 {% if jupyter %}
 <div class="notice" role="status">{{ jupyter }} may still have JupyterLab open. To cut them off now, restart JupyterLab: docker compose restart finaimine-workspace (CasaOS: stop and start the app).</div>
 {% endif %}
+{% if pending_requests %}
+<h2 class="section-title" id="access-requests">Pending access requests</h2>
+<div class="notice" role="status">Emails are unverified. Verify the person's identity independently before approving higher access — especially Contributor, which allows running code as a trusted operator.</div>
+<div class="card">
+  <div class="table-scroll" tabindex="0" role="region" aria-label="Pending access requests">
+  <table class="table">
+    <thead><tr><th>Username</th><th>Email</th><th>Change</th><th>Reason</th><th>Requested</th><th class="actions-col">Actions</th></tr></thead>
+    <tbody>
+    {% for r in pending_requests %}
+      <tr>
+        <td>{{ r.username }}</td>
+        <td>{% if r.email %}{{ r.email }} <span class="muted small">(unverified)</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td class="nowrap">{{ role_label(r.from_role) }} → {{ role_label(r.requested_role) }}</td>
+        <td>{{ r.reason or '—' }}</td>
+        <td class="nowrap">{{ r.created_at|time }}</td>
+        <td class="actions-col nowrap">
+          <div class="user-actions">
+            <form method="post" action="/users/access-requests/{{ r.id }}/approve" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf }}">
+              <button class="btn btn-primary btn-sm" aria-label="Approve {{ r.username }} for {{ role_label(r.requested_role) }}">Approve</button>
+            </form>
+            <form method="post" action="/users/access-requests/{{ r.id }}/reject" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf }}">
+              <button class="btn btn-danger btn-sm" aria-label="Reject {{ r.username }}">Reject</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endif %}
 <div class="card">
   <div class="table-scroll" tabindex="0" role="region" aria-label="Users table">
   <table class="table users-table" data-sortable>
-    <thead><tr><th>Username</th><th>Role</th><th>Status</th><th>Created</th><th>Last login</th><th class="actions-col" data-nosort>Actions</th></tr></thead>
+    <thead><tr><th>Username</th><th>Email</th><th>Role</th><th>Source</th><th>Status</th><th>Created</th><th>Last login</th><th class="actions-col" data-nosort>Actions</th></tr></thead>
     <tbody>
       <tr>
         <td>{{ admin_name }} <span class="muted small">from .env</span></td>
+        <td class="muted">—</td>
         <td>{{ role_label("admin") }}</td>
+        <td class="muted">env</td>
         <td><span class="status st-ok">● Active</span></td>
         <td class="muted">—</td>
         <td class="muted">—</td>
@@ -30,7 +66,9 @@
     {% for u in rows %}
       <tr>
         <td>{{ u.username }}</td>
+        <td>{% if u.email %}{{ u.email }} <span class="muted small">(unverified)</span>{% else %}<span class="muted">—</span>{% endif %}</td>
         <td>{{ role_label(u.role) }}</td>
+        <td class="muted">{{ u.created_via }}</td>
         <td>{% if u.disabled %}<span class="status st-cancelled">○ Disabled</span>{% else %}<span class="status st-ok">● Active</span>{% endif %}</td>
         <td class="nowrap" data-sort="{{ u.created_at }}">{{ u.created_at|time }}</td>
         <td class="nowrap" data-sort="{{ u.last_login_at or '' }}">{{ u.last_login_at|when }}</td>
@@ -70,6 +108,7 @@
   <form method="post" action="/users" class="options-form">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
     <label>Username <input name="username" value="{{ form.username or '' }}" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+    <label>Email <span class="muted small">(optional)</span> <input name="email" type="email" value="{{ form.email or '' }}" autocomplete="off" maxlength="254"></label>
     <label>Role {{ role_select(form.role or "viewer") }}</label>
     <label>Password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
     <label>Confirm password <input name="confirm" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>

@@ -22,10 +22,16 @@
     {% endif %}
     <a class="btn btn-ghost btn-sm" href="/notebooks/export?path={{ rel|urlencode }}" download>⤓ Export</a>
     <a class="btn btn-ghost btn-sm" href="/runs?job={{ ('notebook:' ~ rel)|urlencode }}">≡ Runs</a>
+    {% if not is_public_host %}
     <a class="btn btn-ghost btn-sm" href="{{ lab }}" target="_blank" rel="noopener">Open in new tab ↗</a>
+    {% endif %}
   </div>
 </div>
+{% if is_public_host %}
+<div class="notice" role="status">JupyterLab is available only on the home or office network.</div>
+{% else %}
 <iframe class="nb-frame" src="{{ lab }}" title="JupyterLab"></iframe>
 <p class="muted small">JupyterLab asks for the job app's password the first time. Save (Ctrl+S) before you run:
   a run uses the notebook as saved.</p>
+{% endif %}
 {% endblock %}

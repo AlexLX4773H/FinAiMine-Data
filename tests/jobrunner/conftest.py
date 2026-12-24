@@ -63,8 +63,10 @@ class FakeQueue:
         self.cancelled.append(run_id)
         return True
 
-    async def follow_log(self, run_id, poll_s=0.5):
+    async def follow_log(self, run_id, poll_s=0.5, keep_going=None):
         for line in self.lines:
+            if keep_going is not None and not keep_going():
+                return
             yield line
 
 

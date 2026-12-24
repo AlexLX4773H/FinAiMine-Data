@@ -9,14 +9,15 @@ import json
 import math
 from typing import Any, List, Optional
 
-from jobrunner.sql_engine import BLOCKED_MESSAGE, split_statements
+from jobrunner.sql_engine import BLOCKED_MESSAGE, ReadOnlyError, check_read_only, split_statements
 from workspace import notebook_helpers
 
 RESULT_MIME = "application/vnd.finaimine.result+json"
 INTEGER_TYPES = {"tinyint", "smallint", "int", "bigint"}
 # Functions that reach the JVM or the file system; dropped from this session's function registry.
 BLOCKED_FUNCTIONS = ("reflect", "java_method", "try_reflect", "xpath", "xpath_boolean", "xpath_double", "xpath_float",
-                     "xpath_int", "xpath_long", "xpath_number", "xpath_short", "xpath_string", "call_function")
+                     "xpath_int", "xpath_long", "xpath_number", "xpath_short", "xpath_string", "call_function",
+                     "table_changes_by_path")
 
 
 def _is_missing(value: Any) -> bool:
@@ -100,6 +101,10 @@ def run_payload(sql: str, limit: int, group: str) -> dict:
     spark.sparkContext.setJobGroup(group, "FinAiMine SQL", True)
     last = None
     for statement in split_statements(sql):
+        try:
+            check_read_only(statement)
+        except ReadOnlyError:
+            raise PermissionError(BLOCKED_MESSAGE) from None
         frame = spark.sql(statement)
         check_plan(frame)
         if frame.columns:

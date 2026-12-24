@@ -188,7 +188,9 @@ def test_change_own_password_keeps_you_logged_in(client_as, client, login):
     assert w.get("/", follow_redirects=False).status_code == 200  # the session was re-issued
     assert "Password changed." in w.get("/account?changed=1").text
     assert "Password changed." not in w.get("/account").text
-    assert post(w, "/jobs/qa_checks/run").status_code == 303  # and its CSRF token still works
+    assert post(w, "/jobs/qa_checks/run").status_code == 403  # old CSRF token is rejected after rotation
+    w.csrf = re.search(r'name="csrf-token" content="([^"]+)"', w.get("/account").text).group(1)
+    assert post(w, "/jobs/qa_checks/run").status_code == 303  # refreshed CSRF token works
     assert login(client, password="writer-password-1", username="writer1").status_code == 401
     assert login(client, password=new, username="writer1").status_code == 303
 

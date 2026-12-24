@@ -29,6 +29,9 @@ PUBLIC = {
     ("GET", "/ui/login"),
     ("GET", "/ui/switch"),
     ("POST", "/ui/login"),
+    ("GET", "/ui/signup-enabled"),
+    ("GET", "/ui/signup"),
+    ("POST", "/ui/signup"),
 }
 V, R, W, C, A = "viewer", "reader", "writer", "contributor", "admin"
 # Explicit allowlist: adding any new viewer route fails the test until added here.
@@ -39,6 +42,11 @@ VIEWER_ROUTES = frozenset({
     ("GET", "/api/me"),
     ("GET", "/api/me/state/{key:path}"),
     ("PUT", "/api/me/state/{key:path}"),
+    ("GET", "/api/me/profile"),
+    ("PUT", "/api/me/email"),
+    ("POST", "/api/me/password"),
+    ("POST", "/api/me/access-requests"),
+    ("POST", "/api/me/access-requests/{request_id}/withdraw"),
     ("GET", "/api/market/overview"),
     ("GET", "/api/search"),
     ("GET", "/api/stocks"),
@@ -79,18 +87,24 @@ EXPECTED_ROLES = {
         "/config/{name}/restore/{version}"]},
     ("GET", "/pipelines/new"): C, ("GET", "/notebooks/open"): C,
     ("GET", "/users"): A,
+    ("GET", "/partials/access-pending"): A,
     **{("GET", p): R for p in ["/api/config", "/api/config/{name}", "/api/config/{name}/history", "/api/state",
         "/api/state/{source}"]},
     ("PUT", "/api/config/{name}"): C, ("POST", "/api/config/{name}/restore/{version}"): C,
     ("POST", "/api/state/{source}/reset"): W,
-    **{("GET", p): V for p in ["/api/me", "/api/me/state/{key:path}", "/api/market/overview", "/api/search",
+    **{("GET", p): V for p in ["/api/me", "/api/me/state/{key:path}", "/api/me/profile", "/api/market/overview", "/api/search",
         "/api/stocks", "/api/stocks/{symbol}", "/api/stocks/{symbol}/history", "/api/index/nifty50/history",
         "/api/news", "/api/funds", "/api/funds/{code}", "/api/funds/{code}/nav",
         "/api/tracking/search", "/api/tracking/requests"]},
     ("PUT", "/api/me/state/{key:path}"): V,
+    ("PUT", "/api/me/email"): V,
+    ("POST", "/api/me/password"): V,
+    ("POST", "/api/me/access-requests"): V,
+    ("POST", "/api/me/access-requests/{request_id}/withdraw"): V,
     ("POST", "/api/tracking/requests"): V,
     **{("POST", p): A for p in ["/users", "/users/{username}/role", "/users/{username}/password",
-        "/users/{username}/disable", "/users/{username}/delete", "/users/tokens", "/users/tokens/{name}/revoke"]},
+        "/users/{username}/disable", "/users/{username}/delete", "/users/tokens", "/users/tokens/{name}/revoke",
+        "/users/access-requests/{request_id}/approve", "/users/access-requests/{request_id}/reject"]},
 }
 
 
@@ -132,6 +146,7 @@ def _sample_path(path):
         "{qid}": "q1",
         "{username}": "reader1",
         "{symbol}": "TCS.NS",
+        "{request_id}": "1",
     }
     for key, value in values.items():
         path = path.replace(key, value)

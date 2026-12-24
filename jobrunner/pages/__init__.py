@@ -26,3 +26,5 @@ class Web:
     users: Users
     need: Callable[..., List[Any]]  # need(role, csrf=False, token=False): a route's dependencies (auth.make_need)
     sql_engine: Optional[Any] = None
+    login_limiter: Optional[Any] = None
+    signup_limiter: Optional[Any] = None

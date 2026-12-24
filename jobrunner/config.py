@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlparse
 
+from jobrunner.host_policy import parse_data_url, parse_host_list, validate_host_settings
 from jobrunner.returnto import parse_origins
 
 
@@ -37,6 +38,16 @@ class Settings:
     delivery_spike_ratio: float = 1.5  # DELIVERY_SPIKE_RATIO: platform API delivery spike threshold
     viewer_predictions: bool = False  # JOBRUNNER_VIEWER_PREDICTIONS: show model predictions to viewers
     client_ip_header: str = ""  # JOBRUNNER_CLIENT_IP_HEADER: proxy-overwritten header for login rate limiting
+    signup_enabled: bool = False  # JOBRUNNER_SIGNUP_ENABLED: public viewer self-registration
+    signup_daily_limit: int = 20  # JOBRUNNER_SIGNUP_DAILY_LIMIT: max successful signups per UTC date (1..1000)
+    dashboard_hosts: tuple[str, ...] = ()  # JOBRUNNER_DASHBOARD_HOSTS: public dashboard hostnames
+    data_hosts: tuple[str, ...] = ()  # JOBRUNNER_DATA_HOSTS: public workspace hostnames
+    internal_hosts: tuple[str, ...] = ()  # JOBRUNNER_INTERNAL_HOSTS: extra internal hostnames
+    data_url: str = ""  # JOBRUNNER_DATA_URL: canonical https://<data-host> (no trailing slash)
+
+    @property
+    def strict_hosts(self) -> bool:
+        return bool(self.dashboard_hosts or self.data_hosts)
 
     @property
     def db_path(self) -> Path:
@@ -45,6 +56,10 @@ class Settings:
     @property
     def user_state_db_path(self) -> Path:
         return self.state_dir / "user_state.db"
+
+    @property
+    def accounts_delta_path(self) -> Path:
+        return self.state_dir / "accounts_delta"
 
     @property
     def logs_dir(self) -> Path:
@@ -123,6 +138,29 @@ def _env_bool(env: Mapping[str, str], name: str, default: bool = False) -> bool:
     raise ValueError(f"{name} must be true/false, yes/no or 1/0")
 
 
+def _strict_bool(env: Mapping[str, str], name: str, default: bool = False) -> bool:
+    raw = (env.get(name) or "").strip().lower()
+    if not raw:
+        return default
+    if raw == "true":
+        return True
+    if raw == "false":
+        return False
+    raise ValueError(f"{name} must be true or false")
+
+
+def _bounded_int(env: Mapping[str, str], name: str, default: int, minimum: int, maximum: int) -> int:
+    raw = (env.get(name) or "").strip()
+    if not raw:
+        return default
+    if not raw.isascii() or not raw.isdigit():
+        raise ValueError(f"{name} must be a decimal integer between {minimum} and {maximum}")
+    value = int(raw)
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{name} must be a decimal integer between {minimum} and {maximum}")
+    return value
+
+
 def _header_name(env: Mapping[str, str], name: str) -> str:
     value = (env.get(name) or "").strip()
     if value and not _HEADER_NAME_RE.fullmatch(value):
@@ -153,6 +191,12 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
     except ValueError:
         raise ValueError(
             "JOBRUNNER_USERNAME must be 3–32 characters: a–z, 0–9, dot, underscore, hyphen") from None
+    return_origins = parse_origins(env.get("JOBRUNNER_RETURN_ORIGINS") or "")
+    dashboard_hosts = parse_host_list(env.get("JOBRUNNER_DASHBOARD_HOSTS") or "", "JOBRUNNER_DASHBOARD_HOSTS")
+    data_hosts = parse_host_list(env.get("JOBRUNNER_DATA_HOSTS") or "", "JOBRUNNER_DATA_HOSTS")
+    internal_hosts = parse_host_list(env.get("JOBRUNNER_INTERNAL_HOSTS") or "", "JOBRUNNER_INTERNAL_HOSTS")
+    data_url = parse_data_url(env.get("JOBRUNNER_DATA_URL") or "", data_hosts)
+    validate_host_settings(dashboard_hosts, data_hosts, internal_hosts, return_origins)
     return Settings(
         password=password,
         secret_key=secret_key,
@@ -172,9 +216,15 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         host_config_dir=(env.get("FINAIMINE_CONFIG_DIR") or "").strip(),
         warehouse_files_url=_http_url(env.get("JOBRUNNER_WAREHOUSE_FILES_URL") or "", "JOBRUNNER_WAREHOUSE_FILES_URL"),
         notebooks_files_url=_http_url(env.get("JOBRUNNER_NOTEBOOKS_FILES_URL") or "", "JOBRUNNER_NOTEBOOKS_FILES_URL"),
-        return_origins=parse_origins(env.get("JOBRUNNER_RETURN_ORIGINS") or ""),
+        return_origins=return_origins,
         assistant_api_url=_http_url(env.get("ASSISTANT_API_URL", "http://localhost:8000"), "ASSISTANT_API_URL").rstrip("/"),
         delivery_spike_ratio=_positive_float(env, "DELIVERY_SPIKE_RATIO", 1.5),
         viewer_predictions=_env_bool(env, "JOBRUNNER_VIEWER_PREDICTIONS", False),
         client_ip_header=_header_name(env, "JOBRUNNER_CLIENT_IP_HEADER"),
+        signup_enabled=_strict_bool(env, "JOBRUNNER_SIGNUP_ENABLED", False),
+        signup_daily_limit=_bounded_int(env, "JOBRUNNER_SIGNUP_DAILY_LIMIT", 20, 1, 1000),
+        dashboard_hosts=dashboard_hosts,
+        data_hosts=data_hosts,
+        internal_hosts=internal_hosts,
+        data_url=data_url,
     )

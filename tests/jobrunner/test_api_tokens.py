@@ -97,7 +97,7 @@ def test_revoking_an_unknown_token_says_so(db):
 def test_admin_creates_a_token_and_sees_it_only_once(client_as, db):
     a = client_as("admin")
     r = _post(a, "/users/tokens", {"name": TEST_TOKEN_NAME, "role": "reader"})
-    assert r.status_code == 200 and r.headers["Cache-Control"] == "no-store"
+    assert r.status_code == 200 and r.headers["Cache-Control"] == "private, no-store"
     raw = _RAW_RE.search(r.text).group(1)
     assert r.text.count(raw) == 1
     assert tokens.resolve(db, raw).name == "token-finaimine-ai"

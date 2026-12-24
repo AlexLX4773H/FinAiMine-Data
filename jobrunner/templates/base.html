@@ -31,9 +31,11 @@
         <div class="nav-label">{{ section }}</div>
         {% for href, label, external, min_role in items if can(min_role) %}
           {% if external %}
+            {% if not is_public_host %}
         <a class="nav-link" href="{{ href }}" target="_blank" rel="noopener">{{ label }}</a>
+            {% endif %}
           {% else %}
-        <a href="{{ workspace_home if href == '/' else href }}" class="nav-link{{ ' active' if active == href }}"{% if active == href %} aria-current="page"{% endif %}>{{ label }}{% if href == '/tracking-requests' %}<span class="nav-count" hx-get="/partials/tracking-pending" hx-trigger="load, every 30s" hx-swap="innerHTML">{% include "partials/tracking_pending.html" %}</span>{% endif %}</a>
+        <a href="{{ workspace_home if href == '/' else href }}" class="nav-link{{ ' active' if active == href }}"{% if active == href %} aria-current="page"{% endif %}>{{ label }}{% if href == '/tracking-requests' %}<span class="nav-count" hx-get="/partials/tracking-pending" hx-trigger="load, every 30s" hx-swap="innerHTML">{% include "partials/tracking_pending.html" %}</span>{% elif href == '/users' %}<span class="nav-count" hx-get="/partials/access-pending" hx-trigger="load, every 30s" hx-swap="innerHTML">{% include "partials/access_pending.html" %}</span>{% endif %}</a>
           {% endif %}
         {% endfor %}
       {% endfor %}

@@ -17,7 +17,7 @@ from starlette.concurrency import run_in_threadpool
 
 from config import store
 from config.store import ConfigError
-from jobrunner.auth import check_expected_user
+from jobrunner.auth import check_expected_user, origin_allowed as _auth_origin_allowed
 from jobrunner.db import Db, RequestedSymbol, TrackingRequestRow
 from jobrunner.ui_session import platform_session_scope, session_for_scope
 
@@ -122,8 +122,7 @@ def _require_tracking_write(request: Request) -> None:
     if media_type != "application/json":
         raise HTTPException(status_code=415, detail="Send JSON.")
 
-    origin = request.headers.get("origin")
-    if origin is not None and origin != _own_origin(request) and origin not in _allowed_origins(request):
+    if not _auth_origin_allowed(request):
         raise HTTPException(status_code=403, detail="Origin not allowed.")
 
     check_expected_user(request)

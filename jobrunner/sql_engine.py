@@ -45,8 +45,29 @@ _FIRST_WORD = re.compile(r"^[\s(]*([A-Za-z]+)")
 # Run a shell command per row (TRANSFORM ... USING 'cmd'); join's USING (cols) is not followed by a string
 # (a raw string, r'cmd', keeps its r in the masked form).
 _SCRIPT_TRANSFORM = re.compile(r"\bUSING\s*r?(''|\"\")|\bROW\s+FORMAT\b", re.IGNORECASE)
-# Call Java by name, directly or through IDENTIFIER(...), which can build any function name from strings.
-_JAVA_CALL = re.compile(r"\bIDENTIFIER\s*\(|\b(reflect|java_method|try_reflect|call_function|xpath\w*)\s*\(", re.IGNORECASE)
+# Call Java by name, directly or through IDENTIFIER(...), which can build any function name from strings,
+# or read Delta tables by filesystem path (table_changes_by_path).
+_JAVA_CALL = re.compile(
+    r"\bIDENTIFIER\s*\(|\b(reflect|java_method|try_reflect|call_function|xpath\w*|table_changes_by_path)\s*\(",
+    re.IGNORECASE,
+)
+# Refuse DESCRIBE/DESC DETAIL|HISTORY on path literals or file formats (catalog names keep working).
+_DESC_PATH_MASKED = re.compile(r"\b(?:DESCRIBE|DESC)\s+(?:DETAIL|HISTORY)\s+r?(?:''|\"\")", re.IGNORECASE)
+_DESC_PATH_NAMES = re.compile(
+    r"\b(?:DESCRIBE|DESC)\s+(?:DETAIL|HISTORY)\s+"
+    r"(?:(?:delta|parquet|orc|csv|json|text|avro|binaryfile|libsvm|xml)\s*\.|[^\s;]*[/\\])",
+    re.IGNORECASE,
+)
+# Refuse format.`path` / format.'path' reads directly in SQL (defence in depth with runSQLOnFiles=false).
+_PATH_SOURCE_NAMES = re.compile(
+    r"\b(?:FROM|JOIN|TABLE|DESCRIBE|DESC)\s+"
+    r"(?:delta|parquet|orc|csv|json|text|avro|binaryfile|libsvm|xml)\s*\.",
+    re.IGNORECASE,
+)
+_PATH_SOURCE_MASKED = re.compile(
+    r"\b(?:FROM|JOIN|TABLE|DESCRIBE|DESC)\s+r?(?:''|\"\")",
+    re.IGNORECASE,
+)
 
 
 class ReadOnlyError(ValueError):
@@ -134,7 +155,14 @@ def check_read_only(sql: str) -> List[str]:
     if len(pieces) > MAX_STATEMENTS:
         raise ValueError(f"At most {MAX_STATEMENTS} statements at a time.")
     for _, masked, names in pieces:
-        if _SCRIPT_TRANSFORM.search(masked) or _JAVA_CALL.search(names):  # first: `FROM t SELECT TRANSFORM(...)`
+        if (
+            _SCRIPT_TRANSFORM.search(masked)
+            or _JAVA_CALL.search(names)
+            or _DESC_PATH_MASKED.search(masked)
+            or _DESC_PATH_NAMES.search(names)
+            or _PATH_SOURCE_MASKED.search(masked)
+            or _PATH_SOURCE_NAMES.search(names)
+        ):  # first: `FROM t SELECT TRANSFORM(...)`
             raise BlockedFeatureError(BLOCKED_MESSAGE)
         first = _FIRST_WORD.match(masked)
         keyword = first.group(1).upper() if first else ""

@@ -207,7 +207,14 @@ def _api_routes(routes):
 
 
 def test_every_route_goes_through_need(app):
-    public = {"/api/health", "/login", "/switch-account", "/api/whoami", "/ui/whoami", "/ui/login", "/ui/switch"}
+    public = {"/api/health", "/login", "/switch-account", "/api/whoami", "/ui/whoami", "/ui/login", "/ui/switch",
+              "/ui/signup-enabled", "/ui/signup"}
+    strict_profile_writes = {
+        "/api/me/email",
+        "/api/me/password",
+        "/api/me/access-requests",
+        "/api/me/access-requests/{request_id}/withdraw",
+    }
     for route in _api_routes(app.routes):
         deps = [d.dependency for d in route.dependencies]
         roles = [getattr(d, "required_role", None) for d in deps]
@@ -217,13 +224,17 @@ def test_every_route_goes_through_need(app):
             assert roles[0] in ROLES, route.path
         if route.methods & {"POST", "PUT", "PATCH", "DELETE"}:
             # Only the API routes that take tokens may skip CSRF, and only for a token request.
-            # JSON platform/tracking writes enforce explicit JSON + Origin (and custom header for tracking).
+            # JSON platform/tracking writes enforce explicit JSON + Origin (and custom header for tracking/profile).
             if route.path == "/api/me/state/{key:path}" and "PUT" in route.methods:
                 assert require_json_write in deps, route.path
+            elif route.path in strict_profile_writes:
+                assert any(getattr(d, "__name__", "") == "require_strict_json_write" for d in deps), route.path
             elif route.path == "/api/tracking/requests" and "POST" in route.methods:
                 assert _require_tracking_write in deps, route.path
             elif route.path in {"/ui/login", "/ui/logout"}:
                 assert require_ui_csrf in deps, route.path
+            elif route.path == "/ui/signup":
+                continue
             else:
                 token_route = getattr(deps[0], "allows_token", False)
                 assert (require_csrf_unless_token if token_route else require_csrf) in deps, route.path

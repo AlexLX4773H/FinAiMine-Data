@@ -23,5 +23,8 @@
       {% if cancel_url %}<a class="btn btn-ghost" href="{{ cancel_url }}">Cancel</a>{% endif %}
     </div>
   </form>
+  {% if app_label == 'DASHBOARD' and not switch_mode and signup_enabled %}
+  <p class="login-note muted small">New here? <a href="/ui/signup{% if next %}?next={{ next|urlencode }}{% endif %}">Create an account</a></p>
+  {% endif %}
 </div>
 {% endblock %}

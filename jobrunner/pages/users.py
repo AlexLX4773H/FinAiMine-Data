@@ -1,19 +1,34 @@
-"""The Users page (admin: add users, change roles, reset passwords, disable, delete) and the Account page."""
+"""The Users page (admin: users, access requests, API tokens) and the Account page."""
 
 import html
+import secrets
 from typing import Optional
 from urllib.parse import quote
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from markupsafe import Markup
+from starlette.concurrency import run_in_threadpool
 
 from jobrunner import tokens
+from jobrunner.auth import OUTCOME_FAILURE, OUTCOME_NEITHER, OUTCOME_SUCCESS, client_ip_key
 from jobrunner.config import normalize_username
-from jobrunner.db import UserRecord
+from jobrunner.db import StaleAccountError, StaleRequestError, UserRecord
+from jobrunner.host_policy import is_public_host
 from jobrunner.pages import Web
 from jobrunner.ui_session import SCOPE_WORKSPACE
-from jobrunner.users import DB_ROLES, ROLE_LABELS, TOKEN_ROLES
+from jobrunner.users import (
+    DB_ROLES,
+    PASSWORD_RULES_MSG,
+    PasswordBusyError,
+    ROLE_LABELS,
+    STALE_CREDENTIAL_MSG,
+    STALE_REQUEST_MSG,
+    TOKEN_ROLES,
+    TOO_MANY_ATTEMPTS_MSG,
+    WRONG_CURRENT_MSG,
+    check_password_rules,
+)
 
 ENV_ADMIN_MSG = "The admin is set in deploy/casaos/.env."
 MISMATCH_MSG = "The passwords don't match."
@@ -25,6 +40,13 @@ def _shown(message: str) -> Markup:
     return Markup(html.escape(message, quote=False))
 
 
+def _parse_request_id(raw: str) -> Optional[int]:
+    if not raw or not raw.isascii() or not raw.isdigit():
+        return None
+    value = int(raw)
+    return value if value >= 1 else None
+
+
 def register(app: FastAPI, web: Web) -> None:
     users, settings = web.users, web.settings
     role_options = [(role, CONTRIBUTOR_OPTION if role == "contributor" else ROLE_LABELS[role]) for role in DB_ROLES]
@@ -33,12 +55,15 @@ def register(app: FastAPI, web: Web) -> None:
     def users_page(request: Request, status_code: int = 200, error: Optional[str] = None,
                    new_token: Optional[tuple] = None, token_form: Optional[dict] = None, **form):
         jupyter = request.query_params.get("jupyter", "")
-        response = web.render(request, "users.html", status_code, active="/users", rows=users.list(),
-                              admin_name=settings.username, role_options=role_options, jupyter=jupyter,
-                              error=_shown(error) if error else None, form=form, api_tokens=tokens.list_tokens(web.db),
-                              token_role_options=token_role_options, new_token=new_token, token_form=token_form or {})
-        if new_token:  # the one page that shows a token: keep it out of every cache
-            response.headers["Cache-Control"] = "no-store"
+        pending_requests = users.list_pending_access_requests()
+        response = web.render(
+            request, "users.html", status_code, active="/users", rows=users.list(),
+            admin_name=settings.username, role_options=role_options, jupyter=jupyter,
+            error=_shown(error) if error else None, form=form, api_tokens=tokens.list_tokens(web.db),
+            token_role_options=token_role_options, new_token=new_token, token_form=token_form or {},
+            pending_requests=pending_requests, access_pending_count=len(pending_requests),
+        )
+        response.headers["Cache-Control"] = "private, no-store"
         return response
 
     def account_page(request: Request, status_code: int = 200, error: Optional[str] = None):
@@ -62,12 +87,13 @@ def register(app: FastAPI, web: Web) -> None:
         """True when the .env admin's name is also a DB user's: that row can't log in, so the admin may delete it."""
         return db_row(username) is not None
 
-    def after(request: Request, failure: Optional[str], name: str = "", cuts_off_jupyter: bool = False):
-        """One answer for every action: the page with the error (400), or back to the page (303).
-        Fetches made by htmx (the delete button) get plain text or an HX-Redirect instead."""
+    def after(request: Request, failure: Optional[str], name: str = "", cuts_off_jupyter: bool = False,
+              status_code: int = 400):
+        """One answer for every action: the page with the error, or back to the page (303).
+        Fetches made by htmx get plain text or an HX-Redirect instead."""
         htmx = bool(request.headers.get("HX-Request"))
         if failure:
-            return PlainTextResponse(failure, status_code=400) if htmx else users_page(request, 400, failure)
+            return PlainTextResponse(failure, status_code=status_code) if htmx else users_page(request, status_code, failure)
         target = f"/users?jupyter={quote(name)}" if cuts_off_jupyter else "/users"
         return Response(status_code=204, headers={"HX-Redirect": target}) if htmx \
             else RedirectResponse(target, status_code=303)
@@ -82,15 +108,49 @@ def register(app: FastAPI, web: Web) -> None:
     def users_get(request: Request):
         return users_page(request)
 
+    @app.get("/partials/access-pending", dependencies=web.need("admin"))
+    def access_pending_partial(request: Request):
+        count = users.count_pending_access_requests()
+        if count <= 0:
+            response = HTMLResponse("")
+        else:
+            response = web.render(request, "partials/access_pending.html", access_pending_count=count)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @app.post("/users/access-requests/{request_id}/approve", dependencies=web.need("admin", csrf=True))
+    def approve_access_request(request: Request, request_id: str):
+        parsed_id = _parse_request_id(request_id)
+        if parsed_id is None:
+            return after(request, STALE_REQUEST_MSG, status_code=409)
+        try:
+            users.approve_access_request(parsed_id)
+        except StaleRequestError:
+            return after(request, STALE_REQUEST_MSG, status_code=409)
+        return after(request, None)
+
+    @app.post("/users/access-requests/{request_id}/reject", dependencies=web.need("admin", csrf=True))
+    def reject_access_request(request: Request, request_id: str):
+        parsed_id = _parse_request_id(request_id)
+        if parsed_id is None:
+            return after(request, STALE_REQUEST_MSG, status_code=409)
+        try:
+            users.reject_access_request(parsed_id)
+        except StaleRequestError:
+            return after(request, STALE_REQUEST_MSG, status_code=409)
+        return after(request, None)
+
     @app.post("/users", dependencies=web.need("admin", csrf=True))
-    def add_user(request: Request, username: str = Form(""), role: str = Form(""), password: str = Form(""),
-                 confirm: str = Form("")):
+    async def add_user(request: Request, username: str = Form(""), role: str = Form(""), password: str = Form(""),
+                       confirm: str = Form(""), email: str = Form("")):
         try:
             if password != confirm:
                 raise ValueError(MISMATCH_MSG)
-            users.create(username, role, password)
+            await run_in_threadpool(users.create, username, role, password, email=email)
+        except PasswordBusyError:
+            return users_page(request, 429, TOO_MANY_ATTEMPTS_MSG, username=username, role=role, email=email)
         except ValueError as e:
-            return users_page(request, 400, str(e), username=username, role=role)
+            return users_page(request, 400, str(e), username=username, role=role, email=email)
         return RedirectResponse("/users", status_code=303)
 
     @app.post("/users/{username}/role", dependencies=web.need("admin", csrf=True))
@@ -105,13 +165,15 @@ def register(app: FastAPI, web: Web) -> None:
         return after(request, None, username, demoted)
 
     @app.post("/users/{username}/password", dependencies=web.need("admin", csrf=True))
-    def reset_password(request: Request, username: str, password: str = Form(""), confirm: str = Form("")):
+    async def reset_password(request: Request, username: str, password: str = Form(""), confirm: str = Form("")):
         if is_admin(username):
             return after(request, ENV_ADMIN_MSG)
         try:
             if password != confirm:
                 raise ValueError(MISMATCH_MSG)
-            users.set_password(username, password)
+            await run_in_threadpool(users.set_password, username, password)
+        except PasswordBusyError:
+            return after(request, TOO_MANY_ATTEMPTS_MSG, status_code=429)
         except ValueError as e:
             return after(request, str(e))
         return after(request, None)
@@ -162,13 +224,48 @@ def register(app: FastAPI, web: Web) -> None:
         return account_page(request)
 
     @app.post("/account/password", dependencies=web.need("reader", csrf=True))
-    def change_password(request: Request, current: str = Form(""), new: str = Form(""), confirm: str = Form("")):
+    async def change_password(request: Request, current: str = Form(""), new: str = Form(""), confirm: str = Form("")):
         user = request.state.user
+        if user.from_env:
+            return account_page(request, 400, "Your password is set in deploy/casaos/.env.")
+        if new != confirm:
+            return account_page(request, 400, MISMATCH_MSG)
         try:
-            if new != confirm and not user.from_env:
-                raise ValueError(MISMATCH_MSG)
-            users.change_own_password(user, current, new)
+            check_password_rules(new)
+        except ValueError:
+            return account_page(request, 400, PASSWORD_RULES_MSG)
+
+        epoch = str(request.session.get("epoch", ""))
+        ip = client_ip_key(request, settings.client_ip_header)
+        public = is_public_host(request)
+        limiter = web.login_limiter
+        if limiter is not None and not limiter.reserve(ip, user.name, public_host=public, admin_name=settings.username):
+            return account_page(request, 429, TOO_MANY_ATTEMPTS_MSG)
+        outcome = OUTCOME_NEITHER
+        try:
+            new_epoch = await run_in_threadpool(
+                users.verify_current_and_change_password,
+                user,
+                current,
+                new,
+                expected_epoch=epoch,
+            )
+            outcome = OUTCOME_SUCCESS
+        except PasswordBusyError:
+            return account_page(request, 429, TOO_MANY_ATTEMPTS_MSG)
+        except StaleAccountError:
+            return account_page(request, 409, STALE_CREDENTIAL_MSG)
         except ValueError as e:
+            if str(e) == WRONG_CURRENT_MSG:
+                outcome = OUTCOME_FAILURE
+                return account_page(request, 400, WRONG_CURRENT_MSG)
             return account_page(request, 400, str(e))
-        request.session.update(users.session_for(user, scope=SCOPE_WORKSPACE))  # the change ended every session, this one included
+        finally:
+            if limiter is not None:
+                limiter.finish(ip, user.name, outcome=outcome, public_host=public, admin_name=settings.username)
+
+        request.session.clear()
+        new_session = users.session_for(user, scope=SCOPE_WORKSPACE, epoch=new_epoch)
+        new_session["csrf"] = secrets.token_urlsafe(32)
+        request.session.update(new_session)
         return RedirectResponse("/account?changed=1", status_code=303)

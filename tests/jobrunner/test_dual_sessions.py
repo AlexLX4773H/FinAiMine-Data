@@ -159,11 +159,11 @@ def test_two_different_users_coexist_in_same_cookie_jar(dual_app):
     assert ui_who.status_code == 200
     assert ui_who.json() == {"user": "bob", "role": "writer", "predictions": True}
     assert ui_who.headers.get("cache-control") == "private, no-store"
-    assert client.get("/api/me", headers=UI_HDR).json() == {"username": "bob", "role": "writer", "predictions": True}
+    assert client.get("/api/me", headers=UI_HDR).json() == {"username": "bob", "role": "writer", "predictions": True, "workspace_url": "/workspace/"}
     # Cross-origin UI origin without scope header also selects UI cookie only.
-    assert client.get("/api/me", headers={"Origin": UI_ORIGIN}).json() == {"username": "bob", "role": "writer", "predictions": True}
+    assert client.get("/api/me", headers={"Origin": UI_ORIGIN}).json() == {"username": "bob", "role": "writer", "predictions": True, "workspace_url": "/"}
     # Direct workspace scope selects alice.
-    assert client.get("/api/me", headers=WS_HDR).json() == {"username": "alice", "role": "reader", "predictions": True}
+    assert client.get("/api/me", headers=WS_HDR).json() == {"username": "alice", "role": "reader", "predictions": True, "workspace_url": "/"}
 
     # Watchlists remain completely isolated between alice (workspace) and bob (UI) in the same cookie jar.
     assert client.put(
@@ -220,7 +220,7 @@ def test_independent_logout_preserves_other_app_session(dual_app):
     assert out_ws.status_code == 303 and out_ws.headers["location"] == "/login"
     assert client.get("/api/whoami").status_code == 401
     assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
-    assert client.get("/api/me", headers=UI_HDR).json() == {"username": "bob", "role": "writer", "predictions": True}
+    assert client.get("/api/me", headers=UI_HDR).json() == {"username": "bob", "role": "writer", "predictions": True, "workspace_url": "/workspace/"}
 
 
 def test_cross_cookie_replay_tampered_scope_and_invalid_scope_header_fail_closed(dual_app, dual_settings):

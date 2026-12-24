@@ -18,7 +18,7 @@
       <code class="mono" id="storage-runtime-path">{{ runtime_path }}</code>
       <button type="button" class="btn btn-ghost btn-sm" data-copy="#storage-runtime-path">Copy</button>
     </dd>
-    {% if smb_hint %}
+    {% if smb_hint and not is_public_host %}
     <dt>Network share (SMB)</dt>
     <dd class="storage-path-row">
       <code class="mono" id="storage-smb-path">{{ smb_hint }}</code>
@@ -32,11 +32,11 @@
       <a class="btn btn-ghost btn-sm" href="/sql">SQL editor</a>
     {% else %}
       <a class="btn btn-ghost btn-sm" href="/notebooks">Notebooks</a>
-      {% if can('contributor') %}
+      {% if can('contributor') and not is_public_host %}
       <a class="btn btn-ghost btn-sm" href="{{ jupyter_url }}/lab" target="_blank" rel="noopener">JupyterLab ↗</a>
       {% endif %}
     {% endif %}
-    {% if external_url %}
+    {% if external_url and not is_public_host %}
       <a class="btn btn-primary btn-sm" href="{{ external_url }}" target="_blank" rel="noopener">Open in Files ↗</a>
     {% endif %}
   </div>

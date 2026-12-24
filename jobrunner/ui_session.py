@@ -169,14 +169,20 @@ def workspace_session(request: HTTPConnection) -> Optional[MutableMapping[str, A
 def platform_session_scope(request: HTTPConnection) -> Optional[str]:
     """Select the single session scope for a Data platform API request (never falls back).
 
-    Rules:
-    1. If ``X-FinAiMine-Session-Scope`` is present, accept only ``ui`` or ``workspace``;
-       any other value fails closed (returns ``None``).
-    2. Otherwise, if ``Origin`` is present, differs from this request's own origin, and
-       matches an allowlisted UI origin in ``settings.return_origins``, use ``ui``.
-    3. Otherwise use ``workspace`` (preserving direct Data workspace/test callers).
+    On public dashboard hosts only ``ui`` is accepted; on public data hosts only ``workspace``
+    is accepted. Internally, existing header/Origin selection rules stay unchanged.
     """
+    host_kind = request.scope.get("finaimine_host_kind")
     raw = request.headers.get(SESSION_SCOPE_HEADER)
+    if host_kind == "dashboard":
+        if raw is not None and raw.strip().lower() != SCOPE_UI:
+            return None
+        return SCOPE_UI
+    if host_kind == "data":
+        if raw is not None and raw.strip().lower() != SCOPE_WORKSPACE:
+            return None
+        return SCOPE_WORKSPACE
+
     if raw is not None:
         cleaned = raw.strip().lower()
         if cleaned in (SCOPE_UI, SCOPE_WORKSPACE):

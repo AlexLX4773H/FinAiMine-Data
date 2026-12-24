@@ -1,19 +1,41 @@
-"""Users and roles: password hashing, login, and sessions that can be revoked."""
+"""Users and roles: password hashing, login, signup, access requests, and revocable sessions."""
 
-import base64
 import hashlib
 import hmac
 import logging
+import re
 import secrets
 import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from functools import lru_cache
-from typing import Any, Callable, Dict, List, MutableMapping, Optional
+from typing import Any, Callable, Dict, List, MutableMapping, Optional, Tuple
 
 from .config import Settings, normalize_username
-from .db import Db, UserRecord
+from .db import (
+    AccessRequestRow,
+    DailySignupLimitError,
+    Db,
+    EmailRequiredError,
+    InvalidRoleRequestError,
+    NoSuchUserError,
+    PendingEmailChangeError,
+    PendingRequestExistsError,
+    StaleAccountError,
+    StaleRequestError,
+    UserRecord,
+    UsernameTakenError,
+)
+from .passwords import (
+    PASSWORD_RULES_MSG,
+    PasswordBusyError,
+    TOO_MANY_ATTEMPTS_MSG,
+    check_password_rules,
+    dummy_hash,
+    hash_password,
+    needs_rehash,
+    verify_password,
+)
 from .ui_session import SCOPE_UI, SCOPE_WORKSPACE
 
 log = logging.getLogger(__name__)
@@ -22,22 +44,77 @@ log = logging.getLogger(__name__)
 ROLES = ("viewer", "reader", "writer", "contributor", "admin")
 DB_ROLES = ("viewer", "reader", "writer", "contributor")
 TOKEN_ROLES = ("reader", "writer", "contributor")
+REQUESTABLE_ROLES = ("reader", "writer", "contributor")
 ROLE_LABELS = {
     "viewer": "Viewer", "reader": "Reader", "writer": "Writer", "contributor": "Contributor", "admin": "Admin",
 }
 SESSION_MAX_AGE_S = 7 * 24 * 3600
 _VALID_SCOPES = (SCOPE_WORKSPACE, SCOPE_UI)
 
-_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 16384, 8, 1
-_MIN_PASSWORD, _MAX_PASSWORD = 12, 256
+EMAIL_MAX_LEN = 254
+REASON_MAX_LEN = 500
+_EMAIL_RE = re.compile(r"[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+")
 
-PASSWORD_RULES_MSG = "Passwords are 12 to 256 characters."
 USERNAME_TAKEN_MSG = "That username is taken."
 BAD_ROLE_MSG = "Pick viewer, reader, writer or contributor."
 BAD_TOKEN_ROLE_MSG = "Pick reader, writer or contributor."
 WRONG_CURRENT_MSG = "Your current password is wrong."
 ENV_PASSWORD_MSG = "Your password is set in deploy/casaos/.env."
+ADMIN_MANAGED_MSG = "The admin account is managed outside the dashboard."
 NO_SUCH_USER_MSG = "No such user."
+EMAIL_INVALID_MSG = "Enter a valid email address."
+EMAIL_PENDING_MSG = "Withdraw your request before changing email."
+EMAIL_REQUIRED_MSG = "Add an email address first."
+STALE_CREDENTIAL_MSG = "Account changed. Sign in again."
+HIGHER_ROLE_MSG = "Choose a higher role."
+REASON_TOO_LONG_MSG = "Use 500 characters or fewer."
+PENDING_EXISTS_MSG = "You already have a pending request."
+STALE_REQUEST_MSG = "This request is no longer pending."
+SIGNUP_FULL_MSG = "Account creation is full for today."
+
+__all__ = [
+    "ROLES",
+    "DB_ROLES",
+    "TOKEN_ROLES",
+    "REQUESTABLE_ROLES",
+    "ROLE_LABELS",
+    "SESSION_MAX_AGE_S",
+    "PASSWORD_RULES_MSG",
+    "TOO_MANY_ATTEMPTS_MSG",
+    "USERNAME_TAKEN_MSG",
+    "BAD_ROLE_MSG",
+    "BAD_TOKEN_ROLE_MSG",
+    "WRONG_CURRENT_MSG",
+    "ENV_PASSWORD_MSG",
+    "ADMIN_MANAGED_MSG",
+    "NO_SUCH_USER_MSG",
+    "EMAIL_INVALID_MSG",
+    "EMAIL_PENDING_MSG",
+    "EMAIL_REQUIRED_MSG",
+    "STALE_CREDENTIAL_MSG",
+    "HIGHER_ROLE_MSG",
+    "REASON_TOO_LONG_MSG",
+    "PENDING_EXISTS_MSG",
+    "STALE_REQUEST_MSG",
+    "SIGNUP_FULL_MSG",
+    "PasswordBusyError",
+    "UsernameTakenError",
+    "DailySignupLimitError",
+    "StaleAccountError",
+    "PendingEmailChangeError",
+    "PendingRequestExistsError",
+    "EmailRequiredError",
+    "InvalidRoleRequestError",
+    "StaleRequestError",
+    "CurrentUser",
+    "Users",
+    "check_password_rules",
+    "hash_password",
+    "verify_password",
+    "validate_email",
+    "validate_reason",
+    "sees_predictions",
+]
 
 
 @dataclass(frozen=True)
@@ -56,84 +133,124 @@ def sees_predictions(user: CurrentUser, settings: Settings) -> bool:
     return user.role != "viewer" or settings.viewer_predictions
 
 
-def hash_password(password: str) -> str:
-    """scrypt$n$r$p$salt$hash, with a fresh 16-byte salt and base64 for salt and hash."""
-    salt = secrets.token_bytes(16)
-    digest = hashlib.scrypt(password.encode(), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P)
-    salt_b64, digest_b64 = base64.b64encode(salt).decode(), base64.b64encode(digest).decode()
-    return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${salt_b64}${digest_b64}"
+def validate_email(raw: Optional[str]) -> Optional[str]:
+    """Trim email; empty clears to None. Enforce length, control check, and simple address shape."""
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > EMAIL_MAX_LEN:
+        raise ValueError(EMAIL_INVALID_MSG)
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        raise ValueError(EMAIL_INVALID_MSG)
+    if not _EMAIL_RE.fullmatch(cleaned):
+        raise ValueError(EMAIL_INVALID_MSG)
+    return cleaned
 
 
-def verify_password(password: str, stored: str) -> bool:
-    """True if `password` matches a hash_password() string; a malformed string never matches."""
-    try:
-        scheme, n, r, p, salt, expected = stored.split("$")
-        if scheme != "scrypt":
-            return False
-        salt_raw, expected_raw = base64.b64decode(salt, validate=True), base64.b64decode(expected, validate=True)
-        digest = hashlib.scrypt(password.encode(), salt=salt_raw, n=int(n), r=int(r), p=int(p),
-                                dklen=len(expected_raw))
-    except (ValueError, TypeError):  # wrong shape, bad base64 or integers, scrypt parameters out of range
-        return False
-    return hmac.compare_digest(digest, expected_raw)
+def validate_reason(raw: Optional[str]) -> str:
+    cleaned = (raw or "").strip()
+    if len(cleaned) > REASON_MAX_LEN:
+        raise ValueError(REASON_TOO_LONG_MSG)
+    return cleaned
 
 
-def check_password_rules(password: str) -> None:
-    if not _MIN_PASSWORD <= len(password) <= _MAX_PASSWORD:
-        raise ValueError(PASSWORD_RULES_MSG)
-
-
-@lru_cache(maxsize=None)
 def _dummy_hash() -> str:
-    """Made once per process; checked when there is no real hash, so a miss costs as much as a hit."""
-    return hash_password(secrets.token_urlsafe(16))
+    return dummy_hash()
 
 
 class Users:
-    """Login, session checks and user management. The admin comes from settings; everyone else from the DB."""
+    """Login, session checks, signup, access requests, and user management."""
 
-    def __init__(self, db: Db, settings: Settings, now: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self,
+        db: Db,
+        settings: Settings,
+        now: Callable[[], float] = time.time,
+        on_change: Optional[Callable[[], None]] = None,
+    ) -> None:
         self._db = db
         self._settings = settings
         self._now = now
+        self._on_change = on_change
         self._warned_shadow = False
 
+    def set_on_change(self, callback: Optional[Callable[[], None]]) -> None:
+        self._on_change = callback
+
+    def _notify_change(self) -> None:
+        if self._on_change is not None:
+            self._on_change()
+
     # ---------------------------------------------------------------- login and sessions
-    def authenticate(self, username: str, password: str) -> Optional[CurrentUser]:
-        """The user for a correct login, else None. Always one password check, whatever the username."""
+    def _authenticate(self, username: str, password: str) -> Optional[Tuple[CurrentUser, str]]:
+        """Always perform one KDF check. Returns (user, committed_epoch) or None."""
         try:
             name = normalize_username(username)
         except ValueError:
             name = ""
         if name == self._settings.username:
             self._warn_if_shadowing(name)
-            verify_password(password, _dummy_hash())  # the same cost as a DB user's check
+            verify_password(password, _dummy_hash())
             if hmac.compare_digest(password.encode(), self._settings.password.encode()):
-                return CurrentUser(name, "admin", True)
+                return CurrentUser(name, "admin", True), self._admin_epoch(name)
             return None
         rec = self._db.get_user(name) if name else None
         matches = verify_password(password, rec.password_hash if rec else _dummy_hash())
         if rec is None or rec.disabled or not matches:
             return None
+        if needs_rehash(rec.password_hash):
+            try:
+                new_hash = hash_password(password)
+            except PasswordBusyError:
+                log.debug("Skipping password hash upgrade for %r: KDF busy.", name)
+            else:
+                upgraded = self._db.rehash_password_cas(
+                    name, rec.password_hash, rec.session_epoch, new_hash, self._iso()
+                )
+                if upgraded:
+                    self._notify_change()
+        # A plain login updates only last_login_at (never signals a Delta mirror commit).
         self._db.update_user(name, last_login_at=self._iso())
-        return CurrentUser(name, rec.role, False)
+        return CurrentUser(name, rec.role, False), str(rec.session_epoch)
 
-    def session_for(self, user: CurrentUser, *, scope: str = SCOPE_WORKSPACE) -> Dict[str, Any]:
+    def authenticate(self, username: str, password: str) -> Optional[CurrentUser]:
+        """The user for a correct login, else None. Always one password check, whatever the username."""
+        result = self._authenticate(username, password)
+        return result[0] if result is not None else None
+
+    def authenticate_for_session(self, username: str, password: str) -> Optional[Tuple[CurrentUser, str]]:
+        """Return (user, verified_epoch) so callers never reread a replacement row to mint cookies."""
+        return self._authenticate(username, password)
+
+    def session_for(
+        self,
+        user: CurrentUser,
+        *,
+        scope: str = SCOPE_WORKSPACE,
+        epoch: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """What the web layer stores in the cookie; resolve() checks it on every request."""
         if scope not in _VALID_SCOPES:
             raise ValueError(f"Unknown session scope: {scope!r}")
-        epoch = self._admin_epoch(user.name) if user.from_env else str(self._existing(user.name).session_epoch)
+        if epoch is None:
+            epoch = self._admin_epoch(user.name) if user.from_env else str(self._existing(user.name).session_epoch)
         return {"user": user.name, "epoch": epoch, "iat": int(self._now()), "scope": scope}
 
     def resolve(self, session: MutableMapping, *, scope: str = SCOPE_WORKSPACE) -> Optional[CurrentUser]:
-        """The user a session still stands for, with their current role. Clears a session that names a user but is
-        no good; an anonymous one is left alone, so a login form open in another tab keeps its CSRF token."""
+        """The user a session still stands for, with their current role. Clears invalid named sessions."""
         user = self._resolve(session, scope=scope)
         if user is None and "user" in session:
             session.clear()
         return user
 
-    def resolve_readonly(self, session: Optional[MutableMapping], *, scope: str = SCOPE_WORKSPACE) -> Optional[CurrentUser]:
+    def resolve_readonly(
+        self,
+        session: Optional[MutableMapping],
+        *,
+        scope: str = SCOPE_WORKSPACE,
+    ) -> Optional[CurrentUser]:
         """Same check as resolve(), without mutating or clearing the session mapping."""
         if session is None:
             return None
@@ -143,8 +260,7 @@ class Users:
         if scope not in _VALID_SCOPES:
             return None
         claim_scope = session.get("scope")
-        # Existing Data workspace sessions created before scoped cookies lack a "scope" key; keep accepting them
-        # for workspace only, while UI sessions must explicitly carry scope="ui".
+        # Legacy Data workspace sessions lack a "scope" key; keep accepting them for workspace only.
         if scope == SCOPE_WORKSPACE:
             if claim_scope not in (None, SCOPE_WORKSPACE):
                 return None
@@ -176,53 +292,167 @@ class Users:
     def list(self) -> List[UserRecord]:
         return self._db.list_users()
 
-    def create(self, username: str, role: str, password: str) -> UserRecord:
+    def get(self, username: str) -> Optional[UserRecord]:
+        return self._db.get_user(username)
+
+    def create(self, username: str, role: str, password: str, *, email: Optional[str] = None) -> UserRecord:
+        """Admin creation: lifts any prior reservation for this username."""
         if role not in DB_ROLES:
             raise ValueError(BAD_ROLE_MSG)
         name = normalize_username(username)
         if name == self._settings.username:
             raise ValueError(USERNAME_TAKEN_MSG)
         check_password_rules(password)
+        cleaned_email = validate_email(email)
         stamp = self._iso()
-        rec = UserRecord(username=name, role=role, password_hash=hash_password(password), disabled=False,
-                         session_epoch=_new_epoch(), created_at=stamp, updated_at=stamp)
+        rec = UserRecord(
+            username=name, role=role, password_hash=hash_password(password), disabled=False,
+            session_epoch=_new_epoch(), created_at=stamp, updated_at=stamp,
+            email=cleaned_email, created_via="admin",
+        )
         try:
-            self._db.insert_user(rec)
+            self._db.insert_user(rec, lift_reservation=True)
         except sqlite3.IntegrityError:
             raise ValueError(USERNAME_TAKEN_MSG) from None
+        self._notify_change()
         return rec
+
+    def signup(self, username: str, password: str, email: Optional[str] = None) -> Tuple[CurrentUser, str]:
+        """Public self-registration: always creates a viewer; enforces reserved names and UTC daily cap."""
+        name = normalize_username(username)
+        if name == self._settings.username:
+            raise ValueError(USERNAME_TAKEN_MSG)
+        check_password_rules(password)
+        cleaned_email = validate_email(email)
+        utc_date = self._utc_date()
+        # Prechecks before spending Argon2id work.
+        if self._db.get_user(name) is not None or self._db.is_username_reserved(name):
+            raise ValueError(USERNAME_TAKEN_MSG)
+        if self._db.signup_count_for_date(utc_date) >= self._settings.signup_daily_limit:
+            raise DailySignupLimitError(SIGNUP_FULL_MSG)
+        stamp = self._iso()
+        epoch = _new_epoch()
+        rec = UserRecord(
+            username=name, role="viewer", password_hash=hash_password(password), disabled=False,
+            session_epoch=epoch, created_at=stamp, updated_at=stamp,
+            email=cleaned_email, created_via="signup",
+        )
+        try:
+            self._db.create_signup_user(rec, utc_date, self._settings.signup_daily_limit)
+        except UsernameTakenError:
+            raise ValueError(USERNAME_TAKEN_MSG) from None
+        self._notify_change()
+        return CurrentUser(name, "viewer", False), str(epoch)
 
     def set_role(self, username: str, role: str) -> None:
         if role not in DB_ROLES:
             raise ValueError(BAD_ROLE_MSG)
-        self._db.update_user(self._existing(username).username, role=role, updated_at=self._iso())
+        name = self._existing(username).username
+        try:
+            changed = self._db.set_user_role(name, role, self._iso())
+        except NoSuchUserError:
+            raise ValueError(NO_SUCH_USER_MSG) from None
+        if changed:
+            self._notify_change()
 
     def set_password(self, username: str, password: str) -> None:
         """Replace a user's password; their sessions end."""
         rec = self._existing(username)
         check_password_rules(password)
-        self._db.update_user(rec.username, password_hash=hash_password(password), session_epoch=_new_epoch(),
-                             updated_at=self._iso())
+        try:
+            self._db.reset_user_password(rec.username, hash_password(password), _new_epoch(), self._iso())
+        except NoSuchUserError:
+            raise ValueError(NO_SUCH_USER_MSG) from None
+        self._notify_change()
 
-    def change_own_password(self, user: CurrentUser, current: str, new: str) -> None:
-        """Ends all of the user's sessions, this one too: the caller re-issues it with session_for()."""
+    def verify_current_and_change_password(
+        self,
+        user: CurrentUser,
+        current: str,
+        new: str,
+        *,
+        expected_epoch: Optional[str] = None,
+    ) -> str:
+        """Verify current password outside SQLite write lock, then CAS-update with a new epoch."""
         if user.from_env:
             raise ValueError(ENV_PASSWORD_MSG)
         rec = self._db.get_user(user.name)
-        if rec is None or not verify_password(current, rec.password_hash):
+        if rec is None or rec.disabled:
+            verify_password(current, _dummy_hash())
             raise ValueError(WRONG_CURRENT_MSG)
-        self.set_password(user.name, new)
+        if expected_epoch is not None and str(rec.session_epoch) != expected_epoch:
+            raise StaleAccountError(STALE_CREDENTIAL_MSG)
+        if not verify_password(current, rec.password_hash):
+            raise ValueError(WRONG_CURRENT_MSG)
+        check_password_rules(new)
+        new_hash = hash_password(new)
+        new_epoch = _new_epoch()
+        committed = self._db.change_own_password_cas(
+            user.name, rec.session_epoch, rec.password_hash, new_hash, new_epoch, self._iso()
+        )
+        self._notify_change()
+        return str(committed)
+
+    def change_own_password(self, user: CurrentUser, current: str, new: str) -> None:
+        """Ends all of the user's sessions, this one too: the caller re-issues it with session_for()."""
+        self.verify_current_and_change_password(user, current, new)
 
     def set_disabled(self, username: str, disabled: bool) -> None:
-        """Disabling also ends the user's sessions."""
+        """Disabling also ends the user's sessions and cancels pending access requests."""
         rec = self._existing(username)
-        fields: Dict[str, Any] = {"disabled": disabled, "updated_at": self._iso()}
-        if disabled:
-            fields["session_epoch"] = _new_epoch()
-        self._db.update_user(rec.username, **fields)
+        try:
+            changed = self._db.set_user_disabled(rec.username, disabled, _new_epoch(), self._iso())
+        except NoSuchUserError:
+            raise ValueError(NO_SUCH_USER_MSG) from None
+        if changed:
+            self._notify_change()
 
     def delete(self, username: str) -> None:
-        self._db.delete_user(self._existing(username).username)
+        name = self._existing(username).username
+        self._db.delete_user(name)
+        self._notify_change()
+
+    # ---------------------------------------------------------------- profile and access requests
+    def set_own_email(self, username: str, expected_epoch: str, email: Optional[str]) -> None:
+        cleaned = validate_email(email)
+        epoch_int = _parse_epoch_int(expected_epoch)
+        changed = self._db.update_own_email(username, epoch_int, cleaned, self._iso())
+        if changed:
+            self._notify_change()
+
+    def latest_access_request(self, username: str) -> Optional[AccessRequestRow]:
+        return self._db.get_latest_access_request(username)
+
+    def list_pending_access_requests(self) -> List[AccessRequestRow]:
+        return self._db.list_pending_access_requests()
+
+    def count_pending_access_requests(self) -> int:
+        return self._db.count_pending_access_requests()
+
+    def create_access_request(
+        self,
+        username: str,
+        expected_epoch: str,
+        requested_role: str,
+        reason: str,
+    ) -> AccessRequestRow:
+        if requested_role not in REQUESTABLE_ROLES:
+            raise InvalidRoleRequestError(HIGHER_ROLE_MSG)
+        cleaned_reason = validate_reason(reason)
+        epoch_int = _parse_epoch_int(expected_epoch)
+        return self._db.create_access_request(username, epoch_int, requested_role, cleaned_reason, self._iso())
+
+    def withdraw_access_request(self, username: str, expected_epoch: str, request_id: int) -> None:
+        epoch_int = _parse_epoch_int(expected_epoch)
+        self._db.withdraw_access_request(username, epoch_int, request_id)
+
+    def approve_access_request(self, request_id: int) -> Tuple[str, str, str]:
+        result = self._db.approve_access_request(request_id, self._settings.username, self._iso())
+        self._notify_change()
+        return result
+
+    def reject_access_request(self, request_id: int) -> None:
+        self._db.reject_access_request(request_id)
 
     # ---------------------------------------------------------------- helpers
     def _existing(self, username: str) -> UserRecord:
@@ -236,6 +466,15 @@ class Users:
 
     def _iso(self) -> str:
         return datetime.fromtimestamp(self._now(), timezone.utc).isoformat(timespec="seconds")
+
+    def _utc_date(self) -> str:
+        return datetime.fromtimestamp(self._now(), timezone.utc).strftime("%Y-%m-%d")
+
+
+def _parse_epoch_int(epoch: str) -> int:
+    if not isinstance(epoch, str) or not epoch.isdigit():
+        raise StaleAccountError(STALE_CREDENTIAL_MSG)
+    return int(epoch)
 
 
 def _new_epoch() -> int:

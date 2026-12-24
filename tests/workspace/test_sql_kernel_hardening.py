@@ -31,10 +31,15 @@ def spark(tmp_path_factory):
     "SELECT * FROM text.`README.md`",
     "SELECT * FROM text.`/etc/passwd`",
     "SELECT * FROM json.`/etc/passwd`",
+    "SELECT * FROM table_changes_by_path('/etc/passwd', 0)",
 ])
 def test_the_session_refuses_at_analysis(spark, query):
     with pytest.raises(AnalysisException):
         spark.sql(query)  # refused while the query is analysed, before anything is read
+
+
+def test_table_changes_by_path_is_in_blocked_functions():
+    assert "table_changes_by_path" in BLOCKED_FUNCTIONS
 
 
 def test_every_blocked_function_is_gone(spark):

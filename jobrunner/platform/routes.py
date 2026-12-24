@@ -19,9 +19,11 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from config import store as config_store
-from jobrunner.auth import check_expected_user, make_platform_need
+from jobrunner.auth import check_expected_user, make_platform_need, origin_allowed as _auth_origin_allowed
 from jobrunner.config import Settings
+from jobrunner.host_policy import is_dashboard_host
 from jobrunner.pages import Web
+from jobrunner.ui_session import SCOPE_UI, SESSION_SCOPE_HEADER
 from jobrunner.platform.funds import build_fund_detail, build_fund_nav, build_funds_response
 from jobrunner.platform.market import build_market_overview
 from jobrunner.platform.news import BadCursor, query_news
@@ -58,8 +60,11 @@ from jobrunner.platform.warehouse import Warehouse
 from jobrunner.users import sees_predictions
 
 PRIVATE_PATH = "/api/me"
-PRIVATE_EXACT_PATHS = frozenset({"/api/whoami", "/api/market", "/api/stocks", "/login", "/switch-account", "/logout"})
-PRIVATE_PREFIXES = ("/api/me/", "/api/market/", "/api/stocks/", "/api/tracking/", "/ui/", "/account")
+PRIVATE_EXACT_PATHS = frozenset({
+    "/api/whoami", "/api/market", "/api/stocks", "/login", "/switch-account", "/logout",
+    "/users", "/partials/access-pending",
+})
+PRIVATE_PREFIXES = ("/api/me/", "/api/market/", "/api/stocks/", "/api/tracking/", "/ui/", "/account", "/users/")
 MAX_BODY_BYTES = 512 * 1024
 TOO_LARGE = "Saved state is too large."
 BAD_BODY = "Send {value, version} with an integer version."
@@ -122,9 +127,8 @@ def own_origin(request: Request) -> str:
 
 
 def origin_allowed(request: Request) -> bool:
-    """True when the ``Origin`` header is absent, this service's own, or one of ``settings.return_origins``."""
-    origin = request.headers.get("origin")
-    return origin is None or origin == own_origin(request) or origin in get_settings(request).return_origins
+    """Delegate to the shared origin check (exact own HTTPS Origin on public hosts, return_origins internally)."""
+    return _auth_origin_allowed(request)
 
 
 def require_json_write(request: Request) -> None:
@@ -168,10 +172,25 @@ def register(app: FastAPI, web: Web) -> None:
     json_write = [*platform_need("viewer"), Depends(require_json_write)]
 
     # ------------------------------------------------------------ /api/me and saved UI state
+    def _workspace_url(request: Request, user, settings: Settings) -> str | None:
+        if is_dashboard_host(request):
+            if user.can("contributor") and settings.data_url:
+                return f"{settings.data_url}/"
+            return None
+        if not user.can("reader"):
+            return None
+        scope_header = request.headers.get(SESSION_SCOPE_HEADER, "").strip().lower()
+        return "/workspace/" if scope_header == SCOPE_UI else "/"
+
     @app.get("/api/me", response_model=Me, dependencies=signed_in)
     def me(request: Request, settings: Settings = Depends(get_settings)) -> Me:
         user = request.state.user
-        return Me(username=user.name, role=user.role, predictions=sees_predictions(user, settings))
+        return Me(
+            username=user.name,
+            role=user.role,
+            predictions=sees_predictions(user, settings),
+            workspace_url=_workspace_url(request, user, settings),
+        )
 
     @app.get("/api/me/state/{key:path}", responses={200: {"model": StateOut}}, dependencies=signed_in)
     def get_state(

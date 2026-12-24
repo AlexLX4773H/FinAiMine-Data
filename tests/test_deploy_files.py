@@ -144,6 +144,29 @@ def test_viewer_predictions_and_client_ip_header_on_finaimine_jobs_only():
         assert env["JOBRUNNER_CLIENT_IP_HEADER"] == "", template
 
 
+def test_accounts_and_host_settings_on_finaimine_jobs_only():
+    expected = {
+        "JOBRUNNER_SIGNUP_ENABLED": "false",
+        "JOBRUNNER_SIGNUP_DAILY_LIMIT": "20",
+        "JOBRUNNER_DASHBOARD_HOSTS": "",
+        "JOBRUNNER_DATA_HOSTS": "",
+        "JOBRUNNER_INTERNAL_HOSTS": "",
+        "JOBRUNNER_DATA_URL": "",
+    }
+    for compose in (MAIN, CASA):
+        for name, svc in compose["services"].items():
+            env = svc.get("environment", {})
+            for key in expected:
+                assert (key in env) == (name == "finaimine-jobs"), f"{name}.{key}"
+    for key, default in expected.items():
+        assert MAIN["services"]["finaimine-jobs"]["environment"][key] == f"${{{key}:-{default}}}", key
+        assert CASA["services"]["finaimine-jobs"]["environment"][key] == default, key
+    for template in (".env.example", ".env.windows.example"):
+        env = _dotenv(ROOT / "deploy/casaos" / template)
+        for key, default in expected.items():
+            assert env[key] == default, f"{template}.{key}"
+
+
 def test_jobs_container_starts_as_root_in_both_files():
     # PID 1 (tini) runs as root so the app user can't read its environment; the entrypoint drops to app.
     for compose in (MAIN, CASA):

@@ -149,7 +149,7 @@ def test_v3_database_migrates_to_v4_preserving_existing_tables(tmp_path):
     db = Db(path)
     db.init()
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 6
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 7
         assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='tracking_requests'").fetchone()
     assert db.get_run("r1").started_by == "ann"
     assert [t.name for t in db.list_tokens()] == ["tok"]

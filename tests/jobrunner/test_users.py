@@ -22,7 +22,7 @@ def users(db, settings):
 
 def test_hash_round_trip_and_format():
     h = hash_password("correct horse battery")
-    assert h.startswith("scrypt$16384$8$1$")
+    assert h.startswith("$argon2id$v=19$m=65536,t=3,p=1$")
     assert verify_password("correct horse battery", h) and not verify_password("correct horse batterz", h)
     assert hash_password("correct horse battery") != h  # salted
 
@@ -130,7 +130,7 @@ def test_create_and_set_role_accept_viewer(users, db):
 def test_create_returns_the_stored_record(users, db):
     rec = users.create(" Bob ", "contributor", PW)
     assert (rec.username, rec.role, rec.disabled, rec.last_login_at) == ("bob", "contributor", False, None)
-    assert rec.password_hash.startswith("scrypt$") and PW not in rec.password_hash
+    assert rec.password_hash.startswith("$argon2id$") and PW not in rec.password_hash
     assert rec.created_at == rec.updated_at
     assert db.get_user("bob") == rec
 

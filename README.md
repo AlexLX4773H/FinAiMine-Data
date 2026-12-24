@@ -14,7 +14,7 @@ You can run this repository on its own. The other two add to it:
 
 All three can share one machine or run on separate machines in the same LAN.
 
-**Contents:** [How the data flows](#how-the-data-flows) · [The workspace](#the-workspace) · [Before you start](#before-you-start) · [Windows](#deploy-on-windows) · [Linux](#deploy-on-linux) · [CasaOS](#deploy-on-casaos) · [First run](#first-run) · [Settings](#settings) · [Update](#update) · [Clean reset](#clean-reset)
+**Contents:** [How the data flows](#how-the-data-flows) · [The workspace](#the-workspace) · [Accounts and sign-up](#accounts-and-sign-up) · [Before you start](#before-you-start) · [Windows](#deploy-on-windows) · [Linux](#deploy-on-linux) · [CasaOS](#deploy-on-casaos) · [First run](#first-run) · [Settings](#settings) · [Publish with Cloudflare Tunnel](#publish-with-cloudflare-tunnel) · [Update](#update) · [Clean reset](#clean-reset)
 
 ## How the data flows
 
@@ -68,8 +68,49 @@ Each role includes everything the one before it can do:
 | **Viewer** | Use the dashboard, save preferences and watchlists, search and request tracking, and use the dashboard assistant (no workspace, JupyterLab or API tokens; predictions off by default) |
 | **Reader** | View every page except Users, run read-only SQL and see predictions |
 | **Writer** | Run and cancel jobs, pipelines and notebooks |
-| **Contributor** | Edit config, schedules, pipelines and notebooks, open JupyterLab and review tracking requests |
-| **Admin** | Manage users |
+| **Contributor** | Edit config, schedules, pipelines and notebooks, open JupyterLab and review tracking requests (trusted code operator — can access container state including SQLite and the accounts mirror) |
+| **Admin** | Manage users, access requests and API tokens |
+
+## Accounts and sign-up
+
+### Account types
+
+- **Admin** comes only from `JOBRUNNER_USERNAME` / `JOBRUNNER_PASSWORD` in `deploy/casaos/.env` and is never stored in SQLite or the Delta mirror.
+- **Database accounts** (`viewer`, `reader`, `writer`, `contributor`) are stored in SQLite (`state_dir/jobrunner.db`) and managed on the **Users** page. Every **Viewer** (whether created by the admin or self-registered) keeps the dashboard assistant; predictions follow `JOBRUNNER_VIEWER_PREDICTIONS`.
+- Passwords use Argon2id (`m=65536 KiB`, `t=3`, `p=1`). Existing scrypt hashes keep working and upgrade automatically on the next successful login.
+- **Contributor** is a trusted code operator role: notebooks and jobs can read `/data/state`, including `jobrunner.db` and `accounts_delta`. Grant it only to people you trust as admin.
+
+### Self sign-up
+
+Public self-registration is **off by default**. To turn it on:
+
+1. Set `JOBRUNNER_SIGNUP_ENABLED=true` in `deploy/casaos/.env` (only `true` or `false` are accepted).
+2. Optionally adjust `JOBRUNNER_SIGNUP_DAILY_LIMIT` (default `20` successful creations per UTC day, allowed range `1`–`1000`). Deleting an account does not refund the counter.
+3. Restart `finaimine-jobs` (`docker compose -f deploy/casaos/docker-compose.yml up -d`).
+
+Self-registered accounts always start as **Viewer**. Sign-up lives on `/ui/signup` (never served on a public Data host) and is limited to 10 POST attempts per hour per client IP. Deleted usernames are reserved against public re-use (the admin can still re-create them, which lifts the reservation). Migration v7 automatically reserves historical usernames from `runs.started_by` and `query_history.username`, and startup reserves orphan rows from `user_state.db`. To reserve extra names (such as old AI chat usernames) before turning sign-up on:
+
+```bash
+docker compose -f deploy/casaos/docker-compose.yml exec -u app finaimine-jobs \
+  python -m jobrunner.reserve_names old_alice old_bob
+```
+
+### Access requests
+
+Signed-in users can request a higher role from the dashboard profile page (`/profile`):
+
+- Email is required before submitting a request and is **unverified** (no verification email or password recovery is sent).
+- Only one pending request is allowed per user, and users must withdraw a pending request before changing their email.
+- On **Users**, the admin sees pending requests (plus a 30-second pending count badge) and approves the exact requested role or rejects it. Verify the person's identity independently before approving higher access, especially Contributor.
+- Changing a user's role manually or disabling the account cancels any pending request.
+
+### Where accounts are stored
+
+- **Authority:** `state_dir/jobrunner.db` (SQLite, schema v7) holds accounts, `session_epoch`, `last_login_at`, `signup_daily_counts`, `reserved_usernames`, `access_requests`, runs, schedules, pipelines, tokens and query history.
+- **Delta mirror:** `state_dir/accounts_delta` is a separate operational Delta table maintained off the event loop by `finaimine-jobs`. It stores `username`, `email`, `role`, `password_hash` (Argon2id/scrypt hash string, never a plaintext password), `disabled`, `created_via`, `created_at`, and `updated_at` — **not** `session_epoch`, `last_login_at`, or access requests. Change Data Feed is never enabled on it. It is outside the warehouse, `TABLE_PATHS`, Spark catalog, Tables, Storage, wiki and AI mounts.
+- A plain login updates only `last_login_at` in SQLite and causes no Delta commit unless it upgrades a legacy scrypt hash.
+- **Not a backup substitute:** `accounts_delta` is a mirror only, with no restore command. Always back up `jobrunner.db` (and `user_state.db`, AI state, warehouse and config) consistently. Vacuum runs daily with a 168-hour minimum retention, so old Parquet files and backups can retain removed usernames past vacuum.
+- If `jobrunner.db` is missing while `state_dir/accounts_delta` exists, startup stops rather than initializing an empty database. Restore `jobrunner.db` from backup or deliberately archive `accounts_delta` before reinitializing.
 
 ## Before you start
 
@@ -253,6 +294,13 @@ Settings live in `deploy/casaos/.env`. After a change, run the start command aga
 | `JOBRUNNER_RETURN_ORIGINS` | Every address people use to open the dashboard, separated by commas. Sign-in only returns to addresses listed here |
 | `JOBRUNNER_VIEWER_PREDICTIONS` | Whether Viewer accounts may see model predictions in the dashboard (`false` by default) |
 | `JOBRUNNER_CLIENT_IP_HEADER` | Optional header carrying the real client IP for login rate limiting (for example `CF-Connecting-IP`). Empty by default, which uses the peer address |
+| `JOBRUNNER_SIGNUP_ENABLED` | Enable public Viewer self-registration on `/ui/signup` (`false` by default; `true` or `false` only) |
+| `JOBRUNNER_SIGNUP_DAILY_LIMIT` | Maximum successful self-registrations per UTC date (`20` by default; integer `1`–`1000`) |
+| `JOBRUNNER_DASHBOARD_HOSTS` | Comma-separated public dashboard hostnames (for example `dashboard.example.com`). Empty keeps LAN-only routing. Each entry must appear as `https://<host>` in `JOBRUNNER_RETURN_ORIGINS` |
+| `JOBRUNNER_DATA_HOSTS` | Comma-separated public workspace hostnames (for example `data.example.com`). Empty keeps LAN-only routing |
+| `JOBRUNNER_INTERNAL_HOSTS` | Extra internal hostnames accepted in strict mode (empty by default). Loopback, private/link-local IPs, single-label names, and `.local`/`.lan`/`.home.arpa`/`.internal` are already internal |
+| `JOBRUNNER_DATA_URL` | Optional canonical HTTPS origin of a listed Data DNS host (for example `https://data.example.com`). Controls workspace links on the public dashboard for Contributors and Admins |
+| `FORWARDED_ALLOW_IPS` | IP/CIDR of a trusted reverse proxy allowed to set `X-Forwarded-For` (default `127.0.0.1`). Not needed for tunnel HTTPS detection on listed public hosts, which read a single raw `X-Forwarded-Proto: https` header directly |
 | `ASSISTANT_API_URL` | Where FinAiMine-AI runs |
 | `FINAIMINE_WAREHOUSE_DIR` | Delta tables on the host |
 | `FINAIMINE_CONFIG_DIR` | Config files and load history. Give FinAiMine-AI the same folder when it runs on this host |
@@ -295,6 +343,46 @@ docker exec -u app $(docker compose -f deploy/casaos/docker-compose.yml ps -q fi
 
 Always keep `-u app` when running something inside `finaimine-jobs`. Without it, the command creates files as root that the app can't change later.
 
+## Publish with Cloudflare Tunnel
+
+When exposing FinAiMine over the internet with Cloudflare Tunnel, publish **two separate HTTPS hostnames** with **separate Cloudflare Access policies** and keep everything else LAN-only:
+
+| Public hostname | Tunnel origin | Access policy | What it serves |
+|---|---|---|---|
+| `https://dashboard.example.com` | `http://localhost:5173` (FinAiMine-UI) | Wider dashboard policy (only after confirming exposure and rate-limit settings) | Dashboard SPA, `/ui/*`, `/api/me*`, market/news/funds/tracking APIs and assistant proxy |
+| `https://data.example.com` | `http://localhost:8090` (FinAiMine-Data) | Separate **restricted** policy (trusted Contributors and Admins only) | Workspace app for **Contributor and Admin only** (lower roles and bearer tokens below Contributor get `403`) |
+
+> [!WARNING]
+> **Never publish** JupyterLab (`8888`), the Spark UIs (`9080`, `9081`, `9180`, `9040`, `9041`), or FinAiMine-AI (`8000`) through the tunnel or router port forwarding. Keep those reachable on the home/office network only.
+
+Example `deploy/casaos/.env` settings for FinAiMine-Data (keep LAN origins too if you still access the dashboard locally):
+
+```ini
+JOBRUNNER_RETURN_ORIGINS=http://192.168.1.50:5173,https://dashboard.example.com
+JOBRUNNER_DASHBOARD_HOSTS=dashboard.example.com
+JOBRUNNER_DATA_HOSTS=data.example.com
+JOBRUNNER_DATA_URL=https://data.example.com
+# Leave empty unless you need an extra non-LAN DNS name treated as internal:
+JOBRUNNER_INTERNAL_HOSTS=
+# Set only when the tunnel/proxy always overwrites CF-Connecting-IP and direct port access is blocked:
+JOBRUNNER_CLIENT_IP_HEADER=CF-Connecting-IP
+# Optional: only for trusting X-Forwarded-For from a proxy container or gateway (not needed for public HTTPS detection):
+FORWARDED_ALLOW_IPS=127.0.0.1
+# Keep false until Access, backups and username reservations are verified:
+JOBRUNNER_SIGNUP_ENABLED=false
+JOBRUNNER_SIGNUP_DAILY_LIMIT=20
+```
+
+Configure the tunnel to send the fixed matching `Host` header for each hostname, force HTTPS (`X-Forwarded-Proto: https`), overwrite `CF-Connecting-IP`, and deny unmatched hostnames. On public hosts:
+
+- Requests with an invalid `Host` return `400`, unlisted non-internal hosts return `421`, and requests without `scheme=https` or a single raw `X-Forwarded-Proto` header starting with `https` return `400` (even when arriving from the Docker gateway or nginx container without changing `FORWARDED_ALLOW_IPS`).
+- Cross-origin CORS grants and public websocket handshakes are disabled.
+- Browser writes (including auth and workspace forms) must carry the exact own HTTPS `Origin`; bearer API token requests remain exempt.
+- Workspace links to Spark, JupyterLab, SMB shares, and external file browsers are hidden on `data.example.com` (including the notebook iframe).
+- On public hosts only, the admin username has an extra 10-failures-per-300-s cap across all IPs; internal LAN hosts keep only the per-visitor limit so strangers cannot lock out the admin.
+
+Also add `https://dashboard.example.com` to `UI_ORIGINS` in FinAiMine-AI's `deploy/.env` (keeping `WORKSPACE_URL` internal, never public).
+
 ## Update
 
 Let running jobs finish and save open notebooks first. Your data and settings are kept.
@@ -314,7 +402,9 @@ docker build -f docker/Dockerfile -t finaimine-data .
 sudo docker compose -f /var/lib/casaos/apps/finaimine-data/docker-compose.yml up -d
 ```
 
-Back up the warehouse, config and state together, with the containers stopped. The key that hides usernames in tracking requests lives in the state storage, so a warehouse restored without it can't match requests to accounts.
+Back up the warehouse, config and state (`jobrunner.db`, `user_state.db`, and AI's `chat.db`) together, with the containers stopped (or using SQLite's backup API). The key that hides usernames in tracking requests lives in `jobrunner.db`, and `state_dir/accounts_delta` is a mirror only — never a replacement for backing up `jobrunner.db`.
+
+For a rollback from schema v7, stop all writes and close public ingress first, restore matching pre-upgrade backups and images together, delete stale `-wal`/`-shm` sidecars from the restore target, and archive `state_dir/accounts_delta` so it rebuilds cleanly from the restored SQLite database. Older images skip v7 and cannot verify Argon2id hashes, so never just downgrade `PRAGMA user_version`.
 
 <details>
 <summary><strong>Upgrading an older Windows install</strong></summary>

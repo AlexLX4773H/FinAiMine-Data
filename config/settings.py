@@ -79,7 +79,7 @@ SPARK_DRIVER_BIND_ADDRESS = os.getenv("SPARK_DRIVER_BIND_ADDRESS", "127.0.0.1")
 SPARK_UI_PORT = int(os.getenv("SPARK_UI_PORT", "4040"))
 SPARK_EXECUTOR_MEMORY = os.getenv("SPARK_EXECUTOR_MEMORY", "2g")
 SPARK_CORES_MAX = os.getenv("SPARK_CORES_MAX", "")  # "" = not set
-SPARK_SHUFFLE_PARTITIONS = int(os.getenv("SPARK_SHUFFLE_PARTITIONS", "8"))
+SPARK_SHUFFLE_PARTITIONS = int(os.getenv("SPARK_SHUFFLE_PARTITIONS", "").strip() or "8")  # Compose passes "" when unset
 SPARK_EVENT_LOG_DIR = os.getenv("SPARK_EVENT_LOG_DIR", "")  # "" = event logs off
 
 # Who is starting Spark (NEW_PLAN_04): "job" = pipeline jobs, on SPARK_MASTER (the cluster in Docker);

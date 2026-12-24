@@ -20,7 +20,7 @@ import uuid
 from collections import deque
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, AsyncIterator, Deque, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, AsyncIterator, Callable, Deque, Dict, List, Mapping, Optional, Set, Tuple
 
 from jobrunner import jobs as jobs_module
 from jobrunner import targets
@@ -145,7 +145,8 @@ class RunQueue:
             return True
         return False
 
-    async def follow_log(self, run_id: str, poll_s: float = 0.5) -> AsyncIterator[str]:
+    async def follow_log(self, run_id: str, poll_s: float = 0.5,
+                         keep_going: Optional[Callable[[], bool]] = None) -> AsyncIterator[str]:
         """Every line from the start of the log, then new ones until the run has finished."""
         run = self.db.get_run(run_id)
         if run is None:
@@ -154,6 +155,8 @@ class RunQueue:
         position = 0
         partial = b""
         while True:
+            if keep_going is not None and not keep_going():
+                return
             current = self.db.get_run(run_id)
             active = current is not None and current.status in ACTIVE_STATUSES
             if path.exists():

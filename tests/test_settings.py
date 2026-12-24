@@ -51,3 +51,8 @@ def test_tracked_lists_moved_to_the_config_store(load_settings):
     for gone in ("TRACKED_TICKERS", "TRACKED_MF_SCHEMES", "NIFTY_50_TICKERS", "GOOGLE_NEWS_RSS_ENABLED"):
         assert not hasattr(s, gone), gone
     assert s.equity_tickers(["TCS.NS", "^NSEI"]) == ["TCS.NS"]
+
+
+def test_blank_shuffle_partitions_falls_back_to_the_default(load_settings):
+    # Compose passes "" when unset, and docker exec commands skip the entrypoint that fills it in.
+    assert load_settings({"SPARK_SHUFFLE_PARTITIONS": ""}).SPARK_SHUFFLE_PARTITIONS == 8

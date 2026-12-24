@@ -142,3 +142,16 @@ def test_warm_up_starts_spark(fake_session):
     spark = fake_session(FakeSpark({"SELECT 1": FakeFrame(["1"], pd.DataFrame({"1": [1]}))}))
     sql_kernel.warm_up()
     assert spark.calls == [("harden",), ("sql", "SELECT 1")]  # hardened before anything runs
+
+
+@pytest.mark.parametrize("query", [
+    "SELECT * FROM table_changes_by_path('/data/state/accounts_delta', 0)",
+    "DESCRIBE DETAIL '/data/state/accounts_delta'",
+    "DESCRIBE HISTORY '/data/state/accounts_delta'",
+])
+def test_run_payload_blocks_by_path_queries_in_depth(fake_session, query):
+    assert "table_changes_by_path" in sql_kernel.BLOCKED_FUNCTIONS
+    spark = fake_session(FakeSpark())
+    with pytest.raises(PermissionError, match="isn't allowed in the SQL editor"):
+        sql_kernel.run_payload(query, 10, "q-block")
+    assert spark.statements == []

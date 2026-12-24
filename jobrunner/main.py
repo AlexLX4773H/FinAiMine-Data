@@ -24,7 +24,6 @@ from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -33,11 +32,15 @@ from starlette.concurrency import run_in_threadpool
 
 from config import settings as cfg
 from config import store
-from jobrunner.auth import (DASHBOARD_ONLY_MSG, WRONG_LOGIN_MSG, CsrfError, InvalidToken, LoginRateLimiter,
-                            LoginRequired, RoleRequired, check_expected_user, client_ip_key, csrf_token,
-                            forbidden_message, make_need, make_ui_need, origin_allowed, require_csrf,
+from jobrunner.accounts_delta import AccountsMirrorWorker, check_mirror_before_db_init
+from jobrunner.auth import (DASHBOARD_ONLY_MSG, DATA_HOST_ROLE_MSG, OUTCOME_FAILURE, OUTCOME_NEITHER,
+                            OUTCOME_SUCCESS, WRONG_LOGIN_MSG, CsrfError, InvalidToken, LoginRateLimiter,
+                            LoginRequired, RoleRequired, SignupRateLimiter, check_expected_user, client_ip_key,
+                            csrf_token, forbidden_message, make_need, make_ui_need, origin_allowed, require_csrf,
                             require_ui_csrf, ui_csrf_token)
 from jobrunner.config import Settings, load_settings
+from jobrunner.host_policy import (HostPolicyMiddleware, InternalCORSMiddleware, is_dashboard_host, is_data_host,
+                                   is_public_host)
 from jobrunner import targets, tokens
 from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
 from jobrunner.hardening import make_non_dumpable, pid1_owned_by_root
@@ -66,6 +69,7 @@ from jobrunner.pages import config_api as config_api_pages
 from jobrunner.pages import job_notebooks as job_notebook_pages
 from jobrunner.pages import notebooks as notebook_pages
 from jobrunner.pages import pipelines as pipelines_pages
+from jobrunner.pages import profile as profile_pages
 from jobrunner.pages import sql as sql_pages
 from jobrunner.pages import storage as storage_pages
 from jobrunner.pages import users as users_pages
@@ -76,7 +80,7 @@ from jobrunner.runner import RunQueue
 from jobrunner.scheduler import JobScheduler, format_ist
 from jobrunner.spark_status import fetch_cluster_status
 from jobrunner.sql_engine import SqlEngine
-from jobrunner.users import ROLE_LABELS, Users, sees_predictions
+from jobrunner.users import ROLE_LABELS, PasswordBusyError, TOO_MANY_ATTEMPTS_MSG, Users, sees_predictions
 
 logger = logging.getLogger(__name__)
 
@@ -115,10 +119,13 @@ _CSP_TEMPLATE = ("default-src 'self'; img-src 'self' data:; style-src 'self'; sc
        "connect-src 'self'; frame-ancestors 'none'; {form_action}; base-uri 'none'")
 
 
-def csp_header(jupyter_url: str, return_origins: tuple[str, ...] = ()) -> str:
-    """The app's CSP; the only page it may show in a frame is JupyterLab (the Notebooks page).
+def csp_header(jupyter_url: str, return_origins: tuple[str, ...] = (), *, public_host: bool = False) -> str:
+    """The app's CSP; internally JupyterLab may be framed and return origins are in form-action.
 
-    `form-action` also lists the platform UI origins: Chrome applies it to the redirect after the login post."""
+    On public hosts frame-src is 'none' and form-action is 'self' so LAN addresses never leak.
+    """
+    if public_host:
+        return _CSP_TEMPLATE.format(form_action="form-action 'self'") + "; frame-src 'none'"
     form_action = " ".join(("form-action", "'self'", *return_origins))
     return f"{_CSP_TEMPLATE.format(form_action=form_action)}; frame-src {jupyter_url}"
 
@@ -226,8 +233,14 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                state_store: Optional[StateStore] = None, config_store_path: Optional[Path] = None,
                start_background: bool = True) -> FastAPI:
     settings = settings or load_settings()
-    db = db or Db(settings.db_path)
+    if db is None:
+        check_mirror_before_db_init(settings.db_path, settings.accounts_delta_path)
+        db = Db(settings.db_path)
     db.init()
+    try:
+        db.seed_reservations_from_user_state(settings.user_state_db_path)
+    except Exception:
+        logger.warning("Could not seed username reservations from %s", settings.user_state_db_path, exc_info=True)
     try:  # the config files exist before the first page or job reads them
         created = store.ensure_seeded()
         if created:
@@ -240,6 +253,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         scheduler = JobScheduler(db, queue, settings)
     if sql_engine is None:
         sql_engine = SqlEngine(db, settings)  # starts no kernel until the first query
+    mirror_worker = AccountsMirrorWorker(db, settings.accounts_delta_path)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -255,6 +269,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                 logger.warning("PID 1 isn't root-owned, so jobs and notebooks can read the login secrets from "
                                "/proc/1/environ. Fix: on CasaOS, re-import casaos-app.yml (Route A); in compose, "
                                'set user: "0:0" on finaimine-jobs.')
+            mirror_worker.start()
             await queue.start()
             scheduler.start()
             await sql_engine.start()
@@ -265,6 +280,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                 await sql_engine.stop()
                 scheduler.shutdown()
                 await queue.stop()
+                await run_in_threadpool(mirror_worker.stop)
 
     app = FastAPI(title="FinAiMine Jobs", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(
@@ -296,9 +312,13 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                                         "live": settings.link_live},
                                  role_label=lambda role: ROLE_LABELS[role], windowed_sources=store.WINDOWED_SOURCES)
     limiter = LoginRateLimiter()
+    signup_limiter = SignupRateLimiter()
     app.state.settings = settings
     app.state.db = db
-    users = app.state.users = Users(db, settings)
+    app.state.mirror_worker = mirror_worker
+    app.state.login_limiter = limiter
+    app.state.signup_limiter = signup_limiter
+    users = app.state.users = Users(db, settings, on_change=mirror_worker.signal)
     app.state.warehouse = warehouse if warehouse is not None else Warehouse(Path(cfg.DELTA_WAREHOUSE_PATH))
     app.state.state_store = state_store if state_store is not None else StateStore(settings.user_state_db_path)
     app.state.config_store_path = Path(config_store_path) if config_store_path is not None else None
@@ -306,18 +326,19 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     ui_need = make_ui_need(users)
 
     csp = csp_header(settings.jupyter_url, settings.return_origins)
+    public_csp = csp_header(settings.jupyter_url, (), public_host=True)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
         response = await call_next(request)
-        response.headers.setdefault("Content-Security-Policy", csp)
+        response.headers.setdefault("Content-Security-Policy", public_csp if is_public_host(request) else csp)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "same-origin")
         return response
 
     app.add_middleware(platform_routes.PrivateNoStore)
     app.add_middleware(
-        CORSMiddleware,
+        InternalCORSMiddleware,
         allow_origins=list(settings.return_origins),
         allow_credentials=True,
         allow_methods=["GET", "PUT", "POST", "PATCH", "DELETE"],
@@ -329,6 +350,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             EXPECTED_USER_HEADER,
         ],
     )
+    app.add_middleware(HostPolicyMiddleware, fastapi_app=app, settings=settings)
 
     @app.exception_handler(InvalidToken)
     async def _invalid_token(request: Request, exc: InvalidToken):
@@ -343,6 +365,8 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return RedirectResponse("/login", status_code=303)
 
     def _is_proxied_workspace(request: Request) -> bool:
+        if is_data_host(request):
+            return False
         return request.headers.get(SESSION_SCOPE_HEADER, "").strip().lower() == SCOPE_WORKSPACE
 
     def _workspace_home(request: Request) -> str:
@@ -373,18 +397,31 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             context["workspace_home"] = _workspace_home(request)
         if "switch_next_query" not in context:
             context["switch_next_query"] = _switch_next_query(request)
+        context.setdefault("is_public_host", is_public_host(request))
+        context.setdefault("signup_enabled", settings.signup_enabled)
+        if "access_pending_count" not in context:
+            context["access_pending_count"] = users.count_pending_access_requests() if (user is not None and user.can("admin")) else 0
         context.update(user=user, logged_in=user is not None, can=lambda role: user is not None and user.can(role))
         context.setdefault("active", "")
         return templates.TemplateResponse(request, name, context, status_code=status_code)
 
-    def _default_ui_url() -> Optional[str]:
+    def _ui_origins(request: Request) -> tuple[str, ...]:
+        if is_dashboard_host(request):
+            host = request.scope.get("finaimine_host")
+            return (f"https://{host}",) if host else ()
+        return settings.return_origins
+
+    def _default_ui_url(request: Request) -> Optional[str]:
+        if is_dashboard_host(request):
+            host = request.scope.get("finaimine_host")
+            return f"https://{host}/" if host else None
         return f"{settings.return_origins[0]}/" if settings.return_origins else None
 
     def _render_ui_login(request: Request, status_code: int = 200, *, next_url: Optional[str] = None,
                          switch_mode: bool = False, username: str = "", error: Optional[str] = None,
                          signed_in_notice: Optional[str] = None):
         current = users.resolve_readonly(ui_session(request), scope=SCOPE_UI)
-        cancel_url = (next_url or _default_ui_url()) if (switch_mode or current is not None) else None
+        cancel_url = (next_url or _default_ui_url(request)) if (switch_mode or current is not None) else None
         return render(
             request,
             "login.html",
@@ -434,7 +471,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     @app.exception_handler(RoleRequired)
     async def _role_required(request: Request, exc: RoleRequired):
-        message = forbidden_message(request.state.user, exc.role)
+        message = forbidden_message(request.state.user, exc.role, data_host_floor=exc.data_host_floor)
         if request.url.path.startswith("/api/"):
             return JSONResponse({"detail": message}, status_code=403)
         if request.headers.get("HX-Request"):  # a toast, not a swap: htmx leaves the page as it is on a 403
@@ -482,35 +519,54 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         user = users.resolve_readonly(request.session, scope=SCOPE_WORKSPACE)
         if user is None:
             return JSONResponse({"detail": "login required"}, status_code=401)
+        if is_data_host(request) and not user.can("contributor"):
+            return JSONResponse({"detail": DATA_HOST_ROLE_MSG}, status_code=403)
         return {"user": user.name, "role": user.role}
+
+    def _workspace_login_next(request: Request, raw: Optional[str]) -> Optional[str]:
+        if is_data_host(request):
+            return safe_workspace_path(raw)
+        return safe_return_url(raw, settings.return_origins)
+
+    def _min_workspace_role(request: Request) -> tuple[str, str]:
+        if is_data_host(request):
+            return "contributor", DATA_HOST_ROLE_MSG
+        return "reader", DASHBOARD_ONLY_MSG
 
     @app.get("/login")
     def login_page(request: Request):
-        next_url = safe_return_url(request.query_params.get("next"), settings.return_origins)
-        if users.resolve_readonly(request.session, scope=SCOPE_WORKSPACE):
+        next_url = _workspace_login_next(request, request.query_params.get("next"))
+        existing = users.resolve_readonly(request.session, scope=SCOPE_WORKSPACE)
+        min_role, _ = _min_workspace_role(request)
+        if existing is not None and existing.can(min_role):
             return RedirectResponse(next_url or _workspace_home(request), status_code=303)
         return render(request, "login.html", next=next_url)
 
     @app.post("/login", dependencies=[Depends(require_csrf)])
     async def login_submit(request: Request):
         ip = client_ip_key(request, settings.client_ip_header)
+        public = is_public_host(request)
         form = await request.form()
-        # The hidden field is user input: check it again.
-        next_url = safe_return_url(str(form.get("next", "")), settings.return_origins)
-        if limiter.blocked(ip):
-            return render(request, "login.html", 429, next=next_url,
-                          error="Too many attempts. Try again in a few minutes.")
+        next_url = _workspace_login_next(request, str(form.get("next", "")))
         username = str(form.get("username", ""))
-        # scrypt takes a moment: off the event loop, so live logs and polls keep flowing.
-        user = await run_in_threadpool(users.authenticate, username, str(form.get("password", "")))
-        if user is None:
-            limiter.record_failure(ip, username)
+        if not limiter.reserve(ip, username, public_host=public, admin_name=settings.username):
+            return render(request, "login.html", 429, next=next_url, error=TOO_MANY_ATTEMPTS_MSG)
+        outcome = OUTCOME_NEITHER
+        try:
+            auth_result = await run_in_threadpool(users.authenticate_for_session, username, str(form.get("password", "")))
+            outcome = OUTCOME_FAILURE if auth_result is None else OUTCOME_SUCCESS
+        except PasswordBusyError:
+            return render(request, "login.html", 429, next=next_url, error=TOO_MANY_ATTEMPTS_MSG)
+        finally:
+            limiter.finish(ip, username, outcome=outcome, public_host=public, admin_name=settings.username)
+        if auth_result is None:
             return render(request, "login.html", 401, username=username, next=next_url, error=WRONG_LOGIN_MSG)
-        limiter.reset(ip, username)
-        if not user.can("reader"):
-            return render(request, "login.html", 403, username=username, next=next_url, error=DASHBOARD_ONLY_MSG)
-        request.session.clear()  # a new session: no CSRF token or other value from before the login
-        new_session = users.session_for(user, scope=SCOPE_WORKSPACE)
+        user, epoch = auth_result
+        min_role, denied_msg = _min_workspace_role(request)
+        if not user.can(min_role):
+            return render(request, "login.html", 403, username=username, next=next_url, error=denied_msg)
+        request.session.clear()
+        new_session = users.session_for(user, scope=SCOPE_WORKSPACE, epoch=epoch)
         new_session["csrf"] = secrets.token_urlsafe(32)
         request.session.update(new_session)
         return RedirectResponse(next_url or _workspace_home(request), status_code=303)
@@ -523,25 +579,28 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     @app.post("/switch-account", dependencies=[Depends(require_csrf)])
     async def switch_account_submit(request: Request):
         ip = client_ip_key(request, settings.client_ip_header)
+        public = is_public_host(request)
         form = await request.form()
         next_path = _workspace_next(request, str(form.get("next", "")))
-        if limiter.blocked(ip):
-            return _render_workspace_switch(
-                request, 429, next_path=next_path,
-                error="Too many attempts. Try again in a few minutes.",
-            )
         username = str(form.get("username", ""))
-        user = await run_in_threadpool(users.authenticate, username, str(form.get("password", "")))
-        if user is None:
-            limiter.record_failure(ip, username)
+        if not limiter.reserve(ip, username, public_host=public, admin_name=settings.username):
+            return _render_workspace_switch(request, 429, next_path=next_path, error=TOO_MANY_ATTEMPTS_MSG)
+        outcome = OUTCOME_NEITHER
+        try:
+            auth_result = await run_in_threadpool(users.authenticate_for_session, username, str(form.get("password", "")))
+            outcome = OUTCOME_FAILURE if auth_result is None else OUTCOME_SUCCESS
+        except PasswordBusyError:
+            return _render_workspace_switch(request, 429, next_path=next_path, error=TOO_MANY_ATTEMPTS_MSG)
+        finally:
+            limiter.finish(ip, username, outcome=outcome, public_host=public, admin_name=settings.username)
+        if auth_result is None:
             return _render_workspace_switch(request, 401, next_path=next_path, username=username, error=WRONG_LOGIN_MSG)
-        limiter.reset(ip, username)
-        if not user.can("reader"):
-            return _render_workspace_switch(
-                request, 403, next_path=next_path, username=username, error=DASHBOARD_ONLY_MSG,
-            )
+        user, epoch = auth_result
+        min_role, denied_msg = _min_workspace_role(request)
+        if not user.can(min_role):
+            return _render_workspace_switch(request, 403, next_path=next_path, username=username, error=denied_msg)
         request.session.clear()
-        new_session = users.session_for(user, scope=SCOPE_WORKSPACE)
+        new_session = users.session_for(user, scope=SCOPE_WORKSPACE, epoch=epoch)
         new_session["csrf"] = secrets.token_urlsafe(32)
         request.session.update(new_session)
         return RedirectResponse(next_path, status_code=303)
@@ -568,11 +627,11 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     @app.get("/ui/login")
     def ui_login_page(request: Request):
-        next_url = safe_return_url(request.query_params.get("next"), settings.return_origins)
+        next_url = safe_return_url(request.query_params.get("next"), _ui_origins(request))
         switch_mode = request.query_params.get("switch") == "1"
         current = users.resolve_readonly(ui_session(request), scope=SCOPE_UI)
         if not switch_mode and current is not None:
-            target = next_url or _default_ui_url()
+            target = next_url or _default_ui_url(request)
             if target:
                 return RedirectResponse(target, status_code=303)
             return _render_ui_login(
@@ -583,37 +642,45 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     @app.get("/ui/switch")
     def ui_switch_page(request: Request):
-        next_url = safe_return_url(request.query_params.get("next"), settings.return_origins)
+        next_url = safe_return_url(request.query_params.get("next"), _ui_origins(request))
         return _render_ui_login(request, next_url=next_url, switch_mode=True)
 
     @app.post("/ui/login", dependencies=[Depends(require_ui_csrf)])
     async def ui_login_submit(request: Request):
         ip = client_ip_key(request, settings.client_ip_header)
+        public = is_public_host(request)
         form = await request.form()
-        next_url = safe_return_url(str(form.get("next", "")), settings.return_origins)
+        next_url = safe_return_url(str(form.get("next", "")), _ui_origins(request))
         switch_mode = str(form.get("switch", "")) == "1"
-        if limiter.blocked(ip):
-            return _render_ui_login(
-                request, 429, next_url=next_url, switch_mode=switch_mode,
-                error="Too many attempts. Try again in a few minutes.",
-            )
         username = str(form.get("username", ""))
-        user = await run_in_threadpool(users.authenticate, username, str(form.get("password", "")))
-        if user is None:
-            limiter.record_failure(ip, username)
+        if not limiter.reserve(ip, username, public_host=public, admin_name=settings.username):
+            return _render_ui_login(
+                request, 429, next_url=next_url, switch_mode=switch_mode, error=TOO_MANY_ATTEMPTS_MSG,
+            )
+        outcome = OUTCOME_NEITHER
+        try:
+            auth_result = await run_in_threadpool(users.authenticate_for_session, username, str(form.get("password", "")))
+            outcome = OUTCOME_FAILURE if auth_result is None else OUTCOME_SUCCESS
+        except PasswordBusyError:
+            return _render_ui_login(
+                request, 429, next_url=next_url, switch_mode=switch_mode, error=TOO_MANY_ATTEMPTS_MSG,
+            )
+        finally:
+            limiter.finish(ip, username, outcome=outcome, public_host=public, admin_name=settings.username)
+        if auth_result is None:
             return _render_ui_login(
                 request, 401, next_url=next_url, switch_mode=switch_mode,
                 username=username, error=WRONG_LOGIN_MSG,
             )
-        limiter.reset(ip, username)
+        user, epoch = auth_result
         sess = ui_session(request)
         if sess is None:
             raise RuntimeError("UI session middleware is not configured")
         sess.clear()
-        new_session = users.session_for(user, scope=SCOPE_UI)
+        new_session = users.session_for(user, scope=SCOPE_UI, epoch=epoch)
         new_session["csrf"] = secrets.token_urlsafe(32)
         sess.update(new_session)
-        target = next_url or _default_ui_url()
+        target = next_url or _default_ui_url(request)
         if target:
             return RedirectResponse(target, status_code=303)
         return _render_ui_login(
@@ -702,12 +769,22 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return render(request, "partials/run_header.html", **run_context(get_run_or_404(run_id)))
 
     @app.get("/runs/{run_id}/stream", dependencies=need("reader"))
-    async def run_stream(run_id: str):
+    async def run_stream(request: Request, run_id: str):
         get_run_or_404(run_id)
+        required_role = "contributor" if is_data_host(request) else "reader"
+        session_snapshot = dict(request.session)
+
+        def still_allowed() -> bool:
+            current = users.resolve_readonly(session_snapshot, scope=SCOPE_WORKSPACE)
+            return current is not None and current.can(required_role)
 
         async def events():
-            async for line in queue.follow_log(run_id):
+            async for line in queue.follow_log(run_id, keep_going=still_allowed):
+                if not still_allowed():
+                    return
                 yield f"data: {line}\n\n"
+            if not still_allowed():
+                return
             final = db.get_run(run_id)
             yield f"event: done\ndata: {final.status if final else 'UNKNOWN'}\n\n"
 
@@ -788,7 +865,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                 "spark": asdict(fetch_cluster_status(settings.spark_master_ui_url))}
 
     web = Web(settings=settings, db=db, queue=queue, scheduler=scheduler, render=render, templates=templates,
-              users=users, need=need, sql_engine=sql_engine)
+              users=users, need=need, sql_engine=sql_engine, login_limiter=limiter, signup_limiter=signup_limiter)
     wiki.register(app, web)
     assistant.register(app, web)
     tracking.register(app, web)
@@ -801,6 +878,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     storage_pages.register(app, web)
     job_notebook_pages.register(app, web)
     users_pages.register(app, web)
+    profile_pages.register(app, web)
     platform_routes.register(app, web)
     from jobrunner.tracking import router as tracking_router
     app.include_router(tracking_router)
