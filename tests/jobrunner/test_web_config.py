@@ -111,7 +111,7 @@ def test_universe_tab_shows_counts_and_last_dates(client_as):
     store.save_state("prices", SourceState(source="prices", keys={"TCS.NS": RANGE}))
     page = client_as("reader").get("/config?tab=universe").text
     assert "TCS.NS" in page and "2026-12-08" in page
-    assert "50 stocks" in page
+    assert "51 stocks" in page
 
 
 def test_ingestion_and_scoring_summaries(client_as):

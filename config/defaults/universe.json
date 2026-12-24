@@ -212,7 +212,12 @@
       "name": "Tata Consumer Products"
     },
     {
-      "ticker": "TATAMOTORS.NS",
+      "ticker": "TMPV.NS",
+      "enabled": true,
+      "name": "Tata Motors Passenger Vehicles"
+    },
+    {
+      "ticker": "TMCV.NS",
       "enabled": true,
       "name": "Tata Motors"
     },

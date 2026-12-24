@@ -35,7 +35,7 @@ flowchart LR
 | **Gold** | Per-stock features such as moving averages, RSI, MACD, volatility and delivery spikes, plus daily sentiment, a portfolio summary and model predictions |
 | **Operations** | Requests from users to track more stocks, ETFs or funds |
 
-A new install tracks the Nifty 50 stocks, the Nifty 50 index and eight mutual funds. You can change that list on the Config page, or approve requests that people send from the dashboard.
+A new install tracks 51 large Indian stocks based on the Nifty 50, the Nifty 50 index and eight mutual funds. You can change that list on the Config page, or approve requests that people send from the dashboard.
 
 Every source in the diagram works without an API key. Keys for NewsAPI and Financial Modeling Prep are optional extras.
 
