@@ -41,7 +41,7 @@ Every source in the diagram works without an API key. Keys for NewsAPI and Finan
 
 ### Company logos
 
-`silver.company_logos` holds a link to each tracked company's logo, never the picture. The **Company logos** job finds it through the company's ISIN on Wikidata, or its Wikipedia article, and tries a company again after 30 days. It doesn't fall back to website icons, so a company without a confirmed logo shows its initials in the dashboard. On a new install about three in four of the default stocks get one.
+`silver.company_logos` holds a link to each tracked company's logo, never the picture. The **Company logos** job finds it through the company's ISIN on Wikidata, or its Wikipedia article, and tries a company again after 30 days. It doesn't fall back to website icons, so a company without a confirmed logo shows its initials in the dashboard. The job finds about three in four of the default stocks; the rest have a checked link in the default `universe.json`.
 
 - To choose a logo yourself, set `logo_url` for that stock in `universe.json` on the Config page.
 - To stop the lookups, set `sources.logos.enabled` to `false` in `ingestion.json`.

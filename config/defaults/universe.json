@@ -18,6 +18,7 @@
     },
     {
       "ticker": "ASIANPAINT.NS",
+      "logo_url": "https://thumb.wikimedia.org/wikipedia/en/thumb/e/e2/Asian_paints_logo.svg/250px-Asian_paints_logo.svg.png",
       "enabled": true,
       "name": "Asian Paints"
     },
@@ -38,6 +39,7 @@
     },
     {
       "ticker": "BAJAJFINSV.NS",
+      "logo_url": "https://thumb.wikimedia.org/wikipedia/en/thumb/b/ba/Bajaj_Finserv_Logo_2025.svg/250px-Bajaj_Finserv_Logo_2025.svg.png",
       "enabled": true,
       "name": "Bajaj Finserv"
     },
@@ -73,11 +75,13 @@
     },
     {
       "ticker": "DRREDDY.NS",
+      "logo_url": "https://thumb.wikimedia.org/wikipedia/en/thumb/b/ba/Dr._Reddy%27s_Laboratories_logo.svg/250px-Dr._Reddy%27s_Laboratories_logo.svg.png",
       "enabled": true,
       "name": "Dr. Reddy's Laboratories"
     },
     {
       "ticker": "EICHERMOT.NS",
+      "logo_url": "https://thumb.wikimedia.org/wikipedia/en/thumb/d/d1/Eicher_Logo.svg/250px-Eicher_Logo.svg.png",
       "enabled": true,
       "name": "Eicher Motors"
     },
@@ -123,6 +127,7 @@
     },
     {
       "ticker": "INDUSINDBK.NS",
+      "logo_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/40/IndusInd_Bank_SVG_Logo.svg/250px-IndusInd_Bank_SVG_Logo.svg.png",
       "enabled": true,
       "name": "IndusInd Bank"
     },
@@ -138,11 +143,13 @@
     },
     {
       "ticker": "JSWSTEEL.NS",
+      "logo_url": "https://thumb.wikimedia.org/wikipedia/en/thumb/1/1b/JSW_Steel_logo.svg/250px-JSW_Steel_logo.svg.png",
       "enabled": true,
       "name": "JSW Steel"
     },
     {
       "ticker": "KOTAKBANK.NS",
+      "logo_url": "https://thumb.wikimedia.org/wikipedia/en/thumb/3/3b/Kotak_Mahindra_Bank_logo.svg/250px-Kotak_Mahindra_Bank_logo.svg.png",
       "enabled": true,
       "name": "Kotak Mahindra Bank"
     },
@@ -163,6 +170,7 @@
     },
     {
       "ticker": "NESTLEIND.NS",
+      "logo_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/bf/Nestl%C3%A9_textlogo.svg/250px-Nestl%C3%A9_textlogo.svg.png",
       "enabled": true,
       "name": "Nestle India"
     },
@@ -178,6 +186,7 @@
     },
     {
       "ticker": "POWERGRID.NS",
+      "logo_url": "https://thumb.wikimedia.org/wikipedia/en/thumb/4/4f/Power_Grid_Corporation_of_India_Logo.svg/250px-Power_Grid_Corporation_of_India_Logo.svg.png",
       "enabled": true,
       "name": "Power Grid Corporation"
     },
@@ -198,6 +207,7 @@
     },
     {
       "ticker": "SHRIRAMFIN.NS",
+      "logo_url": "https://thumb.wikimedia.org/wikipedia/en/thumb/c/cf/Shriram_Group.svg/250px-Shriram_Group.svg.png",
       "enabled": true,
       "name": "Shriram Finance"
     },
@@ -208,6 +218,7 @@
     },
     {
       "ticker": "TATACONSUM.NS",
+      "logo_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/8e/Tata_logo.svg/250px-Tata_logo.svg.png",
       "enabled": true,
       "name": "Tata Consumer Products"
     },
