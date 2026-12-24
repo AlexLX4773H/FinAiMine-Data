@@ -55,10 +55,11 @@ from jobrunner.platform.state_store import (
 from jobrunner.platform.stock_rows import build_detail, build_nifty_history, build_stock_history, build_stocks_response, normalise_symbol
 from jobrunner.platform.universe import Universe, load_universe
 from jobrunner.platform.warehouse import Warehouse
+from jobrunner.users import sees_predictions
 
 PRIVATE_PATH = "/api/me"
-PRIVATE_EXACT_PATHS = frozenset({"/api/whoami", "/login", "/switch-account", "/logout"})
-PRIVATE_PREFIXES = ("/api/me/", "/api/tracking/", "/ui/", "/account")
+PRIVATE_EXACT_PATHS = frozenset({"/api/whoami", "/api/market", "/api/stocks", "/login", "/switch-account", "/logout"})
+PRIVATE_PREFIXES = ("/api/me/", "/api/market/", "/api/stocks/", "/api/tracking/", "/ui/", "/account")
 MAX_BODY_BYTES = 512 * 1024
 TOO_LARGE = "Saved state is too large."
 BAD_BODY = "Send {value, version} with an integer version."
@@ -163,14 +164,14 @@ def _not_tracked_fund(code: str) -> HTTPException:
 
 def register(app: FastAPI, web: Web) -> None:
     platform_need = make_platform_need(web.users)
-    signed_in = platform_need("reader")
-    json_write = [*platform_need("reader"), Depends(require_json_write)]
+    signed_in = platform_need("viewer")
+    json_write = [*platform_need("viewer"), Depends(require_json_write)]
 
     # ------------------------------------------------------------ /api/me and saved UI state
     @app.get("/api/me", response_model=Me, dependencies=signed_in)
-    def me(request: Request) -> Me:
+    def me(request: Request, settings: Settings = Depends(get_settings)) -> Me:
         user = request.state.user
-        return Me(username=user.name, role=user.role)
+        return Me(username=user.name, role=user.role, predictions=sees_predictions(user, settings))
 
     @app.get("/api/me/state/{key:path}", responses={200: {"model": StateOut}}, dependencies=signed_in)
     def get_state(
@@ -234,11 +235,14 @@ def register(app: FastAPI, web: Web) -> None:
     # ------------------------------------------------------------ /api/market
     @app.get("/api/market/overview", response_model=MarketOverview, dependencies=signed_in)
     def market_overview(
+        request: Request,
         wh: Warehouse = Depends(get_warehouse),
         uni: Universe = Depends(get_universe),
         settings: Settings = Depends(get_settings),
     ) -> MarketOverview:
-        return build_market_overview(wh, uni, settings)
+        return build_market_overview(
+            wh, uni, settings, include_predictions=sees_predictions(request.state.user, settings)
+        )
 
     # ------------------------------------------------------------ /api/search
     @app.get("/api/search", response_model=SearchResponse, dependencies=signed_in)
@@ -253,20 +257,26 @@ def register(app: FastAPI, web: Web) -> None:
     # ------------------------------------------------------------ /api/stocks
     @app.get("/api/stocks", response_model=StocksResponse, dependencies=signed_in)
     def list_stocks(
+        request: Request,
         wh: Warehouse = Depends(get_warehouse),
         uni: Universe = Depends(get_universe),
         settings: Settings = Depends(get_settings),
     ) -> StocksResponse:
-        return build_stocks_response(wh, uni, settings)
+        return build_stocks_response(
+            wh, uni, settings, include_predictions=sees_predictions(request.state.user, settings)
+        )
 
     @app.get("/api/stocks/{symbol}", response_model=StockDetail, dependencies=signed_in)
     def stock_detail(
         symbol: str,
+        request: Request,
         wh: Warehouse = Depends(get_warehouse),
         uni: Universe = Depends(get_universe),
         settings: Settings = Depends(get_settings),
     ) -> StockDetail:
-        detail = build_detail(wh, uni, settings, symbol)
+        detail = build_detail(
+            wh, uni, settings, symbol, include_predictions=sees_predictions(request.state.user, settings)
+        )
         if detail is None:
             raise _not_tracked_stock(symbol)
         return detail

@@ -18,10 +18,13 @@ from .ui_session import SCOPE_UI, SCOPE_WORKSPACE
 
 log = logging.getLogger(__name__)
 
-# Lowest first. The DB stores only the first three; the admin is the user set in .env.
-ROLES = ("reader", "writer", "contributor", "admin")
-DB_ROLES = ROLES[:3]
-ROLE_LABELS = {"reader": "Reader", "writer": "Writer", "contributor": "Contributor", "admin": "Admin"}
+# Lowest first. The DB stores only the first four; the admin is the user set in .env.
+ROLES = ("viewer", "reader", "writer", "contributor", "admin")
+DB_ROLES = ("viewer", "reader", "writer", "contributor")
+TOKEN_ROLES = ("reader", "writer", "contributor")
+ROLE_LABELS = {
+    "viewer": "Viewer", "reader": "Reader", "writer": "Writer", "contributor": "Contributor", "admin": "Admin",
+}
 SESSION_MAX_AGE_S = 7 * 24 * 3600
 _VALID_SCOPES = (SCOPE_WORKSPACE, SCOPE_UI)
 
@@ -30,7 +33,8 @@ _MIN_PASSWORD, _MAX_PASSWORD = 12, 256
 
 PASSWORD_RULES_MSG = "Passwords are 12 to 256 characters."
 USERNAME_TAKEN_MSG = "That username is taken."
-BAD_ROLE_MSG = "Pick reader, writer or contributor."
+BAD_ROLE_MSG = "Pick viewer, reader, writer or contributor."
+BAD_TOKEN_ROLE_MSG = "Pick reader, writer or contributor."
 WRONG_CURRENT_MSG = "Your current password is wrong."
 ENV_PASSWORD_MSG = "Your password is set in deploy/casaos/.env."
 NO_SUCH_USER_MSG = "No such user."
@@ -45,6 +49,11 @@ class CurrentUser:
     def can(self, role: str) -> bool:
         """True if this user's role is at least `role`."""
         return ROLES.index(self.role) >= ROLES.index(role)
+
+
+def sees_predictions(user: CurrentUser, settings: Settings) -> bool:
+    """True when `user` may receive model predictions (always true from reader upwards)."""
+    return user.role != "viewer" or settings.viewer_predictions
 
 
 def hash_password(password: str) -> str:

@@ -54,9 +54,16 @@ def test_token_name_follows_the_username_rule(db, bad):
         tokens.create(db, bad, "reader")
 
 
-def test_a_token_is_never_admin(db):
+@pytest.mark.parametrize("role", ["admin", "viewer"])
+def test_a_token_is_never_admin_or_viewer(db, role):
     with pytest.raises(ValueError, match="reader, writer or contributor"):
-        tokens.create(db, TEST_TOKEN_NAME, "admin")
+        tokens.create(db, TEST_TOKEN_NAME, role)
+
+
+def test_viewer_token_is_refused_on_the_users_page(client_as, db):
+    r = _post(client_as("admin"), "/users/tokens", {"name": TEST_TOKEN_NAME, "role": "viewer"})
+    assert r.status_code == 400 and "Pick reader, writer or contributor." in r.text
+    assert tokens.list_tokens(db) == []
 
 
 def test_an_active_name_is_taken_but_a_revoked_one_can_be_reissued(db):

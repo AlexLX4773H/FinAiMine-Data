@@ -65,7 +65,8 @@ Each role includes everything the one before it can do:
 
 | Role | Can do |
 |---|---|
-| **Reader** | View every page except Users, and run read-only SQL |
+| **Viewer** | Use the dashboard, save preferences and watchlists, search and request tracking, and use the dashboard assistant (no workspace, JupyterLab or API tokens; predictions off by default) |
+| **Reader** | View every page except Users, run read-only SQL and see predictions |
 | **Writer** | Run and cancel jobs, pipelines and notebooks |
 | **Contributor** | Edit config, schedules, pipelines and notebooks, open JupyterLab and review tracking requests |
 | **Admin** | Manage users |
@@ -250,12 +251,17 @@ Settings live in `deploy/casaos/.env`. After a change, run the start command aga
 | `JOBRUNNER_SECRET_KEY` | Signs login sessions. At least 32 random characters. Changing it signs everyone out |
 | `SERVER_HOST` | The address other machines use for this server |
 | `JOBRUNNER_RETURN_ORIGINS` | Every address people use to open the dashboard, separated by commas. Sign-in only returns to addresses listed here |
+| `JOBRUNNER_VIEWER_PREDICTIONS` | Whether Viewer accounts may see model predictions in the dashboard (`false` by default) |
+| `JOBRUNNER_CLIENT_IP_HEADER` | Optional header carrying the real client IP for login rate limiting (for example `CF-Connecting-IP`). Empty by default, which uses the peer address |
 | `ASSISTANT_API_URL` | Where FinAiMine-AI runs |
 | `FINAIMINE_WAREHOUSE_DIR` | Delta tables on the host |
 | `FINAIMINE_CONFIG_DIR` | Config files and load history. Give FinAiMine-AI the same folder when it runs on this host |
 | `FINAIMINE_NOTEBOOKS_DIR` | Your notebooks |
 | `FINAIMINE_STATE_DIR` | Accounts, job history and logs. Leave empty to use a Docker volume |
 | `NEWSAPI_KEY`, `FMP_KEY` | Optional extra news and fundamentals |
+
+> [!WARNING]
+> Only set `JOBRUNNER_CLIENT_IP_HEADER` when a proxy in front of FinAiMine-Data (such as Cloudflare Tunnel) always overwrites that header on every request. Otherwise clients can send a fake header to bypass login rate limiting.
 
 ### Running on separate machines
 

@@ -7,17 +7,21 @@ multi-tab CSRF and X-FinAiMine-Expected-User stale-write guards, and stale GET c
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import dataclasses
 import html
 import json
 import re
 from pathlib import Path
 from urllib.parse import quote
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from itsdangerous import TimestampSigner
 
+from jobrunner.auth import LoginRateLimiter
 from jobrunner.config import Settings
 from jobrunner.db import Db
 from jobrunner.main import create_app
@@ -153,13 +157,13 @@ def test_two_different_users_coexist_in_same_cookie_jar(dual_app):
     # UI endpoints and UI-scoped platform APIs see ONLY bob.
     ui_who = client.get("/ui/whoami")
     assert ui_who.status_code == 200
-    assert ui_who.json() == {"user": "bob", "role": "writer"}
+    assert ui_who.json() == {"user": "bob", "role": "writer", "predictions": True}
     assert ui_who.headers.get("cache-control") == "private, no-store"
-    assert client.get("/api/me", headers=UI_HDR).json() == {"username": "bob", "role": "writer"}
+    assert client.get("/api/me", headers=UI_HDR).json() == {"username": "bob", "role": "writer", "predictions": True}
     # Cross-origin UI origin without scope header also selects UI cookie only.
-    assert client.get("/api/me", headers={"Origin": UI_ORIGIN}).json() == {"username": "bob", "role": "writer"}
+    assert client.get("/api/me", headers={"Origin": UI_ORIGIN}).json() == {"username": "bob", "role": "writer", "predictions": True}
     # Direct workspace scope selects alice.
-    assert client.get("/api/me", headers=WS_HDR).json() == {"username": "alice", "role": "reader"}
+    assert client.get("/api/me", headers=WS_HDR).json() == {"username": "alice", "role": "reader", "predictions": True}
 
     # Watchlists remain completely isolated between alice (workspace) and bob (UI) in the same cookie jar.
     assert client.put(
@@ -215,8 +219,8 @@ def test_independent_logout_preserves_other_app_session(dual_app):
     out_ws = client.post("/logout", data={"csrf_token": ws_csrf}, follow_redirects=False)
     assert out_ws.status_code == 303 and out_ws.headers["location"] == "/login"
     assert client.get("/api/whoami").status_code == 401
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer"}
-    assert client.get("/api/me", headers=UI_HDR).json() == {"username": "bob", "role": "writer"}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
+    assert client.get("/api/me", headers=UI_HDR).json() == {"username": "bob", "role": "writer", "predictions": True}
 
 
 def test_cross_cookie_replay_tampered_scope_and_invalid_scope_header_fail_closed(dual_app, dual_settings):
@@ -277,7 +281,7 @@ def test_failed_and_throttled_switch_keeps_original_session_and_cancel_returns(d
     assert "bob" in ui_sw.text
     assert f'href="{LAN_ORIGIN}/funds"' in ui_sw.text
     assert "Cancel" in ui_sw.text
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer"}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
 
     # Failed UI switch keeps bob signed in and does not echo password.
     bad_pw = "wrong-secret-password-99"
@@ -285,7 +289,7 @@ def test_failed_and_throttled_switch_keeps_original_session_and_cancel_returns(d
     assert failed_ui.status_code == 401
     assert bad_pw not in failed_ui.text
     assert "bob" in failed_ui.text
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer"}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
     assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader"}
 
     # Workspace switch page rejects open redirects and keeps alice on failed switch.
@@ -301,7 +305,7 @@ def test_failed_and_throttled_switch_keeps_original_session_and_cancel_returns(d
     assert ws_fail.status_code == 401
     assert bad_pw not in ws_fail.text
     assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader"}
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer"}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
 
     # Shared login rate limiter throttles after 5 total failures across UI + workspace switches.
     for _ in range(3):
@@ -318,7 +322,7 @@ def test_failed_and_throttled_switch_keeps_original_session_and_cancel_returns(d
     assert throttled.status_code == 429
     # Both original sessions remain intact when throttled.
     assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader"}
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer"}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
 
 
 def test_successful_independent_switches_and_multitab_csrf_and_expected_user_guards(dual_app):
@@ -335,7 +339,7 @@ def test_successful_independent_switches_and_multitab_csrf_and_expected_user_gua
     _, ui_switch_ok = _login_ui(client, "bob", BOB_PASSWORD, next_url=f"{UI_ORIGIN}/markets", switch=True)
     assert ui_switch_ok.status_code == 303
     assert ui_switch_ok.headers["location"] == f"{UI_ORIGIN}/markets"
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer"}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
     assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader"}
 
     # Stale Tab A UI logout/login carrying alice's old CSRF token is rejected with 403 and preserves bob.
@@ -353,7 +357,7 @@ def test_successful_independent_switches_and_multitab_csrf_and_expected_user_gua
     )
     assert stale_in.status_code == 403
     assert "bob" in stale_in.text
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer"}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
 
     # Stale Tab A workspace CSRF cannot be used on UI endpoints (and vice versa).
     bob_ui_csrf = client.get("/ui/csrf", headers={**UI_HDR, "Origin": UI_ORIGIN}).json()["csrf_token"]
@@ -387,7 +391,7 @@ def test_successful_independent_switches_and_multitab_csrf_and_expected_user_gua
         },
     )
     assert mismatch_logout.status_code == 412
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer"}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
 
     # Foreign Origin rejected on /ui/csrf and /ui/logout.
     assert client.get("/ui/csrf", headers={**UI_HDR, "Origin": "http://evil.example"}).status_code == 403
@@ -406,7 +410,7 @@ def test_successful_independent_switches_and_multitab_csrf_and_expected_user_gua
     assert ws_ok.status_code == 303
     assert ws_ok.headers["location"] == "/runs?status=FAILED"
     assert client.get("/api/whoami").json() == {"user": "admin", "role": "admin"}
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer"}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
 
 
 def test_unchanged_get_requests_never_emit_set_cookie_to_prevent_tab_clobber(dual_app):
@@ -578,3 +582,217 @@ def test_proxied_workspace_uses_workspace_home_and_keeps_direct_root_and_validat
     )
     assert lp_ok.status_code == 303
     assert lp_ok.headers["location"] == f"{LAN_ORIGIN}/funds"
+
+
+def test_session_cookie_secure_flag_follows_scheme_and_raw_forwarded_proto(dual_app):
+    def _cookie_lines(response, cookie_name):
+        return [v for v in response.headers.get_list("set-cookie") if v.lower().startswith(f"{cookie_name}=")]
+
+    async def run():
+        transport = httpx.ASGITransport(app=dual_app, client=("192.168.1.99", 12345))
+        # Plain HTTP: neither cookie gets Secure on set or clear.
+        async with httpx.AsyncClient(transport=transport, base_url="http://192.168.1.50:8090") as c:
+            ws_csrf = _csrf((await c.get("/login")).text)
+            ws_in = await c.post("/login", data={"username": "alice", "password": ALICE_PASSWORD, "csrf_token": ws_csrf}, follow_redirects=False)
+            ws_set = _cookie_lines(ws_in, WORKSPACE_SESSION_COOKIE)
+            assert ws_set and all("; secure" not in v.lower() for v in ws_set)
+
+            ui_csrf = _csrf((await c.get("/ui/login")).text)
+            ui_in = await c.post("/ui/login", data={"username": "bob", "password": BOB_PASSWORD, "csrf_token": ui_csrf}, follow_redirects=False)
+            ui_set = _cookie_lines(ui_in, UI_SESSION_COOKIE)
+            assert ui_set and all("; secure" not in v.lower() for v in ui_set)
+
+            ws_out = await c.post("/logout", data={"csrf_token": _csrf((await c.get("/account")).text)}, follow_redirects=False)
+            assert all("; secure" not in v.lower() for v in _cookie_lines(ws_out, WORKSPACE_SESSION_COOKIE))
+            ui_tok = (await c.get("/ui/csrf", headers={**UI_HDR, "Origin": UI_ORIGIN})).json()["csrf_token"]
+            ui_out = await c.post("/ui/logout", headers={**UI_HDR, "Origin": UI_ORIGIN, "Accept": "application/json", "X-CSRF-Token": ui_tok})
+            assert all("; secure" not in v.lower() for v in _cookie_lines(ui_out, UI_SESSION_COOKIE))
+
+        # Raw X-Forwarded-Proto: https (even with untrusted peer IP): both cookies get Secure on set and clear.
+        # Pass the captured Cookie header explicitly because httpx will not resend Secure cookies over http://.
+        hdrs = {"X-Forwarded-Proto": "https"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://192.168.1.50:8090") as c:
+            ws_page = await c.get("/login", headers=hdrs)
+            ws_pair = _cookie_lines(ws_page, WORKSPACE_SESSION_COOKIE)[0].split(";", 1)[0]
+            ws_in = await c.post(
+                "/login",
+                data={"username": "alice", "password": ALICE_PASSWORD, "csrf_token": _csrf(ws_page.text)},
+                headers={**hdrs, "Cookie": ws_pair},
+                follow_redirects=False,
+            )
+            ws_set = _cookie_lines(ws_in, WORKSPACE_SESSION_COOKIE)
+            assert ws_set and all("; secure" in v.lower() for v in ws_set)
+            ws_pair = ws_set[0].split(";", 1)[0]
+
+            ui_page = await c.get("/ui/login", headers=hdrs)
+            ui_pair = _cookie_lines(ui_page, UI_SESSION_COOKIE)[0].split(";", 1)[0]
+            ui_in = await c.post(
+                "/ui/login",
+                data={"username": "bob", "password": BOB_PASSWORD, "csrf_token": _csrf(ui_page.text)},
+                headers={**hdrs, "Cookie": ui_pair},
+                follow_redirects=False,
+            )
+            ui_set = _cookie_lines(ui_in, UI_SESSION_COOKIE)
+            assert ui_set and all("; secure" in v.lower() for v in ui_set)
+            ui_pair = ui_set[0].split(";", 1)[0]
+
+            ws_acct = await c.get("/account", headers={**hdrs, "Cookie": ws_pair})
+            ws_out = await c.post(
+                "/logout",
+                data={"csrf_token": _csrf(ws_acct.text)},
+                headers={**hdrs, "Cookie": ws_pair},
+                follow_redirects=False,
+            )
+            ws_clr = _cookie_lines(ws_out, WORKSPACE_SESSION_COOKIE)
+            assert ws_clr and all("; secure" in v.lower() for v in ws_clr)
+            ui_tok = (await c.get("/ui/csrf", headers={**UI_HDR, "Origin": UI_ORIGIN, **hdrs, "Cookie": ui_pair})).json()["csrf_token"]
+            ui_out = await c.post(
+                "/ui/logout",
+                headers={**UI_HDR, "Origin": UI_ORIGIN, "Accept": "application/json", "X-CSRF-Token": ui_tok, **hdrs, "Cookie": ui_pair},
+            )
+            ui_clr = _cookie_lines(ui_out, UI_SESSION_COOKIE)
+            assert ui_clr and all("; secure" in v.lower() for v in ui_clr)
+
+        # Comma-separated X-Forwarded-Proto starting with http stays non-secure; starting with https is secure.
+        async with httpx.AsyncClient(transport=transport, base_url="http://192.168.1.50:8090") as c:
+            p_http = await c.get("/login", headers={"X-Forwarded-Proto": "http, https"})
+            assert all("; secure" not in v.lower() for v in _cookie_lines(p_http, WORKSPACE_SESSION_COOKIE))
+            p_https = await c.get("/login", headers={"X-Forwarded-Proto": "HTTPS, http"})
+            assert all("; secure" in v.lower() for v in _cookie_lines(p_https, WORKSPACE_SESSION_COOKIE))
+
+        # Request scheme https without X-Forwarded-Proto: both cookies get Secure on set and clear.
+        async with httpx.AsyncClient(transport=transport, base_url="https://dash.example.test") as c:
+            ws_csrf = _csrf((await c.get("/login")).text)
+            ws_in = await c.post("/login", data={"username": "alice", "password": ALICE_PASSWORD, "csrf_token": ws_csrf}, follow_redirects=False)
+            assert all("; secure" in v.lower() for v in _cookie_lines(ws_in, WORKSPACE_SESSION_COOKIE))
+            ui_csrf = _csrf((await c.get("/ui/login")).text)
+            ui_in = await c.post("/ui/login", data={"username": "bob", "password": BOB_PASSWORD, "csrf_token": ui_csrf}, follow_redirects=False)
+            assert all("; secure" in v.lower() for v in _cookie_lines(ui_in, UI_SESSION_COOKIE))
+            ws_out = await c.post("/logout", data={"csrf_token": _csrf((await c.get("/account")).text)}, follow_redirects=False)
+            assert all("; secure" in v.lower() for v in _cookie_lines(ws_out, WORKSPACE_SESSION_COOKIE))
+            ui_tok = (await c.get("/ui/csrf", headers={**UI_HDR, "Origin": UI_ORIGIN})).json()["csrf_token"]
+            ui_out = await c.post("/ui/logout", headers={**UI_HDR, "Origin": UI_ORIGIN, "Accept": "application/json", "X-CSRF-Token": ui_tok})
+            assert all("; secure" in v.lower() for v in _cookie_lines(ui_out, UI_SESSION_COOKIE))
+
+    asyncio.run(run())
+
+
+def test_login_rate_limiter_drops_empty_and_expired_keys():
+    limiter = LoginRateLimiter(max_failures=2, window_s=60)
+    assert limiter.blocked("never-seen", now=0.0) is False
+    assert limiter._failures == {}
+    limiter.record_failure("old-ip", now=0.0)
+    limiter.record_failure("old-ip", now=1.0)
+    assert limiter.blocked("old-ip", now=2.0) is True
+    # Triggering a new failure past the window prunes old-ip.
+    limiter.record_failure("new-ip", now=100.0)
+    assert "old-ip" not in limiter._failures and list(limiter._failures) == ["new-ip"]
+    # Checking blocked() past the window drops the expired entry too.
+    assert limiter.blocked("new-ip", now=200.0) is False
+    assert limiter._failures == {}
+
+
+def test_success_clears_only_failures_against_the_same_username():
+    limiter = LoginRateLimiter(max_failures=3, window_s=60)
+    limiter.record_failure("ip", "admin", now=0.0)
+    limiter.record_failure("ip", "admin", now=1.0)
+    limiter.record_failure("ip", " Alice ", now=2.0)
+    assert limiter.blocked("ip", now=3.0) is True
+    limiter.reset("ip", "alice")
+    assert limiter.blocked("ip", now=3.0) is False
+    limiter.record_failure("ip", "admin", now=4.0)  # the two earlier guesses at admin still count
+    assert limiter.blocked("ip", now=5.0) is True
+    limiter.reset("ip", "admin")
+    assert limiter._failures == {}
+
+
+@pytest.mark.parametrize("path", ["/login", "/switch-account", "/ui/login"])
+def test_signing_in_as_yourself_does_not_buy_more_guesses_at_another_account(
+    path, dual_settings, fake_queue, fake_scheduler, fake_sql, tmp_path,
+):
+    make_warehouse(tmp_path / "wh_guess")
+    make_config_store(tmp_path / "cfg_guess")
+    database = Db(tmp_path / "guess.db")
+    database.init()
+    app = create_app(dual_settings, queue=fake_queue, scheduler=fake_scheduler, db=database, sql_engine=fake_sql,
+                     warehouse=Warehouse(tmp_path / "wh_guess"), config_store_path=tmp_path / "cfg_guess",
+                     start_background=False)
+    app.state.users.create("alice", "reader", ALICE_PASSWORD)
+    app.state.users.create("vera", "viewer", ALICE_PASSWORD)
+
+    def post(username, password):
+        client = TestClient(app)  # a fresh browser at the same address
+        token = _csrf(client.get(path).text)
+        return client.post(path, data={"username": username, "password": password, "csrf_token": token},
+                           follow_redirects=False).status_code
+
+    for _ in range(4):
+        assert post("alice", "wrong-password-1") == 401
+    assert post("vera", ALICE_PASSWORD) == (303 if path == "/ui/login" else 403)
+    assert post("alice", "wrong-password-1") == 401
+    assert post("alice", "wrong-password-1") == 429
+
+
+def test_client_ip_header_scopes_all_three_login_handlers(dual_settings, fake_queue, fake_scheduler, fake_sql, tmp_path):
+    wh_root = tmp_path / "wh_ip"
+    cfg_root = tmp_path / "cfg_ip"
+    make_warehouse(wh_root)
+    make_config_store(cfg_root)
+
+    def make_app(header_name):
+        s = dataclasses.replace(dual_settings, client_ip_header=header_name)
+        database = Db(tmp_path / f"db_{header_name or 'off'}.db")
+        database.init()
+        app = create_app(s, queue=fake_queue, scheduler=fake_scheduler, db=database, sql_engine=fake_sql,
+                         warehouse=Warehouse(wh_root), config_store_path=cfg_root, start_background=False)
+        app.state.users.create("alice", "reader", ALICE_PASSWORD)
+        return app
+
+    # Setting off: header is ignored, so different header IPs share the peer address bucket.
+    off_client = TestClient(make_app(""))
+    csrf_off = _csrf(off_client.get("/login").text)
+    for i in range(5):
+        r = off_client.post("/login", data={"username": "alice", "password": "wrong-password-1", "csrf_token": csrf_off},
+                            headers={"CF-Connecting-IP": f"203.0.113.{i + 1}"}, follow_redirects=False)
+        assert r.status_code == 401
+    assert off_client.post("/login", data={"username": "alice", "password": "wrong-password-1", "csrf_token": csrf_off},
+                           headers={"CF-Connecting-IP": "203.0.113.99"}, follow_redirects=False).status_code == 429
+
+    # Setting on: two header IPs are independent across /login, /switch-account and /ui/login.
+    on_client = TestClient(make_app("CF-Connecting-IP"))
+    ws_csrf = _csrf(on_client.get("/login").text)
+    ui_csrf = _csrf(on_client.get("/ui/login").text)
+    sw_csrf = _csrf(on_client.get("/switch-account").text)
+    for i, (path, tok) in enumerate([("/login", ws_csrf), ("/login", ws_csrf), ("/switch-account", sw_csrf),
+                                     ("/ui/login", ui_csrf), ("/ui/login", ui_csrf)]):
+        data = {"username": "alice", "password": "wrong-password-1", "csrf_token": tok}
+        r = on_client.post(path, data=data, headers={"CF-Connecting-IP": "203.0.113.10"}, follow_redirects=False)
+        assert r.status_code == 401, f"{i} {path}"
+    assert on_client.post("/login", data={"username": "alice", "password": "wrong-password-1", "csrf_token": ws_csrf},
+                          headers={"CF-Connecting-IP": "203.0.113.10"}, follow_redirects=False).status_code == 429
+    assert on_client.post("/switch-account", data={"username": "alice", "password": "wrong-password-1", "csrf_token": sw_csrf},
+                          headers={"CF-Connecting-IP": "203.0.113.10"}, follow_redirects=False).status_code == 429
+    assert on_client.post("/ui/login", data={"username": "alice", "password": "wrong-password-1", "csrf_token": ui_csrf},
+                          headers={"CF-Connecting-IP": "203.0.113.10"}, follow_redirects=False).status_code == 429
+    # Different header IP is NOT blocked.
+    assert on_client.post("/login", data={"username": "alice", "password": "wrong-password-1", "csrf_token": ws_csrf},
+                          headers={"CF-Connecting-IP": "203.0.113.11"}, follow_redirects=False).status_code == 401
+
+    # Invalid header falls back to peer address (independent from 203.0.113.10, shared with missing header).
+    for _ in range(5):
+        r = on_client.post("/login", data={"username": "alice", "password": "wrong-password-1", "csrf_token": ws_csrf},
+                           headers={"CF-Connecting-IP": "not-an-ip"}, follow_redirects=False)
+        assert r.status_code == 401
+    assert on_client.post("/login", data={"username": "alice", "password": "wrong-password-1", "csrf_token": ws_csrf},
+                          follow_redirects=False).status_code == 429
+
+    # IPv6 addresses are grouped by /64.
+    for suffix in ("1", "2", "3", "4", "5"):
+        r = on_client.post("/login", data={"username": "alice", "password": "wrong-password-1", "csrf_token": ws_csrf},
+                           headers={"CF-Connecting-IP": f"2001:db8:abcd:0012::{suffix}"}, follow_redirects=False)
+        assert r.status_code == 401
+    assert on_client.post("/login", data={"username": "alice", "password": "wrong-password-1", "csrf_token": ws_csrf},
+                          headers={"CF-Connecting-IP": "2001:db8:abcd:0012:ffff::99"}, follow_redirects=False).status_code == 429
+    # Different /64 is unaffected.
+    assert on_client.post("/login", data={"username": "alice", "password": "wrong-password-1", "csrf_token": ws_csrf},
+                          headers={"CF-Connecting-IP": "2001:db8:abcd:0013::1"}, follow_redirects=False).status_code == 401

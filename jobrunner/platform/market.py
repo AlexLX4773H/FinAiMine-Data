@@ -28,13 +28,14 @@ from jobrunner.platform.schemas import (
 )
 from jobrunner.platform.stock_rows import (
     SENTIMENT_COUNTS,
-    STOCK_SOURCE,
     Snapshot,
     StockView,
     load_snapshot,
     model_for,
     nifty_quote,
     sentiment_day_rows,
+    stock_source,
+    strip_row_predictions,
     views_for,
 )
 from jobrunner.platform.universe import Universe
@@ -180,16 +181,20 @@ def _model_block(t: Snapshot, uni: Universe) -> OverviewModel:
 # ---- the response ----------------------------------------------------------------------
 
 
-def build_market_overview(wh: Warehouse, uni: Universe, s: Settings) -> MarketOverview:
+def build_market_overview(
+    wh: Warehouse, uni: Universe, s: Settings, *, include_predictions: bool = True
+) -> MarketOverview:
     t = load_snapshot(wh)
     views = views_for(wh, t, uni, s)
+    if not include_predictions:
+        views = tuple(StockView(row=strip_row_predictions(v.row), delivery_ratio=v.delivery_ratio) for v in views)
     rows = [v.row for v in views]
     days = sentiment_day_rows(t, [st.ticker for st in uni.stocks])
     ranked = _ranked_by_news(_news_counts(days, t, uni))
     by_symbol = {r.symbol: r for r in rows}
     return MarketOverview(
         as_of=t.as_of,
-        source=STOCK_SOURCE,
+        source=stock_source(include_predictions),
         nifty=_nifty(t),
         breadth=_breadth(rows),
         movers=Movers(
@@ -200,5 +205,5 @@ def build_market_overview(wh: Warehouse, uni: Universe, s: Settings) -> MarketOv
         ),
         map=[MapEntry(symbol=r.symbol, name=r.name, market_cap=r.market_cap, ret_1d_pct=r.ret_1d_pct) for r in rows],
         sentiment=_sentiment(days, t, ranked),
-        model=_model_block(t, uni),
+        model=_model_block(t, uni) if include_predictions else None,
     )

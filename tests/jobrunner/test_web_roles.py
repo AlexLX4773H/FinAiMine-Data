@@ -7,7 +7,9 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from jobrunner import notebooks as nbs
+from jobrunner.auth import WRONG_LOGIN_MSG
 from jobrunner.db import RunRow, StepRow
+from jobrunner.ui_session import UI_SESSION_COOKIE
 
 @pytest.fixture
 def settings(settings, tmp_path):
@@ -28,7 +30,29 @@ PUBLIC = {
     ("GET", "/ui/switch"),
     ("POST", "/ui/login"),
 }
-R, W, C, A = "reader", "writer", "contributor", "admin"
+V, R, W, C, A = "viewer", "reader", "writer", "contributor", "admin"
+# Explicit allowlist: adding any new viewer route fails the test until added here.
+VIEWER_ROUTES = frozenset({
+    ("GET", "/ui/csrf"),
+    ("POST", "/ui/logout"),
+    ("POST", "/logout"),
+    ("GET", "/api/me"),
+    ("GET", "/api/me/state/{key:path}"),
+    ("PUT", "/api/me/state/{key:path}"),
+    ("GET", "/api/market/overview"),
+    ("GET", "/api/search"),
+    ("GET", "/api/stocks"),
+    ("GET", "/api/stocks/{symbol}"),
+    ("GET", "/api/stocks/{symbol}/history"),
+    ("GET", "/api/index/nifty50/history"),
+    ("GET", "/api/news"),
+    ("GET", "/api/funds"),
+    ("GET", "/api/funds/{code}"),
+    ("GET", "/api/funds/{code}/nav"),
+    ("GET", "/api/tracking/search"),
+    ("GET", "/api/tracking/requests"),
+    ("POST", "/api/tracking/requests"),
+})
 EXPECTED_ROLES = {
     ("GET", "/wiki"): R, ("GET", "/api/wiki"): R,
     ("GET", "/workspace-assistant"): R, ("POST", "/api/assistant/ask"): R,
@@ -42,8 +66,10 @@ EXPECTED_ROLES = {
         "/notebooks/export", "/notebooks/export.zip", "/storage/warehouse", "/storage/notebooks",
         "/runs/{run_id}/output", "/pipelines", "/pipelines/{pipeline_id}", "/runs/{run_id}/partials/steps",
         "/sql", "/sql/results/{qid}.csv", "/sql/results/{qid}", "/sql/history", "/partials/sql-status",
-        "/account", "/config", "/config/{name}/history/{version}", "/ui/csrf"]},
-    **{("POST", p): R for p in ["/logout", "/ui/logout", "/sql/run", "/sql/cancel/{qid}", "/account/password",
+        "/account", "/config", "/config/{name}/history/{version}"]},
+    ("GET", "/ui/csrf"): V,
+    **{("POST", p): V for p in ["/logout", "/ui/logout"]},
+    **{("POST", p): R for p in ["/sql/run", "/sql/cancel/{qid}", "/account/password",
         "/config/{name}/validate"]},
     **{("POST", p): W for p in ["/jobs/{job_id}/run", "/runs/{run_id}/cancel", "/notebooks/run",
         "/pipelines/{pipeline_id}/run", "/schedules/{schedule_id}/run-now", "/config/state/{source}/reset"]},
@@ -57,12 +83,12 @@ EXPECTED_ROLES = {
         "/api/state/{source}"]},
     ("PUT", "/api/config/{name}"): C, ("POST", "/api/config/{name}/restore/{version}"): C,
     ("POST", "/api/state/{source}/reset"): W,
-    **{("GET", p): R for p in ["/api/me", "/api/me/state/{key:path}", "/api/market/overview", "/api/search",
+    **{("GET", p): V for p in ["/api/me", "/api/me/state/{key:path}", "/api/market/overview", "/api/search",
         "/api/stocks", "/api/stocks/{symbol}", "/api/stocks/{symbol}/history", "/api/index/nifty50/history",
         "/api/news", "/api/funds", "/api/funds/{code}", "/api/funds/{code}/nav",
         "/api/tracking/search", "/api/tracking/requests"]},
-    ("PUT", "/api/me/state/{key:path}"): R,
-    ("POST", "/api/tracking/requests"): R,
+    ("PUT", "/api/me/state/{key:path}"): V,
+    ("POST", "/api/tracking/requests"): V,
     **{("POST", p): A for p in ["/users", "/users/{username}/role", "/users/{username}/password",
         "/users/{username}/disable", "/users/{username}/delete", "/users/tokens", "/users/tokens/{name}/revoke"]},
 }
@@ -90,7 +116,92 @@ def declared_roles(app):
 def test_every_route_declares_the_expected_role(app):
     declared = declared_roles(app)
     assert {k: v for k, v in declared.items() if k not in PUBLIC} == EXPECTED_ROLES
+    assert {k for k, v in declared.items() if v == V} == VIEWER_ROUTES
     assert all(declared[k] is None for k in PUBLIC)
+
+
+def _sample_path(path):
+    values = {
+        "{run_id}": "r1",
+        "{job_id}": "qa_checks",
+        "{schedule_id}": "1",
+        "{pipeline_id}": "1",
+        "{name}": "universe",
+        "{version}": "1",
+        "{source}": "prices",
+        "{qid}": "q1",
+        "{username}": "reader1",
+        "{symbol}": "TCS.NS",
+    }
+    for key, value in values.items():
+        path = path.replace(key, value)
+    return path
+
+
+def test_viewer_gets_403_on_every_non_viewer_route(app, client_as):
+    demoted = client_as("reader")
+    app.state.users.set_role("reader1", "viewer")
+    headers = {"X-CSRF-Token": demoted.csrf}
+    non_viewer = sorted(k for k in EXPECTED_ROLES if k not in VIEWER_ROUTES)
+    assert non_viewer
+    for method, route_path in non_viewer:
+        url = _sample_path(route_path)
+        r = demoted.request(method, url, headers=headers, follow_redirects=False)
+        assert r.status_code == 403, f"{method} {route_path} -> {r.status_code}: {r.text[:200]}"
+        assert ("Your role (Viewer) can't do this." in r.text
+                or "Only the admin can do this." in r.text), f"{method} {route_path}: {r.text[:200]}"
+
+
+def test_viewer_workspace_login_and_switch_are_refused_without_leaking_or_counting_as_failure(app, client_as):
+    app.state.users.create("viewer1", "viewer", "viewer-password-1")
+
+    anon = TestClient(app)
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', anon.get("/login").text).group(1)
+    # Wrong password returns the normal 401 message (never reveals dashboard-only status) and counts as a failure.
+    for _ in range(4):
+        bad = anon.post("/login", data={"username": "viewer1", "password": "wrong-password-1", "csrf_token": csrf},
+                        follow_redirects=False)
+        assert bad.status_code == 401 and WRONG_LOGIN_MSG in bad.text
+        assert "dashboard" not in bad.text.lower()
+    # Correct password is 403 with plain message, no workspace session created, and resets the limiter (not a failed attempt).
+    refused = anon.post("/login", data={"username": "viewer1", "password": "viewer-password-1", "csrf_token": csrf},
+                        follow_redirects=False)
+    assert refused.status_code == 403 and "This account can only use the dashboard." in refused.text
+    assert "set-cookie" not in refused.headers
+    assert anon.get("/api/whoami").status_code == 401
+    # Limiter was reset: another bad attempt is 401, not 429.
+    after = anon.post("/login", data={"username": "viewer1", "password": "wrong-password-1", "csrf_token": csrf},
+                      follow_redirects=False)
+    assert after.status_code == 401
+
+    # /switch-account keeps an existing reader session intact and refuses viewer with 403.
+    reader = client_as("reader")
+    sw_csrf = re.search(r'name="csrf_token" value="([^"]+)"', reader.get("/switch-account").text).group(1)
+    sw_refused = reader.post(
+        "/switch-account",
+        data={"username": "viewer1", "password": "viewer-password-1", "csrf_token": sw_csrf, "next": "/sql"},
+        follow_redirects=False,
+    )
+    assert sw_refused.status_code == 403 and "This account can only use the dashboard." in sw_refused.text
+    assert reader.get("/api/whoami").json() == {"user": "reader1", "role": "reader"}
+
+    # Demoted reader can still log out via workspace /logout.
+    app.state.users.set_role("reader1", "viewer")
+    assert reader.post("/logout", headers={"X-CSRF-Token": reader.csrf}, follow_redirects=False).status_code == 303
+    assert reader.get("/api/whoami").status_code == 401
+
+    # Viewer CAN sign in to /ui/login and use /ui/csrf and /ui/logout.
+    ui_csrf_form = re.search(r'name="csrf_token" value="([^"]+)"', anon.get("/ui/login").text).group(1)
+    ui_in = anon.post(
+        "/ui/login",
+        data={"username": "viewer1", "password": "viewer-password-1", "csrf_token": ui_csrf_form},
+        follow_redirects=False,
+    )
+    assert ui_in.status_code in (200, 303) and UI_SESSION_COOKIE in anon.cookies
+    assert anon.get("/ui/whoami").json() == {"user": "viewer1", "role": "viewer", "predictions": False}
+    token = anon.get("/ui/csrf").json()["csrf_token"]
+    assert anon.post("/ui/logout", headers={"X-CSRF-Token": token, "Accept": "application/json"}).status_code == 200
+    assert anon.get("/ui/whoami").status_code == 401
 
 
 def test_api_tokens_work_only_on_the_config_and_state_api(app):

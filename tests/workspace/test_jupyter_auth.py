@@ -34,11 +34,13 @@ def test_verdicts():
     assert verdict(200, {"user": "bob", "role": "contributor"}) == ("allow", "bob")
     assert verdict(200, {"user": "admin", "role": "admin"}) == ("allow", "admin")
     assert verdict(200, {"user": "w", "role": "writer"}) == ("forbid", None)
+    assert verdict(200, {"user": "v", "role": "viewer"}) == ("forbid", None)
     assert verdict(401, {}) == ("login", None)
     assert verdict(500, {}) == ("login", None)
 
 
 @pytest.mark.parametrize("status, payload", [
+    (200, {"user": "v", "role": "viewer"}),
     (200, {"user": "r", "role": "reader"}),
     (200, {}),
     (200, {"user": "bob"}),
@@ -147,6 +149,7 @@ async def test_a_contributor_is_let_in_and_only_the_session_cookie_is_sent(monke
 @pytest.mark.parametrize("answer", [
     whoami("w", "writer"),
     whoami("r", "reader"),
+    whoami("v", "viewer"),
     (401, b'{"detail": "login required"}'),
     (500, b"oops"),
     (302, b""),
@@ -235,7 +238,7 @@ class FakeWhoami(web.RequestHandler):
     def get(self):
         FakeWhoami.seen.append(self.request.headers.get("Cookie"))
         role = self.get_cookie("finaimine_session", "")
-        if role not in ("admin", "contributor", "writer", "reader"):
+        if role not in ("admin", "contributor", "writer", "reader", "viewer"):
             self.set_status(401)
             self.finish({"detail": "login required"})
             return
@@ -279,6 +282,7 @@ def test_login_handler_is_the_redirect():
 @pytest.mark.parametrize("session, target", [
     (None, LOGIN_URL),
     ("nobody", LOGIN_URL),
+    ("viewer", FORBIDDEN_URL),
     ("reader", FORBIDDEN_URL),
     ("writer", FORBIDDEN_URL),
     ("contributor", "/"),
@@ -306,7 +310,7 @@ async def test_one_login_request_asks_the_app_once_when_it_is_down(monkeypatch, 
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("session", [None, "nobody", "reader", "writer"])
+@pytest.mark.parametrize("session", [None, "nobody", "viewer", "reader", "writer"])
 async def test_pages_redirect_and_the_api_refuses_unless_let_in(jupyter, session):
     r = await jupyter("/lab", session)
     assert r.code == 302 and r.headers["Location"] == "/login?next=%2Flab"

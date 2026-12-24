@@ -35,6 +35,8 @@ class Settings:
     return_origins: tuple[str, ...] = ()  # JOBRUNNER_RETURN_ORIGINS: platform UI origins /login may return to
     assistant_api_url: str = "http://localhost:8000"
     delivery_spike_ratio: float = 1.5  # DELIVERY_SPIKE_RATIO: platform API delivery spike threshold
+    viewer_predictions: bool = False  # JOBRUNNER_VIEWER_PREDICTIONS: show model predictions to viewers
+    client_ip_header: str = ""  # JOBRUNNER_CLIENT_IP_HEADER: proxy-overwritten header for login rate limiting
 
     @property
     def db_path(self) -> Path:
@@ -106,6 +108,28 @@ def _positive_float(env: Mapping[str, str], name: str, default: float) -> float:
     return value
 
 
+_HEADER_NAME_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+
+
+def _env_bool(env: Mapping[str, str], name: str, default: bool = False) -> bool:
+    """True for 1 / true / yes (any case); false for 0 / false / no; default when unset or empty."""
+    raw = (env.get(name) or "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("1", "true", "yes"):
+        return True
+    if raw in ("0", "false", "no"):
+        return False
+    raise ValueError(f"{name} must be true/false, yes/no or 1/0")
+
+
+def _header_name(env: Mapping[str, str], name: str) -> str:
+    value = (env.get(name) or "").strip()
+    if value and not _HEADER_NAME_RE.fullmatch(value):
+        raise ValueError(f"{name} must be a valid HTTP header name")
+    return value
+
+
 def _http_url(raw: str, name: str) -> str:
     value = raw.strip()
     if not value:
@@ -151,4 +175,6 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         return_origins=parse_origins(env.get("JOBRUNNER_RETURN_ORIGINS") or ""),
         assistant_api_url=_http_url(env.get("ASSISTANT_API_URL", "http://localhost:8000"), "ASSISTANT_API_URL").rstrip("/"),
         delivery_spike_ratio=_positive_float(env, "DELIVERY_SPIKE_RATIO", 1.5),
+        viewer_predictions=_env_bool(env, "JOBRUNNER_VIEWER_PREDICTIONS", False),
+        client_ip_header=_header_name(env, "JOBRUNNER_CLIENT_IP_HEADER"),
     )

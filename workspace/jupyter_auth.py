@@ -4,10 +4,10 @@ JupyterLab trusts the job app's login: contributors and the admin only (NEW_PLAN
 Browsers send the app's session cookie (finaimine_session) to JupyterLab's port too: cookies are scoped by
 host, not port, and SameSite=Strict counts another port of the same host as the same site.
 AppLoginIdentityProvider forwards that one cookie to the app's GET /api/whoami and lets in a contributor
-or the admin. Anything else (no cookie, logged out, a reader or writer, an error, a timeout, an odd answer)
+or the admin. Anything else (no cookie, logged out, a viewer, reader or writer, an error, a timeout, an odd answer)
 means no user. Jupyter then answers 403 to API and websocket requests, and sends a page request to its
 /login, which AppLoginRedirectHandler forwards to the app: its login page, or its Notebooks page with a
-notice for a reader or writer. Jupyter's own password and token are not used.
+notice for a viewer, reader or writer. Jupyter's own password and token are not used.
 
 The app's answers are cached for CACHE_S seconds, keyed by the cookie's SHA-256, never the cookie itself.
 """
@@ -27,7 +27,7 @@ from traitlets import Unicode, default
 from workspace.jupyter_config import server_settings
 
 ALLOWED_ROLES = ("contributor", "admin")
-LOWER_ROLES = ("reader", "writer")
+LOWER_ROLES = ("viewer", "reader", "writer")
 CACHE_S = 30
 MAX_CACHED = 1024
 FETCH_TIMEOUT_S = 3
@@ -46,7 +46,7 @@ _LOCAL = server_settings({})  # localhost defaults; docker/jupyter_server_config
 def verdict(status: int, payload: Mapping) -> Verdict:
     """
     What a /api/whoami answer means for JupyterLab: ("allow", user) only for a 200 naming a contributor or
-    the admin, ("forbid", None) for a reader or writer, and ("login", None) for anything else.
+    the admin, ("forbid", None) for a viewer, reader or writer, and ("login", None) for anything else.
     """
     if status != 200 or not isinstance(payload, Mapping):
         return LOGIN

@@ -70,12 +70,13 @@
   <form method="post" action="/users" class="options-form">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
     <label>Username <input name="username" value="{{ form.username or '' }}" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
-    <label>Role {{ role_select(form.role or "reader") }}</label>
+    <label>Role {{ role_select(form.role or "viewer") }}</label>
     <label>Password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
     <label>Confirm password <input name="confirm" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
     <button class="btn btn-primary btn-sm">Add user</button>
   </form>
   <p class="muted small">Usernames are 3–32 characters: a–z, 0–9, dot, underscore, hyphen. Passwords are 12 to 256 characters.</p>
+  <p class="muted small">Viewer uses the dashboard only (no workspace, JupyterLab or API tokens; predictions follow JOBRUNNER_VIEWER_PREDICTIONS). Reader views the workspace and runs read-only SQL, Writer also runs and cancels jobs, Contributor also edits config, schedules, pipelines and notebooks and opens JupyterLab.</p>
 </details>
 
 <h2 class="section-title" id="api-tokens">API tokens</h2>

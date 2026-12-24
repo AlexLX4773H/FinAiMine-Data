@@ -78,6 +78,15 @@ def _login_client(app, username="admin", password=TEST_PASSWORD) -> TestClient:
     return c
 
 
+def _login_ui_client(app, username: str, password: str) -> TestClient:
+    c = TestClient(app)
+    page = c.get("/ui/login")
+    token = CSRF_RE.search(page.text).group(1)
+    r = c.post("/ui/login", data={"username": username, "password": password, "csrf_token": token}, follow_redirects=False)
+    assert r.status_code == 303
+    return c
+
+
 @pytest.fixture
 def wh_root(tmp_path) -> Path:
     root = tmp_path / "warehouse"
@@ -213,7 +222,7 @@ def test_every_platform_get_requires_local_session(anon_client, path):
     r = anon_client.get(path)
     assert r.status_code == 401
     assert r.json() == {"detail": "login required"}
-    if path.startswith("/api/me"):
+    if path.startswith(("/api/me", "/api/market", "/api/stocks")):
         assert r.headers.get("cache-control") == "private, no-store"
 
 
@@ -243,11 +252,107 @@ def test_me_returns_local_user_and_role_with_no_store(platform_app):
     alice = _login_client(platform_app, "alice", "alice-password-1")
     r = alice.get("/api/me")
     assert r.status_code == 200
-    assert r.json() == {"username": "alice", "role": "reader"}
+    assert r.json() == {"username": "alice", "role": "reader", "predictions": True}
     assert r.headers.get("cache-control") == "private, no-store"
 
     admin = _login_client(platform_app)
-    assert admin.get("/api/me").json() == {"username": "admin", "role": "admin"}
+    assert admin.get("/api/me").json() == {"username": "admin", "role": "admin", "predictions": True}
+
+    platform_app.state.users.create("val", "viewer", "val-password-123")
+    val = _login_ui_client(platform_app, "val", "val-password-123")
+    ui_headers = {"X-FinAiMine-Session-Scope": "ui"}
+    me_v = val.get("/api/me", headers=ui_headers)
+    assert me_v.status_code == 200
+    assert me_v.json() == {"username": "val", "role": "viewer", "predictions": False}
+    assert me_v.headers.get("cache-control") == "private, no-store"
+    assert val.get("/ui/whoami").json() == {"user": "val", "role": "viewer", "predictions": False}
+
+
+FORBIDDEN_PREDICTION_TOKENS = ("predicted_return_pct", "implied_close", "beats_baseline", "gold_predictions")
+
+
+def _assert_viewer_no_predictions(client, ui_headers):
+    for path in ("/api/market/overview", "/api/stocks", "/api/stocks/RELIANCE"):
+        r = client.get(path, headers=ui_headers)
+        assert r.status_code == 200, path
+        assert r.headers.get("cache-control") == "private, no-store", path
+        for token in FORBIDDEN_PREDICTION_TOKENS:
+            assert token not in r.text, f"{token!r} leaked in {path}: {r.text}"
+        body = r.json()
+        assert "gold_predictions" not in body["source"], path
+        if path == "/api/stocks":
+            assert all(row["model"] is None for row in body["stocks"])
+        elif path == "/api/market/overview":
+            assert body["model"] is None, path
+            for group in body["movers"].values():
+                assert all(row["model"] is None for row in group)
+        else:
+            assert body["model"] is None, path
+
+
+def _assert_reader_has_predictions(client):
+    overview = client.get("/api/market/overview")
+    assert overview.status_code == 200
+    assert overview.headers.get("cache-control") == "private, no-store"
+    ob = overview.json()
+    assert "gold_predictions" in ob["source"] and ob["model"] is not None
+    assert ob["model"]["rows_total"] == 2
+    assert any(row["model"] is not None for row in ob["movers"]["gainers"])
+
+    stocks = client.get("/api/stocks")
+    assert stocks.status_code == 200
+    assert stocks.headers.get("cache-control") == "private, no-store"
+    sb = stocks.json()
+    assert "gold_predictions" in sb["source"]
+    assert next(row for row in sb["stocks"] if row["symbol"] == "RELIANCE")["model"] is not None
+
+    detail = client.get("/api/stocks/RELIANCE")
+    assert detail.status_code == 200
+    assert detail.headers.get("cache-control") == "private, no-store"
+    db_body = detail.json()
+    assert "gold_predictions" in db_body["source"] and db_body["model"] is not None
+
+
+def test_viewer_predictions_stripped_without_mutating_memoised_rows(platform_app):
+    platform_app.state.users.create("val", "viewer", "val-password-123")
+    platform_app.state.users.create("alice", "reader", "alice-password-1")
+    viewer = _login_ui_client(platform_app, "val", "val-password-123")
+    reader = _login_client(platform_app, "alice", "alice-password-1")
+    ui_headers = {"X-FinAiMine-Session-Scope": "ui"}
+
+    # Viewer first, then reader: memoised rows must remain intact for reader.
+    _assert_viewer_no_predictions(viewer, ui_headers)
+    _assert_reader_has_predictions(reader)
+    # Reader first (now cached), then viewer again: viewer must still receive stripped copies.
+    _assert_reader_has_predictions(reader)
+    _assert_viewer_no_predictions(viewer, ui_headers)
+
+
+def test_viewer_predictions_setting_true_allows_viewer(
+    platform_settings, fake_queue, fake_scheduler, fake_sql, wh_root, config_root
+):
+    enabled_settings = dataclasses.replace(platform_settings, viewer_predictions=True)
+    database = Db(enabled_settings.db_path)
+    database.init()
+    app = create_app(
+        enabled_settings,
+        queue=fake_queue,
+        scheduler=fake_scheduler,
+        db=database,
+        sql_engine=fake_sql,
+        warehouse=Warehouse(wh_root),
+        config_store_path=config_root,
+        start_background=False,
+    )
+    app.state.users.create("val", "viewer", "val-password-123")
+    viewer = _login_ui_client(app, "val", "val-password-123")
+    ui_headers = {"X-FinAiMine-Session-Scope": "ui"}
+    assert viewer.get("/ui/whoami").json() == {"user": "val", "role": "viewer", "predictions": True}
+    assert viewer.get("/api/me", headers=ui_headers).json() == {"username": "val", "role": "viewer", "predictions": True}
+    overview = viewer.get("/api/market/overview", headers=ui_headers).json()
+    assert "gold_predictions" in overview["source"] and overview["model"] is not None
+    detail = viewer.get("/api/stocks/RELIANCE", headers=ui_headers).json()
+    assert "gold_predictions" in detail["source"] and detail["model"] is not None
 
 
 def test_cors_and_lan_return_origin_on_login_and_api(anon_client, api_client):
@@ -315,20 +420,23 @@ def test_proxy_headers_preserve_scheme_and_scope_login_rate_limit(platform_app):
             assert redir.headers["location"] == "https://192.168.1.50:5173/api/stocks"
 
             # Rate limiting tracks the forwarded client IP, not the proxy loopback IP.
+            # Forward the Secure cookie explicitly because httpx will not resend it over http://.
             page = await c.get("/login", headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.168.1.20"})
             csrf = CSRF_RE.search(page.text).group(1)
+            cookie_hdr = page.headers["set-cookie"].split(";", 1)[0]
+            assert "; secure" in page.headers["set-cookie"].lower()
             for _ in range(5):
                 bad = await c.post(
                     "/login",
                     data={"username": "admin", "password": "wrong-password-1", "csrf_token": csrf},
-                    headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.168.1.20"},
+                    headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.168.1.20", "Cookie": cookie_hdr},
                     follow_redirects=False,
                 )
                 assert bad.status_code == 401
             blocked = await c.post(
                 "/login",
                 data={"username": "admin", "password": "wrong-password-1", "csrf_token": csrf},
-                headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.168.1.20"},
+                headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.168.1.20", "Cookie": cookie_hdr},
                 follow_redirects=False,
             )
             assert blocked.status_code == 429
@@ -336,7 +444,7 @@ def test_proxy_headers_preserve_scheme_and_scope_login_rate_limit(platform_app):
             other = await c.post(
                 "/login",
                 data={"username": "admin", "password": TEST_PASSWORD, "csrf_token": csrf},
-                headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.168.1.21"},
+                headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.168.1.21", "Cookie": cookie_hdr},
                 follow_redirects=False,
             )
             assert other.status_code == 303

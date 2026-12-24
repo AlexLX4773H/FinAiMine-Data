@@ -33,9 +33,10 @@ from starlette.concurrency import run_in_threadpool
 
 from config import settings as cfg
 from config import store
-from jobrunner.auth import (WRONG_LOGIN_MSG, CsrfError, InvalidToken, LoginRateLimiter, LoginRequired, RoleRequired,
-                            check_expected_user, csrf_token, forbidden_message, make_need, make_ui_need,
-                            origin_allowed, require_csrf, require_ui_csrf, ui_csrf_token)
+from jobrunner.auth import (DASHBOARD_ONLY_MSG, WRONG_LOGIN_MSG, CsrfError, InvalidToken, LoginRateLimiter,
+                            LoginRequired, RoleRequired, check_expected_user, client_ip_key, csrf_token,
+                            forbidden_message, make_need, make_ui_need, origin_allowed, require_csrf,
+                            require_ui_csrf, ui_csrf_token)
 from jobrunner.config import Settings, load_settings
 from jobrunner import targets, tokens
 from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
@@ -75,7 +76,7 @@ from jobrunner.runner import RunQueue
 from jobrunner.scheduler import JobScheduler, format_ist
 from jobrunner.spark_status import fetch_cluster_status
 from jobrunner.sql_engine import SqlEngine
-from jobrunner.users import ROLE_LABELS, Users
+from jobrunner.users import ROLE_LABELS, Users, sees_predictions
 
 logger = logging.getLogger(__name__)
 
@@ -492,7 +493,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     @app.post("/login", dependencies=[Depends(require_csrf)])
     async def login_submit(request: Request):
-        ip = request.client.host if request.client else "unknown"
+        ip = client_ip_key(request, settings.client_ip_header)
         form = await request.form()
         # The hidden field is user input: check it again.
         next_url = safe_return_url(str(form.get("next", "")), settings.return_origins)
@@ -503,9 +504,11 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         # scrypt takes a moment: off the event loop, so live logs and polls keep flowing.
         user = await run_in_threadpool(users.authenticate, username, str(form.get("password", "")))
         if user is None:
-            limiter.record_failure(ip)
+            limiter.record_failure(ip, username)
             return render(request, "login.html", 401, username=username, next=next_url, error=WRONG_LOGIN_MSG)
-        limiter.reset(ip)
+        limiter.reset(ip, username)
+        if not user.can("reader"):
+            return render(request, "login.html", 403, username=username, next=next_url, error=DASHBOARD_ONLY_MSG)
         request.session.clear()  # a new session: no CSRF token or other value from before the login
         new_session = users.session_for(user, scope=SCOPE_WORKSPACE)
         new_session["csrf"] = secrets.token_urlsafe(32)
@@ -519,7 +522,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     @app.post("/switch-account", dependencies=[Depends(require_csrf)])
     async def switch_account_submit(request: Request):
-        ip = request.client.host if request.client else "unknown"
+        ip = client_ip_key(request, settings.client_ip_header)
         form = await request.form()
         next_path = _workspace_next(request, str(form.get("next", "")))
         if limiter.blocked(ip):
@@ -530,16 +533,20 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         username = str(form.get("username", ""))
         user = await run_in_threadpool(users.authenticate, username, str(form.get("password", "")))
         if user is None:
-            limiter.record_failure(ip)
+            limiter.record_failure(ip, username)
             return _render_workspace_switch(request, 401, next_path=next_path, username=username, error=WRONG_LOGIN_MSG)
-        limiter.reset(ip)
+        limiter.reset(ip, username)
+        if not user.can("reader"):
+            return _render_workspace_switch(
+                request, 403, next_path=next_path, username=username, error=DASHBOARD_ONLY_MSG,
+            )
         request.session.clear()
         new_session = users.session_for(user, scope=SCOPE_WORKSPACE)
         new_session["csrf"] = secrets.token_urlsafe(32)
         request.session.update(new_session)
         return RedirectResponse(next_path, status_code=303)
 
-    @app.post("/logout", dependencies=need("reader", csrf=True))
+    @app.post("/logout", dependencies=need("viewer", csrf=True))
     def logout(request: Request):
         request.session.clear()
         return RedirectResponse("/login", status_code=303)
@@ -551,9 +558,9 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         user = users.resolve_readonly(ui_session(request), scope=SCOPE_UI)
         if user is None:
             return JSONResponse({"detail": "login required"}, status_code=401)
-        return {"user": user.name, "role": user.role}
+        return {"user": user.name, "role": user.role, "predictions": sees_predictions(user, settings)}
 
-    @app.get("/ui/csrf", dependencies=ui_need("reader"))
+    @app.get("/ui/csrf", dependencies=ui_need("viewer"))
     def ui_csrf(request: Request):
         if not origin_allowed(request):
             raise HTTPException(status_code=403, detail="Origin not allowed.")
@@ -581,7 +588,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     @app.post("/ui/login", dependencies=[Depends(require_ui_csrf)])
     async def ui_login_submit(request: Request):
-        ip = request.client.host if request.client else "unknown"
+        ip = client_ip_key(request, settings.client_ip_header)
         form = await request.form()
         next_url = safe_return_url(str(form.get("next", "")), settings.return_origins)
         switch_mode = str(form.get("switch", "")) == "1"
@@ -593,12 +600,12 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         username = str(form.get("username", ""))
         user = await run_in_threadpool(users.authenticate, username, str(form.get("password", "")))
         if user is None:
-            limiter.record_failure(ip)
+            limiter.record_failure(ip, username)
             return _render_ui_login(
                 request, 401, next_url=next_url, switch_mode=switch_mode,
                 username=username, error=WRONG_LOGIN_MSG,
             )
-        limiter.reset(ip)
+        limiter.reset(ip, username)
         sess = ui_session(request)
         if sess is None:
             raise RuntimeError("UI session middleware is not configured")
@@ -614,7 +621,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             signed_in_notice=f"Signed in to the dashboard as {user.name}. Set JOBRUNNER_RETURN_ORIGINS to return automatically.",
         )
 
-    @app.post("/ui/logout", dependencies=ui_need("reader", csrf=True))
+    @app.post("/ui/logout", dependencies=ui_need("viewer", csrf=True))
     async def ui_logout(request: Request):
         check_expected_user(request)
         sess = ui_session(request)

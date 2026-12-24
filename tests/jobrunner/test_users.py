@@ -4,10 +4,11 @@ import re
 
 import pytest
 
+from jobrunner.config import load_settings
 from jobrunner.db import UserRecord
 from jobrunner.users import (
-    DB_ROLES, ROLE_LABELS, ROLES, SESSION_MAX_AGE_S, CurrentUser, Users, check_password_rules, hash_password,
-    verify_password,
+    DB_ROLES, ROLE_LABELS, ROLES, SESSION_MAX_AGE_S, TOKEN_ROLES, CurrentUser, Users, check_password_rules,
+    hash_password, sees_predictions, verify_password,
 )
 
 TEST_PASSWORD = "test-password-123"  # as in conftest
@@ -33,15 +34,32 @@ def test_verify_password_is_false_for_a_malformed_hash(stored):
 
 
 def test_roles_are_ordered_lowest_first():
-    assert ROLES == ("reader", "writer", "contributor", "admin")
-    assert DB_ROLES == ("reader", "writer", "contributor")
-    assert ROLE_LABELS == {"reader": "Reader", "writer": "Writer", "contributor": "Contributor", "admin": "Admin"}
+    assert ROLES == ("viewer", "reader", "writer", "contributor", "admin")
+    assert DB_ROLES == ("viewer", "reader", "writer", "contributor")
+    assert TOKEN_ROLES == ("reader", "writer", "contributor")
+    assert ROLE_LABELS == {
+        "viewer": "Viewer", "reader": "Reader", "writer": "Writer", "contributor": "Contributor", "admin": "Admin",
+    }
 
 
 def test_can_compares_role_rank():
+    viewer = CurrentUser("v", "viewer", False)
+    assert viewer.can("viewer") and not viewer.can("reader")
     writer = CurrentUser("w", "writer", False)
-    assert writer.can("reader") and writer.can("writer") and not writer.can("contributor")
+    assert writer.can("viewer") and writer.can("reader") and writer.can("writer") and not writer.can("contributor")
     assert CurrentUser("a", "admin", True).can("admin")
+
+
+def test_sees_predictions_depends_on_role_and_setting(settings):
+    off = dataclasses.replace(settings, viewer_predictions=False)
+    on = dataclasses.replace(settings, viewer_predictions=True)
+    for role in ("reader", "writer", "contributor", "admin"):
+        u = CurrentUser(role, role, role == "admin")
+        assert sees_predictions(u, off) is True
+        assert sees_predictions(u, on) is True
+    viewer = CurrentUser("v", "viewer", False)
+    assert sees_predictions(viewer, off) is False
+    assert sees_predictions(viewer, on) is True
 
 
 @pytest.mark.parametrize("pw, ok", [("a" * 11, False), ("a" * 12, True), ("a" * 256, True), ("a" * 257, False)])
@@ -90,7 +108,7 @@ def test_wrong_password_does_not_set_last_login(users, db):
 
 
 @pytest.mark.parametrize("name, role, pw, message", [
-    ("bob", "admin", "pw-bob-1234567", "Pick reader, writer or contributor."),
+    ("bob", "admin", "pw-bob-1234567", "Pick viewer, reader, writer or contributor."),
     ("admin", "reader", "pw-admin-123456", "That username is taken."),
     ("bo", "reader", "pw-bob-1234567", "Usernames are 3–32 characters"),
     ("bob", "reader", "short", "Passwords are 12 to 256 characters."),
@@ -98,6 +116,15 @@ def test_wrong_password_does_not_set_last_login(users, db):
 def test_create_refuses(users, name, role, pw, message):
     with pytest.raises(ValueError, match=re.escape(message)):
         users.create(name, role, pw)
+
+
+def test_create_and_set_role_accept_viewer(users, db):
+    rec = users.create("Val", "viewer", PW)
+    assert rec.username == "val" and rec.role == "viewer"
+    assert db.get_user("val").role == "viewer"
+    users.create("bob", "reader", PW)
+    users.set_role("bob", "viewer")
+    assert db.get_user("bob").role == "viewer"
 
 
 def test_create_returns_the_stored_record(users, db):
@@ -180,7 +207,7 @@ def test_role_change_applies_to_live_session(users):
 
 def test_set_role_refuses_admin_and_unknown_users(users):
     users.create("bob", "reader", PW)
-    with pytest.raises(ValueError, match="Pick reader, writer or contributor."):
+    with pytest.raises(ValueError, match="Pick viewer, reader, writer or contributor."):
         users.set_role("bob", "admin")
     with pytest.raises(ValueError, match="No such user."):
         users.set_role("ghost", "reader")

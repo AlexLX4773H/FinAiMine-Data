@@ -1,10 +1,11 @@
 """Who may use a route (need()), CSRF tokens and a login rate limiter. Users and sessions: jobrunner/users.py."""
 
 import hmac
+import ipaddress
 import secrets
 import time
-from collections import defaultdict, deque
-from typing import Any, Callable, Deque, Dict, List, Optional
+from collections import deque
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from fastapi import Depends, HTTPException, Request
 
@@ -18,6 +19,7 @@ from jobrunner.ui_session import (
 from jobrunner.users import ROLE_LABELS, ROLES, CurrentUser, Users
 
 WRONG_LOGIN_MSG = "Wrong username or password."
+DASHBOARD_ONLY_MSG = "This account can only use the dashboard."
 ROLE_TOO_LOW_MSG = "Your role ({role}) can't do this. Ask the admin for {needed} access."
 ADMIN_ONLY_MSG = "Only the admin can do this."
 STALE_ACCOUNT_MSG = "Account changed in another tab."
@@ -54,27 +56,79 @@ def forbidden_message(user: CurrentUser, needed: str) -> str:
     return ROLE_TOO_LOW_MSG.format(role=ROLE_LABELS[user.role], needed=ROLE_LABELS[needed])
 
 
+def _ip_bucket(raw: str) -> Optional[str]:
+    """Parse an IP address for rate limiting; group IPv6 addresses by /64."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.IPv6Network((addr, 64), strict=False))
+    return str(addr)
+
+
+def _login_name(username: str) -> str:
+    return username.strip().lower()
+
+
+def client_ip_key(request: Request, header_name: str = "") -> str:
+    """Limiter key from `header_name` when configured and valid IP, else the peer address."""
+    if header_name:
+        bucket = _ip_bucket(request.headers.get(header_name, ""))
+        if bucket is not None:
+            return bucket
+    peer = request.client.host if request.client else "unknown"
+    return _ip_bucket(peer) or peer
+
+
 class LoginRateLimiter:
+    """Failed logins per client address. A success forgives only the failures against the same username, so nobody
+    can sign in as themselves to earn more guesses at another account."""
+
     def __init__(self, max_failures: int = 5, window_s: int = 300) -> None:
         self.max_failures = max_failures
         self.window_s = window_s
-        self._failures: Dict[str, Deque[float]] = defaultdict(deque)
+        self._failures: Dict[str, Deque[Tuple[float, str]]] = {}
 
     def _prune(self, ip: str, now: float) -> None:
-        q = self._failures[ip]
-        while q and now - q[0] > self.window_s:
+        q = self._failures.get(ip)
+        if q is None:
+            return
+        while q and now - q[0][0] > self.window_s:
             q.popleft()
+        if not q:
+            del self._failures[ip]
+
+    def _prune_expired(self, now: float) -> None:
+        for key in [k for k, q in self._failures.items() if not q or now - q[-1][0] > self.window_s]:
+            del self._failures[key]
 
     def blocked(self, ip: str, now: Optional[float] = None) -> bool:
         now = time.monotonic() if now is None else now
         self._prune(ip, now)
-        return len(self._failures[ip]) >= self.max_failures
+        q = self._failures.get(ip)
+        return q is not None and len(q) >= self.max_failures
 
-    def record_failure(self, ip: str, now: Optional[float] = None) -> None:
-        self._failures[ip].append(time.monotonic() if now is None else now)
+    def record_failure(self, ip: str, username: str = "", now: Optional[float] = None) -> None:
+        now = time.monotonic() if now is None else now
+        self._prune_expired(now)
+        self._prune(ip, now)
+        q = self._failures.get(ip)
+        if q is None:
+            q = deque()
+            self._failures[ip] = q
+        q.append((now, _login_name(username)))
 
-    def reset(self, ip: str) -> None:
-        self._failures.pop(ip, None)
+    def reset(self, ip: str, username: str) -> None:
+        name = _login_name(username)
+        kept = deque(entry for entry in self._failures.pop(ip, ()) if entry[1] != name)
+        if kept:
+            self._failures[ip] = kept
 
 
 def _session_csrf_token(session: dict) -> str:

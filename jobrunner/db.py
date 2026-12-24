@@ -151,7 +151,26 @@ CREATE TABLE tracking_identity (id INTEGER PRIMARY KEY CHECK (id=1), secret BLOB
 INSERT INTO tracking_identity VALUES (1, randomblob(32));
 """
 
-MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5}
+# v6: allow the dashboard-only `viewer` role on user accounts. API tokens stay reader..contributor.
+_V6 = """
+CREATE TABLE users_v6 (
+  username      TEXT PRIMARY KEY,
+  role          TEXT NOT NULL CHECK (role IN ('viewer','reader','writer','contributor')),
+  password_hash TEXT NOT NULL,
+  disabled      INTEGER NOT NULL DEFAULT 0,
+  session_epoch INTEGER NOT NULL,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  last_login_at TEXT
+);
+INSERT INTO users_v6 (username, role, password_hash, disabled, session_epoch, created_at, updated_at, last_login_at)
+  SELECT username, role, password_hash, disabled, session_epoch, created_at, updated_at, last_login_at
+  FROM users;
+DROP TABLE users;
+ALTER TABLE users_v6 RENAME TO users;
+"""
+
+MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6}
 SCHEMA_VERSION = max(MIGRATIONS)
 QUERY_HISTORY_KEEP = 500
 
@@ -218,7 +237,7 @@ class QueryRow:
 @dataclass
 class UserRecord:
     username: str
-    role: str  # reader, writer or contributor; the admin is the .env user and has no row
+    role: str  # viewer, reader, writer or contributor; the admin is the .env user and has no row
     password_hash: str
     disabled: bool
     session_epoch: int  # changing it ends every session of this user

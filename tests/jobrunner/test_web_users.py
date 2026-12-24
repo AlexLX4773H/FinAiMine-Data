@@ -39,13 +39,27 @@ def test_add_user_errors(client_as):
     r = add_user(admin, "admin")
     assert r.status_code == 400 and "That username is taken." in r.text
     r = add_user(admin, "sam", "admin")
-    assert r.status_code == 400 and "Pick reader, writer or contributor." in r.text
+    assert r.status_code == 400 and "Pick viewer, reader, writer or contributor." in r.text
     r = add_user(admin, "sam", "reader", "short")
     assert r.status_code == 400 and "Passwords are 12 to 256 characters." in r.text
     r = add_user(admin, "x!", "reader")
     assert r.status_code == 400 and "Usernames are 3–32 characters: a–z, 0–9, dot, underscore, hyphen." in r.text
     assert add_user(admin, "sam").status_code == 303
     assert "That username is taken." in add_user(admin, "SAM").text
+
+
+def test_users_page_defaults_new_users_to_viewer_and_tokens_to_reader(client_as):
+    admin = client_as("admin")
+    page = admin.get("/users").text
+    add_form = page.split('action="/users"', 1)[1].split("</form>", 1)[0]
+    assert '<option value="viewer" selected>Viewer</option>' in add_form
+    assert "Viewer uses the dashboard only" in page
+    token_form = page.split('action="/users/tokens"', 1)[1].split("</form>", 1)[0]
+    assert 'value="viewer"' not in token_form
+    assert '<option value="reader" selected>Reader</option>' in token_form
+    r = add_user(admin, "guest", "viewer")
+    assert r.status_code == 303 and r.headers["location"] == "/users"
+    assert "guest" in admin.get("/users").text and "Viewer" in admin.get("/users").text
 
 
 def test_role_change_applies_on_next_click(client_as, fake_queue):
@@ -57,7 +71,7 @@ def test_role_change_applies_on_next_click(client_as, fake_queue):
     assert run().status_code == 403
     assert len(fake_queue.enqueued) == 1
     r = post(admin, "/users/writer1/role", role="admin")
-    assert r.status_code == 400 and "Pick reader, writer or contributor." in r.text
+    assert r.status_code == 400 and "Pick viewer, reader, writer or contributor." in r.text
 
 
 def test_reset_disable_delete_log_the_user_out(client_as, client, login):
@@ -121,7 +135,7 @@ def test_reader_to_writer_shows_no_notice(client_as):
     admin, _ = client_as("admin"), client_as("reader")
     r = post(admin, "/users/reader1/role", role="writer")
     assert r.headers["location"] == "/users"
-    assert "JupyterLab" not in admin.get("/users").text
+    assert "may still have JupyterLab open." not in admin.get("/users").text
     r = post(admin, "/users/reader1/role", role="contributor")  # promoting someone: nothing to cut off
     assert r.headers["location"] == "/users"
 

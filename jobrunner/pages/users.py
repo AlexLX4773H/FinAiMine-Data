@@ -13,7 +13,7 @@ from jobrunner.config import normalize_username
 from jobrunner.db import UserRecord
 from jobrunner.pages import Web
 from jobrunner.ui_session import SCOPE_WORKSPACE
-from jobrunner.users import DB_ROLES, ROLE_LABELS
+from jobrunner.users import DB_ROLES, ROLE_LABELS, TOKEN_ROLES
 
 ENV_ADMIN_MSG = "The admin is set in deploy/casaos/.env."
 MISMATCH_MSG = "The passwords don't match."
@@ -28,7 +28,7 @@ def _shown(message: str) -> Markup:
 def register(app: FastAPI, web: Web) -> None:
     users, settings = web.users, web.settings
     role_options = [(role, CONTRIBUTOR_OPTION if role == "contributor" else ROLE_LABELS[role]) for role in DB_ROLES]
-    token_role_options = [(role, ROLE_LABELS[role]) for role in DB_ROLES]
+    token_role_options = [(role, ROLE_LABELS[role]) for role in TOKEN_ROLES]
 
     def users_page(request: Request, status_code: int = 200, error: Optional[str] = None,
                    new_token: Optional[tuple] = None, token_form: Optional[dict] = None, **form):

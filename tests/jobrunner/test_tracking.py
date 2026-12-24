@@ -149,7 +149,7 @@ def test_v3_database_migrates_to_v4_preserving_existing_tables(tmp_path):
     db = Db(path)
     db.init()
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 5
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 6
         assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='tracking_requests'").fetchone()
     assert db.get_run("r1").started_by == "ann"
     assert [t.name for t in db.list_tokens()] == ["tok"]
@@ -180,7 +180,7 @@ def test_tracking_table_enforces_allowed_types_and_pk(db):
 
 
 # ------------------------------------------------------------------ auth & CSRF tests
-def test_routes_declare_reader_role_and_refuse_api_tokens():
+def test_routes_declare_viewer_role_and_refuse_api_tokens():
     declared = {}
     for route in tracking.router.routes:
         roles = [getattr(d.dependency, "required_role", None) for d in route.dependencies]
@@ -188,9 +188,9 @@ def test_routes_declare_reader_role_and_refuse_api_tokens():
         for method in route.methods:
             declared[(method, route.path)] = (next((r for r in roles if r), None), any(token_flags))
     assert declared == {
-        ("GET", "/api/tracking/search"): ("reader", False),
-        ("GET", "/api/tracking/requests"): ("reader", False),
-        ("POST", "/api/tracking/requests"): ("reader", False),
+        ("GET", "/api/tracking/search"): ("viewer", False),
+        ("GET", "/api/tracking/requests"): ("viewer", False),
+        ("POST", "/api/tracking/requests"): ("viewer", False),
     }
 
 

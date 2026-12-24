@@ -128,6 +128,22 @@ def test_proxy_headers_and_spike_ratio_on_finaimine_jobs_only():
         assert env["DELIVERY_SPIKE_RATIO"] == "1.5", template
 
 
+def test_viewer_predictions_and_client_ip_header_on_finaimine_jobs_only():
+    for compose in (MAIN, CASA):
+        for name, svc in compose["services"].items():
+            env = svc.get("environment", {})
+            assert ("JOBRUNNER_VIEWER_PREDICTIONS" in env) == (name == "finaimine-jobs"), name
+            assert ("JOBRUNNER_CLIENT_IP_HEADER" in env) == (name == "finaimine-jobs"), name
+    assert MAIN["services"]["finaimine-jobs"]["environment"]["JOBRUNNER_VIEWER_PREDICTIONS"] == "${JOBRUNNER_VIEWER_PREDICTIONS:-false}"
+    assert CASA["services"]["finaimine-jobs"]["environment"]["JOBRUNNER_VIEWER_PREDICTIONS"] == "false"
+    assert MAIN["services"]["finaimine-jobs"]["environment"]["JOBRUNNER_CLIENT_IP_HEADER"] == "${JOBRUNNER_CLIENT_IP_HEADER:-}"
+    assert CASA["services"]["finaimine-jobs"]["environment"]["JOBRUNNER_CLIENT_IP_HEADER"] == ""
+    for template in (".env.example", ".env.windows.example"):
+        env = _dotenv(ROOT / "deploy/casaos" / template)
+        assert env["JOBRUNNER_VIEWER_PREDICTIONS"] == "false", template
+        assert env["JOBRUNNER_CLIENT_IP_HEADER"] == "", template
+
+
 def test_jobs_container_starts_as_root_in_both_files():
     # PID 1 (tini) runs as root so the app user can't read its environment; the entrypoint drops to app.
     for compose in (MAIN, CASA):

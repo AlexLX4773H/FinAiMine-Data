@@ -70,6 +70,17 @@ def _decode_session(signer: TimestampSigner, raw: Optional[str], max_age: Option
         return {}
 
 
+def _is_https_request(scope: Scope, headers: Headers) -> bool:
+    """True when the request arrived over HTTPS (scheme or raw X-Forwarded-Proto header).
+
+    The raw header only affects the sender's own Set-Cookie Secure attribute, so it needs no proxy trust.
+    """
+    if scope.get("scheme") == "https":
+        return True
+    proto = headers.get("x-forwarded-proto", "")
+    return proto.split(",", 1)[0].strip().lower() == "https"
+
+
 class CookieSessionMiddleware:
     """Minimal Starlette-compatible cookie session middleware that avoids stale GET overwrites.
 
@@ -97,8 +108,7 @@ class CookieSessionMiddleware:
         self.max_age = max_age
         self.path = path
         self.security_flags = f"httponly; samesite={same_site}"
-        if https_only:
-            self.security_flags += "; secure"
+        self.https_only = https_only
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in ("http", "websocket"):
@@ -112,6 +122,8 @@ class CookieSessionMiddleware:
         initial = json.dumps(data, sort_keys=True, separators=(",", ":"))
         scope[self.scope_key] = data
         method = scope.get("method", "GET").upper()
+        secure = self.https_only or _is_https_request(scope, headers)
+        security_flags = f"{self.security_flags}; secure" if secure else self.security_flags
 
         async def send_wrapper(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -128,13 +140,13 @@ class CookieSessionMiddleware:
                         max_age_part = f"; Max-Age={self.max_age}" if self.max_age is not None else ""
                         cookie_val = (
                             f"{self.session_cookie}={encoded}; path={self.path}"
-                            f"{max_age_part}; {self.security_flags}"
+                            f"{max_age_part}; {security_flags}"
                         )
                         resp_headers.append("Set-Cookie", cookie_val)
                     elif method not in _SAFE_METHODS or force_write:
                         cookie_val = (
                             f"{self.session_cookie}=null; path={self.path}"
-                            f"; Max-Age=0; {self.security_flags}"
+                            f"; Max-Age=0; {security_flags}"
                         )
                         resp_headers.append("Set-Cookie", cookie_val)
             await send(message)

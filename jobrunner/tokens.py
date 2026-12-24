@@ -15,7 +15,7 @@ from typing import List, Optional
 
 from jobrunner.config import normalize_username
 from jobrunner.db import ApiTokenRow, Db
-from jobrunner.users import BAD_ROLE_MSG, DB_ROLES, CurrentUser
+from jobrunner.users import BAD_TOKEN_ROLE_MSG, TOKEN_ROLES, CurrentUser
 
 PREFIX = "fam_"
 NAME_TAKEN_MSG = "That token name is taken. Revoke the old token first to reissue it."
@@ -37,8 +37,8 @@ def create(db: Db, name: str, role: str, now: Optional[datetime] = None) -> str:
     The name follows the username rule. A revoked token's name can be reissued; an active one's can't.
     """
     name = normalize_username(name)
-    if role not in DB_ROLES:
-        raise ValueError(BAD_ROLE_MSG)
+    if role not in TOKEN_ROLES:
+        raise ValueError(BAD_TOKEN_ROLE_MSG)
     raw = PREFIX + secrets.token_urlsafe(32)
     db.delete_revoked_token(name)
     try:

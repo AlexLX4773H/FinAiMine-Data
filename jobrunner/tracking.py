@@ -108,7 +108,7 @@ def _require_user(request: Request) -> None:
     request.state.user = user
 
 
-_require_user.required_role = "reader"  # type: ignore[attr-defined]  # read by test_web_roles.py
+_require_user.required_role = "viewer"  # type: ignore[attr-defined]  # read by test_web_roles.py
 _require_user.allows_token = False  # type: ignore[attr-defined]
 
 

@@ -208,12 +208,77 @@ def test_v2_database_migrates_to_v3_and_keeps_users_runs_and_pipelines(tmp_path)
     assert db.list_tokens() == []
 
 
+def test_viewer_predictions_and_client_ip_header_settings():
+    assert load_settings(BASE).viewer_predictions is False
+    assert load_settings(BASE).client_ip_header == ""
+    for truthy in ("1", "true", "TRUE", "yes", " Yes "):
+        assert load_settings({**BASE, "JOBRUNNER_VIEWER_PREDICTIONS": truthy}).viewer_predictions is True
+    for falsy in ("", "0", "false", "FALSE", "no", " No "):
+        assert load_settings({**BASE, "JOBRUNNER_VIEWER_PREDICTIONS": falsy}).viewer_predictions is False
+    with pytest.raises(ValueError, match="JOBRUNNER_VIEWER_PREDICTIONS"):
+        load_settings({**BASE, "JOBRUNNER_VIEWER_PREDICTIONS": "maybe"})
+    assert load_settings({**BASE, "JOBRUNNER_CLIENT_IP_HEADER": " CF-Connecting-IP "}).client_ip_header == "CF-Connecting-IP"
+    for bad in ("bad header", "X-Bad: 1", "X\r\nEvil"):
+        with pytest.raises(ValueError, match="JOBRUNNER_CLIENT_IP_HEADER"):
+            load_settings({**BASE, "JOBRUNNER_CLIENT_IP_HEADER": bad})
+
+
+def test_v5_database_migrates_to_v6_preserving_users_and_api_token_rules(tmp_path):
+    path = tmp_path / "v5.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(SCHEMA + "".join(MIGRATIONS[i] for i in range(1, 6)))
+        conn.execute("PRAGMA user_version = 5")
+        expected_users = [
+            ("c_user", "contributor", "hc", 0, 30, "2026-12-01T00:00:00+00:00", "2026-12-02T00:00:00+00:00", "2026-12-03T00:00:00+00:00"),
+            ("r_user", "reader", "hr", 0, 10, "2026-12-01T00:00:00+00:00", "2026-12-01T00:00:00+00:00", None),
+            ("w_user", "writer", "hw", 1, 20, "2026-12-01T00:00:00+00:00", "2026-12-04T00:00:00+00:00", "2026-12-05T00:00:00+00:00"),
+        ]
+        conn.executemany(
+            "INSERT INTO users (username, role, password_hash, disabled, session_epoch, created_at, updated_at, last_login_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            expected_users,
+        )
+        conn.execute(
+            "INSERT INTO api_tokens (name, role, token_hash, created_at) "
+            "VALUES ('tok1', 'reader', 'h1', '2026-12-09T00:00:00+00:00')"
+        )
+    db = Db(path)
+    db.init()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 6
+        actual_users = conn.execute(
+            "SELECT username, role, password_hash, disabled, session_epoch, created_at, updated_at, last_login_at "
+            "FROM users ORDER BY username"
+        ).fetchall()
+        assert actual_users == expected_users
+        assert conn.execute("SELECT name, role, token_hash FROM api_tokens").fetchall() == [("tok1", "reader", "h1")]
+        # Invalid role still rejected on users, and viewer still rejected on api_tokens.
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO users (username, role, password_hash, session_epoch, created_at, updated_at) "
+                "VALUES ('bad', 'admin', 'h', 1, 't', 't')"
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO api_tokens (name, role, token_hash, created_at) "
+                "VALUES ('tok_viewer', 'viewer', 'h2', '2026-12-09T00:00:00+00:00')"
+            )
+    db.insert_user(_user("v_user", role="viewer"))
+    assert db.get_user("v_user").role == "viewer"
+    db.init()  # running init twice is harmless
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 4
+
+
 def test_api_token_table_rules(db):
     db.insert_token("finaimine-ai", "reader", "a" * 64, "2026-12-09T00:00:00+00:00")
     with pytest.raises(sqlite3.IntegrityError):
         db.insert_token("finaimine-ai", "reader", "b" * 64, "2026-12-09T00:00:00+00:00")  # the name is unique
     with pytest.raises(sqlite3.IntegrityError):
         db.insert_token("other", "admin", "c" * 64, "2026-12-09T00:00:00+00:00")  # never admin
+    with pytest.raises(sqlite3.IntegrityError):
+        db.insert_token("other_v", "viewer", "d" * 64, "2026-12-09T00:00:00+00:00")  # never viewer
     row = db.get_token_by_hash("a" * 64)
     assert (row.name, row.role, row.revoked, row.last_used_at) == ("finaimine-ai", "reader", False, None)
     assert db.revoke_token("finaimine-ai") is True and db.get_token_by_hash("a" * 64).revoked is True
