@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<a class="muted small" href="/pipelines">← Pipelines</a>
+<div class="page-head">
+  <h1>{{ title }}</h1>
+  <div class="head-actions">
+    {% if can('writer') %}
+    <button class="btn btn-primary btn-sm" hx-post="{{ run_url }}" hx-swap="none">▶ Run</button>
+    {% endif %}
+    {% if edit_url and can('contributor') %}<a class="btn btn-ghost btn-sm" href="{{ edit_url }}">Edit</a>{% endif %}
+    <a class="btn btn-ghost btn-sm" href="/runs?job={{ target|urlencode }}">≡ Runs</a>
+  </div>
+</div>
+{% if description %}<p>{{ description }}</p>{% endif %}
+<p class="muted small">Last run:
+  {% if last %}<a href="/runs/{{ last.id }}">{{ last.queued_at|when }} IST</a> {{ status_label(last.status) }}{% else %}never{% endif %}
+</p>
+<h2 class="section-title">{{ steps|length }} step{{ '' if steps|length == 1 else 's' }}, in this order</h2>
+<div class="card">
+  <div class="table-scroll">
+  <table class="table">
+    <thead><tr><th class="num">#</th><th>Job</th><th>What it does</th></tr></thead>
+    <tbody>
+    {% for s in steps %}
+      <tr>
+        <td class="num">{{ loop.index }}</td>
+        <td>{% if s.href %}<a href="{{ s.href }}" title="See the code">{{ s.title }}</a>{% else %}{{ s.title }}{% endif %}
+          {%- if s.missing %} <span class="chip-warn">⚠ missing</span>{% endif %}
+          {%- if s.off %} <span class="chip-warn">Switched off in Config: does nothing</span>{% endif %}
+          {%- for k, v in s.params.items() %}<div class="muted small mono">{{ k }}={{ v }}</div>{% endfor %}</td>
+        <td class="muted">{{ s.description }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+<p class="muted small">{% if builtin %}All steps share one run and one log. If a step stops with an error, the later steps don't run.
+  {%- else %}Each step gets its own run and log. If a step fails, the later steps are skipped.{% endif %}</p>
+{% endblock %}

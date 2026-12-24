@@ -111,6 +111,21 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
             ("python", "-m", "etl.restore_tables", "--layer", "gold"), (), 30),
 ]}
 
+# What run_pipeline.py does, in order, as the jobs that do the same work one at a time.
+# tests/test_ingest_windows.py runs run_pipeline.py against this list, so the two can't drift apart.
+_PIPELINE_STEPS = ("ingest_prices", "ingest_bhavcopy", "ingest_news", "ingest_fundamentals", "ingest_mutual_funds",
+                   "transform_silver", "transform_gold", "train_models", "qa_checks")
+
+
+def pipeline_steps(job_id: str) -> List[JobSpec]:
+    """The jobs a built-in pipeline goes through, in order. ValueError if job_id isn't one."""
+    spec = JOBS.get(job_id)
+    if spec is None or spec.group != PIPELINE_GROUP:
+        raise ValueError(f"not a built-in pipeline: {job_id}")
+    trains = "--train" in spec.argv
+    return [JOBS[step] for step in _PIPELINE_STEPS if trains or step != "train_models"]
+
+
 _TICKERS_RE = re.compile(r"^[A-Z0-9&^.\-]{1,20}(,[A-Z0-9&^.\-]{1,20}){0,99}$")
 _PERIOD_RE = re.compile(r"^(\d{1,2}(d|mo|y)|max)$")
 _REQUIRED = {"reset_state": ("source", "keys")}  # a run without these could only fail

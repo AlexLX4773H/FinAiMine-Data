@@ -13,7 +13,7 @@
   <td class="dot-col"><span class="dot dot-{{ state }}" aria-hidden="true"></span></td>
   <td>
     {% set nbi = job_notebook(spec) %}
-    <div class="job-title">{{ spec.title }}
+    <div class="job-title">{% if view == 'pipelines' %}<a href="/pipelines/builtin/{{ spec.id }}" title="See its steps">{{ spec.title }}</a>{% else %}{{ spec.title }}{% endif %}
       {%- if nbi.convertible %}
       <a class="job-nb-link" href="/jobs/{{ spec.id }}/notebook" title="Open as notebook"
          aria-label="Open {{ spec.title }} as a notebook"><img src="/static/notebook.svg" alt="" width="16" height="16"></a>

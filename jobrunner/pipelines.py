@@ -11,6 +11,7 @@ rendered; the kind decides which is used, so the editor needs no JavaScript), st
 import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, TypeVar
 
+from config import store
 from jobrunner import jobs, targets
 from jobrunner.config import Settings
 from jobrunner.db import Db, RunRow, StepRow
@@ -127,6 +128,34 @@ def definition_chips(steps: Sequence[StepRow], db: Db, settings: Settings) -> Li
     """A saved pipeline's steps as chips (title, and whether its target is missing)."""
     return [{"icon": "", "title": targets.title_of(targets.step_target(step), db, settings), "css": "",
              "href": None, "missing": step_state(step, settings) == "missing"} for step in steps]
+
+
+def _switched_off(job_id: str) -> bool:
+    """Is this ingest job's source switched off on the Config page? (The job then does nothing.)"""
+    try:
+        source = getattr(store.load("ingestion").sources, job_id.removeprefix("ingest_"), None)
+    except (store.ConfigError, OSError):
+        return False
+    return job_id.startswith("ingest_") and source is not None and not source.enabled
+
+
+def job_step(spec: jobs.JobSpec) -> Dict[str, Any]:
+    return {"title": spec.title, "description": spec.description, "params": {}, "missing": False,
+            "href": f"/jobs/{spec.id}/notebook", "off": _switched_off(spec.id)}
+
+
+def definition_steps(steps: Sequence[StepRow], db: Db, settings: Settings) -> List[Dict[str, Any]]:
+    """A saved pipeline's steps in order, with what each one does."""
+    rows = []
+    for step in steps:
+        missing = step_state(step, settings) == "missing"
+        if step.kind == "job" and not missing:
+            row = job_step(jobs.JOBS[step.target])
+        else:
+            row = {"title": targets.title_of(targets.step_target(step), db, settings), "href": None, "off": False,
+                   "description": f"Notebook {step.target}" if step.kind == "notebook" else "", "missing": missing}
+        rows.append({**row, "params": step.params})
+    return rows
 
 
 def run_steps(parent: RunRow, children: Sequence[RunRow]) -> List[Dict[str, Any]]:

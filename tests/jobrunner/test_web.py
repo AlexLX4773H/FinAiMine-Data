@@ -281,3 +281,13 @@ def test_need_checks_login_and_role_before_csrf(guarded, client, client_as):
     w = client_as("writer")
     assert "CSRF" in w.post("/x/writer").text
     assert w.post("/x/writer", headers={"X-CSRF-Token": w.csrf}).text == "ok"
+
+
+def test_runs_page_refresh_keeps_the_filters_and_says_what_is_running(logged_in, db, settings):
+    assert "Nothing is running" in logged_in.get("/runs").text
+    _target_run(db, settings, "run0000000a1", "qa_checks", status="RUNNING")
+    _target_run(db, settings, "run0000000a2", "qa_checks", status="QUEUED")
+    page = logged_in.get("/runs", params={"job": "qa_checks", "status": "RUNNING"}).text
+    assert "2 running or waiting" in page
+    assert 'hx-get="/runs?job=qa_checks&amp;status=RUNNING&amp;page=1"' in page
+    assert 'hx-select="#runs-list"' in page and page.count('id="runs-list"') == 1

@@ -7,6 +7,7 @@ IST applied to published_at_ist only.
 import datetime
 import functools
 import logging
+import random
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -178,34 +179,51 @@ def parse_google_news_rss(xml_bytes: bytes, ticker: str) -> List[dict]:
     return articles
 
 
-def fetch_google_news(tickers: List[str], pause_s: float = 1.0, lookback_days: int = 7) -> List[dict]:
+def _rate_limit_wait(error: HTTPError, blocked: int) -> float:
+    """Seconds to wait after the `blocked`-th HTTP 429 in a row: what Google asks for (at least 5), else 45, 90, 180, 180..."""
+    asked = str((error.headers or {}).get("Retry-After") or "").strip()
+    return max(float(asked), 5.0) if asked.isdigit() else min(45.0 * 2 ** (blocked - 1), 180.0)
+
+
+def fetch_google_news(tickers: List[str], pause_s: float = 1.0, lookback_days: int = 7,
+                      max_wait_s: float = 900.0) -> List[dict]:
     """Free, keyless, unofficial. Index tickers skipped; one failing ticker never stops the run.
 
-    If Google rate-limits us (HTTP 429), stop asking for the rest of this run.
+    Google rate-limits after a few dozen requests (HTTP 429), usually for under a minute: wait, then go on with
+    the same ticker. After max_wait_s of waiting in total, the tickers left are skipped. The order is random,
+    so those aren't the same ones every day (each search looks back lookback_days, which catches them up).
     """
-    names = [t for t in tickers if not t.startswith("^")]
+    todo = [t for t in tickers if not t.startswith("^")]
+    random.shuffle(todo)
     articles: List[dict] = []
-    requested = 0
-    for i, ticker in enumerate(names):
-        if requested and pause_s:
-            time.sleep(pause_s)
-        requested += 1
+    done, waited, blocked = 0, 0.0, 0
+    while todo:
+        ticker = todo[0]
         try:
             req = Request(google_news_url(ticker, lookback_days), headers={"User-Agent": "FinAiMine-Data/1.0"})
             with urlopen(req, timeout=15) as resp:
-                rows = parse_google_news_rss(resp.read(), ticker)
-            articles.extend(rows)
+                articles.extend(parse_google_news_rss(resp.read(), ticker))
         except HTTPError as e:
             if e.code == 429:
-                logger.warning(
-                    "Google News rate-limited this client (HTTP 429); skipping the remaining %d tickers this run",
-                    len(names) - i - 1,
-                )
-                break
+                blocked += 1
+                wait = _rate_limit_wait(e, blocked)
+                if waited + wait > max_wait_s:
+                    logger.warning("Google News is still rate-limiting (HTTP 429) after %.0f s of waiting; "
+                                   "skipping %d tickers this run: %s", waited, len(todo), ", ".join(sorted(todo)))
+                    break
+                logger.info("Google News rate limit (HTTP 429): waiting %.0f s, %d tickers to go", wait, len(todo))
+                time.sleep(wait)
+                waited += wait
+                continue
             logger.warning("Google News RSS failed for %s: %s", ticker, e)
         except Exception as e:
             logger.warning("Google News RSS failed for %s: %s", ticker, e)
-    logger.info("Google News RSS: %d articles for %d tickers", len(articles), requested)
+        blocked = 0
+        done += 1
+        todo.pop(0)
+        if todo and pause_s:
+            time.sleep(pause_s)
+    logger.info("Google News RSS: %d articles for %d tickers", len(articles), done)
     return articles
 
 

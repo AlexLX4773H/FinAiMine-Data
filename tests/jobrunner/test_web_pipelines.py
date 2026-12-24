@@ -6,6 +6,7 @@ import re
 
 import pytest
 
+from config import store
 from jobrunner.db import RunRow, StepRow
 
 
@@ -152,3 +153,47 @@ def test_pipeline_run_page_lists_steps(logged_in, db):
     assert "<h1>Mine</h1>" in page  # the name it had when it ran, even after the pipeline is deleted
     step_page = text_of(logged_in.get("/runs/run0000000c1").text)
     assert "Step 1 of 2" in step_page and "Mine" in step_page
+
+
+# --------------------------------------------------------------------------- what a pipeline runs
+def _positions(page, titles):
+    body = page[page.index("<tbody>"):]
+    return [body.index(title) for title in titles]
+
+
+def test_builtin_pipeline_page_lists_its_jobs_in_order(logged_in):
+    assert 'href="/pipelines/builtin/pipeline_daily"' in logged_in.get("/pipelines").text
+    daily = logged_in.get("/pipelines/builtin/pipeline_daily").text
+    order = _positions(daily, ["Prices (yfinance)", "Bhavcopy + delivery % (NSE)", "News (RSS + yfinance)",
+                               "Fundamentals (yfinance)", "Mutual fund NAVs (mftool)", "Build Silver tables",
+                               "Build Gold tables", "Data quality checks"])
+    assert order == sorted(order)
+    assert "8 steps, in this order" in daily and "Train models" not in daily
+    train = logged_in.get("/pipelines/builtin/pipeline_train").text
+    order = _positions(train, ["Build Gold tables", "Train models + predictions", "Data quality checks"])
+    assert "9 steps, in this order" in train and order == sorted(order)
+
+
+@pytest.mark.parametrize("job_id", ["nope", "ingest_prices"])
+def test_builtin_page_is_404_for_anything_but_a_builtin_pipeline(logged_in, job_id):
+    assert logged_in.get(f"/pipelines/builtin/{job_id}").status_code == 404
+
+
+def test_own_pipeline_page_lists_its_steps_in_order(logged_in, db):
+    pid = db.save_pipeline(None, "Mine", "My notes", [
+        StepRow("job", "transform_gold", {}, 30.0), StepRow("notebook", "a.ipynb", {"n": "5"}, 15.0),
+        StepRow("notebook", "gone.ipynb", {}, 15.0), StepRow("job", "ingest_prices", {}, 30.0)])
+    assert f'href="/pipelines/{pid}/steps"' in logged_in.get("/pipelines").text
+    page = logged_in.get(f"/pipelines/{pid}/steps").text
+    order = _positions(page, ["Build Gold tables", "a.ipynb", "gone.ipynb", "Prices (yfinance)"])
+    assert order == sorted(order)
+    assert "My notes" in page and "n=5" in page and page.count("⚠ missing") == 1
+    assert logged_in.get("/pipelines/99/steps").status_code == 404
+
+
+def test_pipeline_page_says_when_a_source_is_switched_off(logged_in):
+    assert "Switched off in Config" not in logged_in.get("/pipelines/builtin/pipeline_daily").text
+    text, etag = store.read_text("ingestion")
+    off = text.replace('"news": {\n      "enabled": true', '"news": {\n      "enabled": false')
+    store.save_text("ingestion", off, if_match=etag, who="test")
+    assert logged_in.get("/pipelines/builtin/pipeline_daily").text.count("Switched off in Config") == 1

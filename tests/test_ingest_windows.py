@@ -11,6 +11,7 @@ import run_pipeline
 from config import spark_config, store
 from config.store import KeyRange, SourceState
 from etl import ingest_bhavcopy, ingest_mutual_funds, ingest_news, ingest_prices, run_state
+from jobrunner.jobs import JOBS, pipeline_steps
 from scripts import check_sources
 
 TODAY = date(2026, 12, 9)          # a Wednesday
@@ -240,6 +241,20 @@ def test_check_sources_skips_google_news_when_switched_off(cfg):
     _set("ingestion", '"google_news_rss": true', '"google_news_rss": false')
     with pytest.raises(check_sources.SkipCheck, match="ingestion.json"):
         check_sources.check_google_news()
+
+
+def test_the_pipeline_pages_list_what_run_pipeline_really_does(cfg, monkeypatch):
+    functions = {"run_ingest_prices": "ingest_prices", "run_ingest_bhavcopy": "ingest_bhavcopy",
+                 "run_ingest_news": "ingest_news", "run_ingest_fundamentals": "ingest_fundamentals",
+                 "run_ingest_mutual_funds": "ingest_mutual_funds", "run_silver_pipeline": "transform_silver",
+                 "run_gold_pipeline": "transform_gold", "train_and_predict_all": "train_models", "run_qa": "qa_checks"}
+    ran = []
+    for name, job_id in functions.items():
+        monkeypatch.setattr(run_pipeline, name, lambda job_id=job_id, **kw: ran.append(job_id))
+    for pipeline in ("pipeline_daily", "pipeline_train", "backfill_5y"):
+        ran.clear()
+        run_pipeline.main(["--tickers", "TCS.NS", *JOBS[pipeline].argv[2:]])
+        assert ran == [spec.id for spec in pipeline_steps(pipeline)]
 
 
 def test_pipeline_backfill_flag_reaches_prices_and_funds(cfg, monkeypatch):

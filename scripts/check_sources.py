@@ -91,7 +91,7 @@ def check_google_news() -> str:
         raise SkipCheck("switched off in ingestion.json (google_news_rss)")
     from etl.ingest_news import fetch_google_news
 
-    rows = fetch_google_news(["RELIANCE.NS"], pause_s=0)
+    rows = fetch_google_news(["RELIANCE.NS"], max_wait_s=60)
     if not rows:
         raise RuntimeError("no articles (see the warning above)")
     return f"{len(rows)} items"

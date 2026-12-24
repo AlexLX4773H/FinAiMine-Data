@@ -17,7 +17,7 @@
     <tbody>
     {% for p in yours %}
       <tr>
-        <td>{{ p.row.name }}{% if p.row.description %}<div class="muted small">{{ p.row.description }}</div>{% endif %}</td>
+        <td><a href="/pipelines/{{ p.row.id }}/steps" title="See its steps">{{ p.row.name }}</a>{% if p.row.description %}<div class="muted small">{{ p.row.description }}</div>{% endif %}</td>
         <td>{% set chips = p.chips %}{% include "partials/step_chips.html" %}</td>
         <td class="nowrap" data-sort="{{ p.last.queued_at if p.last else '' }}">{% if p.last %}<a href="/runs/{{ p.last.id }}">{{ status_label(p.last.status) }}</a>
           <div class="muted small">{{ p.last.queued_at|when }} IST</div>{% else %}<span class="muted">never</span>{% endif %}</td>

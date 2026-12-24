@@ -4,7 +4,7 @@ The Pipelines tab: the built-in run_pipeline.py pipelines, and your own pipeline
 """
 
 import json
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
@@ -12,7 +12,7 @@ from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from jobrunner import pipelines as pl
 from jobrunner import targets
 from jobrunner.db import ACTIVE_STATUSES, PipelineRow, StepRow
-from jobrunner.jobs import groups_for_view
+from jobrunner.jobs import JOBS, groups_for_view, pipeline_steps
 from jobrunner.notebooks import list_notebooks, resolve_notebook
 from jobrunner.pages import Web
 
@@ -59,6 +59,29 @@ def register(app: FastAPI, web: Web) -> None:
             except ValueError:
                 pass
         return editor(request, None, "", "", [pl.row_of(first)])
+
+    def steps_page(request: Request, target: str, title: str, description: str, steps: List[Dict[str, Any]],
+                   builtin: bool, edit_url: Optional[str] = None):
+        return web.render(request, "pipeline_view.html", active="/pipelines", target=target, title=title,
+                          description=description, steps=steps, builtin=builtin, edit_url=edit_url,
+                          run_url=f"/jobs/{target}/run" if builtin else f"{edit_url}/run",
+                          last=db.last_run_per_job().get(target))
+
+    @app.get("/pipelines/builtin/{job_id}", dependencies=web.need("reader"))
+    def builtin_steps(request: Request, job_id: str):
+        try:
+            steps = pipeline_steps(job_id)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="No such pipeline") from None
+        spec = JOBS[job_id]
+        return steps_page(request, job_id, spec.title, spec.description, [pl.job_step(step) for step in steps], True)
+
+    @app.get("/pipelines/{pipeline_id}/steps", dependencies=web.need("reader"))
+    def pipeline_steps_page(request: Request, pipeline_id: int):
+        pipeline = pipeline_or_404(pipeline_id)
+        return steps_page(request, f"pipeline:{pipeline.id}", pipeline.name, pipeline.description,
+                          pl.definition_steps(db.get_steps(pipeline.id), db, settings), False,
+                          f"/pipelines/{pipeline.id}")
 
     @app.get("/pipelines/{pipeline_id}", dependencies=web.need("reader"))
     def edit_pipeline(request: Request, pipeline_id: int):

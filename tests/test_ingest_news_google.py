@@ -1,4 +1,10 @@
+import io
 import logging
+from types import SimpleNamespace
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
 
 from etl import ingest_news
 
@@ -74,20 +80,56 @@ def test_run_ingest_news_keeps_each_article_source(monkeypatch):
     assert sources == ["EconomicTimes", "GoogleNews:Mint", "GoogleNews:The Economic Times"]
 
 
-def test_fetch_google_news_stops_after_rate_limit(monkeypatch, caplog):
-    from urllib.error import HTTPError
+class _Reply(io.BytesIO):
+    """A 200 answer (urlopen's result is used as a context manager)."""
 
-    calls = []
+
+@pytest.fixture
+def google(monkeypatch):
+    """Google News where `google.blocks` holds, per request, None (answers) or the headers of an HTTP 429."""
+    state = SimpleNamespace(blocks=[], calls=[], slept=[])
 
     def fake_urlopen(req, timeout):
-        calls.append(req.full_url)
-        raise HTTPError(req.full_url, 429, "Too Many Requests", {}, None)
+        state.calls.append(parse_qs(urlsplit(req.full_url).query)["q"][0].split()[0])
+        headers = state.blocks.pop(0) if state.blocks else None
+        if headers is not None:
+            raise HTTPError(req.full_url, 429, "Too Many Requests", headers, None)
+        return _Reply(GOOGLE_XML)
 
-    caplog.set_level(logging.WARNING)
     monkeypatch.setattr(ingest_news, "urlopen", fake_urlopen)
-    assert ingest_news.fetch_google_news(["TCS.NS", "INFY.NS", "ITC.NS"], pause_s=0) == []
-    assert len(calls) == 1
-    assert "skipping the remaining 2 tickers" in caplog.text
+    monkeypatch.setattr(ingest_news.time, "sleep", state.slept.append)
+    monkeypatch.setattr(ingest_news.random, "shuffle", lambda names: None)
+    return state
+
+
+def test_fetch_google_news_waits_out_a_rate_limit_and_skips_nobody(google, caplog):
+    google.blocks = [None, {}, {}, None, {}, None]
+    rows = ingest_news.fetch_google_news(["TCS.NS", "INFY.NS", "ITC.NS"], pause_s=0)
+    assert google.calls == ["TCS", "INFY", "INFY", "INFY", "ITC", "ITC"]
+    assert {r["ticker"] for r in rows} == {"TCS.NS", "INFY.NS", "ITC.NS"} and len(rows) == 6
+    assert google.slept == [45, 90, 45]  # doubles while blocked, starts over after an answer
+    assert "skipping" not in caplog.text
+
+
+def test_fetch_google_news_waits_as_long_as_google_asks(google):
+    google.blocks = [{"Retry-After": "7"}, {"Retry-After": "0"}]
+    assert len(ingest_news.fetch_google_news(["TCS.NS"], pause_s=0)) == 2
+    assert google.slept == [7, 5]  # never a retry without a pause
+
+
+def test_fetch_google_news_gives_up_after_the_longest_total_wait(google, caplog):
+    google.blocks = [None] + [{}] * 50
+    rows = ingest_news.fetch_google_news(["TCS.NS", "INFY.NS", "ITC.NS"], pause_s=0, max_wait_s=300)
+    assert {r["ticker"] for r in rows} == {"TCS.NS"}  # what was fetched is kept
+    assert google.slept == [45, 90]
+    assert "skipping 2 tickers this run: INFY.NS, ITC.NS" in caplog.text
+
+
+def test_fetch_google_news_shuffles_a_copy_of_the_tickers(google, monkeypatch):
+    monkeypatch.setattr(ingest_news.random, "shuffle", lambda names: names.reverse())
+    tickers = ["TCS.NS", "INFY.NS"]
+    ingest_news.fetch_google_news(tickers, pause_s=0)
+    assert google.calls == ["INFY", "TCS"] and tickers == ["TCS.NS", "INFY.NS"]
 
 
 def test_an_article_fetched_for_two_tickers_is_kept_for_both(monkeypatch, tmp_path):

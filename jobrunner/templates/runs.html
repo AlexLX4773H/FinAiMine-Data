@@ -24,9 +24,16 @@
     <button class="btn btn-ghost btn-sm">Filter</button>
   </form>
 </div>
+{% set here = '/runs?job=' ~ job|urlencode ~ '&status=' ~ status ~ '&page=' ~ page %}
+<div id="runs-list">
+<div class="refresh-row">
+  <span class="muted small" role="status">{% if active_runs %}⟳ {{ active_runs }} running or waiting{% else %}Nothing is running{% endif %} · updated {{ now|time }} IST</span>
+  <a class="btn btn-ghost btn-sm" href="{{ here }}" hx-get="{{ here }}" hx-target="#runs-list" hx-select="#runs-list"
+     hx-swap="outerHTML">↻ Refresh</a>
+</div>
 <div class="card">
   <div class="table-scroll">
-  <table class="table" data-sortable>
+  <table id="runs-table" class="table" data-sortable>
     <thead><tr><th>Run</th><th>Job</th><th>Trigger</th><th>Queued</th><th title="IST">Started</th><th title="IST">Ended</th><th>Duration</th><th>Status</th></tr></thead>
     <tbody>
     {% for r in runs %}
@@ -50,5 +57,6 @@
 <div class="pager">
   {% if page > 1 %}<a class="btn btn-ghost btn-sm" href="/runs?job={{ job|urlencode }}&status={{ status }}&page={{ page - 1 }}">← Newer</a>{% endif %}
   {% if has_next %}<a class="btn btn-ghost btn-sm" href="/runs?job={{ job|urlencode }}&status={{ status }}&page={{ page + 1 }}">Older →</a>{% endif %}
+</div>
 </div>
 {% endblock %}

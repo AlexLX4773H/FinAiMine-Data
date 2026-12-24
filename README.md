@@ -51,8 +51,8 @@ This is a research tool, not financial advice.
 
 | Page | What it is for |
 |---|---|
-| **Jobs, Runs, Schedules** | Run ingestion, transforms, training, backups and maintenance by hand or on a timetable, with live logs |
-| **Pipelines** | Chain jobs and notebooks into one run |
+| **Jobs, Runs, Schedules** | Run ingestion, transforms, training, backups and maintenance by hand or on a timetable, with live logs. **Refresh** on Runs shows what is running now |
+| **Pipelines** | Chain jobs and notebooks into one run. Click a pipeline to see the jobs it runs, in order |
 | **Tables, SQL editor** | Browse table schemas and rows, and run read-only SQL |
 | **Notebooks** | JupyterLab with Spark ready to use |
 | **Config** | Choose what to collect and how far back, with version history |

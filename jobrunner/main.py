@@ -753,7 +753,8 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return render(request, "runs.html", active="/runs", runs=rows[:PAGE_SIZE], has_next=len(rows) > PAGE_SIZE,
                       page=page, job=job, job_title=targets.title_of(job, db, settings) if job else "",
                       job_listed=job in known, target_groups=groups, titles=titles, status=status,
-                      statuses=RUN_STATUSES)
+                      statuses=RUN_STATUSES, now=datetime.now(timezone.utc).isoformat(),
+                      active_runs=sum(len(db.list_runs(status=s, limit=PAGE_SIZE)) for s in ACTIVE_STATUSES))
 
     @app.get("/runs/{run_id}", dependencies=need("reader"))
     def run_page(request: Request, run_id: str, tab: str = "log"):
