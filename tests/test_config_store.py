@@ -40,7 +40,7 @@ def test_defaults_keep_todays_lists(cfg):
     assert len(u.stocks) == 51 and [i.ticker for i in u.indices] == ["^NSEI"]
     assert store.tracked_schemes(u) == ["120716", "119551", "102885", "122639", "118989", "125497", "120503",
                                         "107578"]
-    assert store.load("ingestion").backfill_years == 5
+    assert store.load("ingestion").backfill_years == 10
 
 
 def test_seed_takes_tracked_values_from_env_once(cfg):
@@ -148,7 +148,7 @@ def test_load_of_a_broken_file_names_the_file(cfg):
 
 
 def test_load_seeds_a_missing_file(cfg):
-    assert store.load("ingestion").backfill_years == 5
+    assert store.load("ingestion").backfill_years == 10
     assert (cfg / "ingestion.json").is_file()
 
 
@@ -160,17 +160,17 @@ def test_unknown_config_name_is_refused(cfg):
 def test_stale_save_writes_nothing(cfg):
     store.ensure_seeded(env={})
     text, tag = store.read_text("ingestion")
-    store.save_text("ingestion", text.replace('"backfill_years": 5', '"backfill_years": 10'), if_match=tag, who="ana")
+    store.save_text("ingestion", text.replace('"backfill_years": 10', '"backfill_years": 15'), if_match=tag, who="ana")
     with pytest.raises(store.StaleError):
         store.save_text("ingestion", text, if_match=tag, who="ben")
-    assert store.load("ingestion").backfill_years == 10
+    assert store.load("ingestion").backfill_years == 15
 
 
 def test_invalid_save_writes_nothing(cfg):
     store.ensure_seeded(env={})
     text, tag = store.read_text("ingestion")
     with pytest.raises(store.ConfigError):
-        store.save_text("ingestion", text.replace('"backfill_years": 5', '"backfill_years": 99'), if_match=tag,
+        store.save_text("ingestion", text.replace('"backfill_years": 10', '"backfill_years": 99'), if_match=tag,
                         who="ana")
     assert store.read_text("ingestion") == (text, tag)
     assert store.list_history("ingestion") == []
@@ -199,12 +199,12 @@ def test_history_keeps_the_20_newest(cfg):
 def test_history_holds_the_replaced_version_and_restores_it(cfg):
     store.ensure_seeded(env={})
     before, tag = store.read_text("ingestion")
-    store.save_text("ingestion", before.replace('"backfill_years": 5', '"backfill_years": 10'), if_match=tag,
+    store.save_text("ingestion", before.replace('"backfill_years": 10', '"backfill_years": 15'), if_match=tag,
                     who="ana")
     [entry] = store.list_history("ingestion")
     assert store.read_history("ingestion", entry.version) == before
     store.restore("ingestion", entry.version, who="ben")
-    assert store.load("ingestion").backfill_years == 5
+    assert store.load("ingestion").backfill_years == 10
     assert store.list_history("ingestion")[0].who == "restore-ben"
 
 

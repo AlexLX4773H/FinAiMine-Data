@@ -69,4 +69,4 @@ def resolve(db: Db, raw: str, now: Optional[datetime] = None) -> Optional[Curren
     last = datetime.fromisoformat(row.last_used_at) if row.last_used_at else None
     if last is None or now - last >= TOUCH_EVERY:
         db.touch_token(row.id, _iso(now))
-    return CurrentUser(name=f"token-{row.name}", role=row.role, from_env=False)
+    return CurrentUser(name=f"token-{row.name}", role=row.role, from_env=False, account_id=f"token:{row.id}")

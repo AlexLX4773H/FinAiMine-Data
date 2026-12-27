@@ -166,7 +166,7 @@ def test_builtin_pipeline_page_lists_its_jobs_in_order(logged_in):
     daily = logged_in.get("/pipelines/builtin/pipeline_daily").text
     order = _positions(daily, ["Prices (yfinance)", "Bhavcopy + delivery % (NSE)", "News (RSS + yfinance)",
                                "Fundamentals (yfinance)", "Mutual fund NAVs (mftool)", "Instrument lists (NSE, BSE, AMFI)",
-                               "Company logos (Wikidata, Wikipedia)", "Build Silver tables",
+                               "Company logos (Wikidata, Wikipedia, websites)", "Build Silver tables",
                                "Build Gold tables", "Data quality checks"])
     assert order == sorted(order)
     assert "10 steps, in this order" in daily and "Train models" not in daily

@@ -81,10 +81,12 @@ def test_new_and_known_tickers_get_their_own_windows(cfg, yahoo, upserts):
     store.save_state("prices", SourceState(source="prices", keys=dict(KNOWN_TCS)))
     ingest_prices.run_ingest_prices(tickers=["TCS.NS", "INFY.NS"], run_id="r1")
     calls = sorted((c["tickers"][0], c["start"], c["end"]) for c in yahoo.calls)
-    assert calls == [("INFY.NS", "2021-12-09", "2026-12-10"), ("TCS.NS", "2026-12-03", "2026-12-10")]
+    assert calls == [("INFY.NS", "2016-12-09", "2026-12-10"),
+                     ("TCS.NS", "2016-12-09", "2021-12-09"),
+                     ("TCS.NS", "2026-12-03", "2026-12-10")]
     keys = store.load_state("prices").keys
-    assert keys["TCS.NS"] == KeyRange(covered_from=date(2021, 12, 9), last_date=TODAY)
-    assert keys["INFY.NS"] == KeyRange(covered_from=date(2021, 12, 9), last_date=TODAY)
+    assert keys["TCS.NS"] == KeyRange(covered_from=date(2016, 12, 9), last_date=TODAY)
+    assert keys["INFY.NS"] == KeyRange(covered_from=date(2016, 12, 9), last_date=TODAY)
 
 
 def test_tracked_tickers_come_from_the_universe(cfg, yahoo, upserts):
@@ -119,7 +121,6 @@ def test_a_failed_upsert_changes_no_dates(cfg, yahoo, monkeypatch):
 
 def test_backfill_fetches_every_ticker_from_the_configured_start(cfg, yahoo, upserts):
     store.save_state("prices", SourceState(source="prices", keys=dict(KNOWN_TCS)))
-    _set("ingestion", '"backfill_years": 5', '"backfill_years": 10')
     ingest_prices.run_ingest_prices(tickers=["TCS.NS"], run_id="r1", backfill=True)
     assert [(c["start"], c["end"]) for c in yahoo.calls] == [("2016-12-09", "2026-12-10")]
 
@@ -141,13 +142,13 @@ def test_switched_off_prices_fetch_nothing(cfg, yahoo, upserts, caplog):
 
 def test_upgrade_bootstraps_from_bronze_instead_of_refetching(cfg, yahoo, upserts):
     from config import spark_config
-    # The old 5-year backfill ran months ago, so its first row is older than today's 5-year start.
+    # The old 10-year backfill ran months ago, so its first row is older than today's 10-year start.
     spark_config.write_delta_table(pd.DataFrame({"ticker": ["TCS.NS", "TCS.NS"],
-                                                 "date": ["2021-06-01", "2026-12-08"]}),
+                                                 "date": ["2016-06-01", "2026-12-08"]}),
                                    cfg.TABLE_PATHS["bronze_prices"])
     ingest_prices.run_ingest_prices(tickers=["TCS.NS"], run_id="r1")
     assert [(c["start"], c["end"]) for c in yahoo.calls] == [("2026-12-03", "2026-12-10")]
-    assert store.load_state("prices").keys["TCS.NS"].covered_from == date(2021, 6, 1)
+    assert store.load_state("prices").keys["TCS.NS"].covered_from == date(2016, 6, 1)
 
 
 # ------------------------------------------------------------------ mutual funds
@@ -173,8 +174,8 @@ def test_fund_history_is_fetched_for_its_window(cfg, upserts, monkeypatch):
     fake = FakeMftool()
     monkeypatch.setattr(ingest_mutual_funds, "_mftool", lambda: fake)
     ingest_mutual_funds.run_ingest_mutual_funds(scheme_codes=["120716"], run_id="r1")
-    assert fake.history_calls == [("120716", "09-12-2021", "09-12-2026")]   # mftool parses dd-mm-yyyy
-    assert store.load_state("mutual_funds").keys["120716"] == KeyRange(covered_from=date(2021, 12, 9),
+    assert fake.history_calls == [("120716", "09-12-2016", "09-12-2026")]   # mftool parses dd-mm-yyyy
+    assert store.load_state("mutual_funds").keys["120716"] == KeyRange(covered_from=date(2016, 12, 9),
                                                                          last_date=date(2026, 12, 8))
     assert sorted(upserts[0]["date"]) == ["2021-12-10", "2026-12-08"]
 
@@ -182,7 +183,6 @@ def test_fund_history_is_fetched_for_its_window(cfg, upserts, monkeypatch):
 def test_fund_history_failure_falls_back_to_the_quote_without_faking_a_backfill(cfg, upserts, monkeypatch):
     old = KeyRange(covered_from=date(2024, 1, 1), last_date=date(2026, 12, 1))
     store.save_state("mutual_funds", SourceState(source="mutual_funds", keys={"120716": old}))
-    _set("ingestion", '"backfill_years": 5', '"backfill_years": 10')
     fake = FakeMftool(history_fails={"120716"})
     monkeypatch.setattr(ingest_mutual_funds, "_mftool", lambda: fake)
     ingest_mutual_funds.run_ingest_mutual_funds(scheme_codes=["120716"], run_id="r1")

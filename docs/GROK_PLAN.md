@@ -98,7 +98,7 @@ Paths stay as they already are in `TABLE_PATHS`. Do **not** introduce `_in` suff
 
 | Table | Natural key | Notes |
 |-------|-------------|--------|
-| `bronze/prices` | `(ticker, date, source)` | Raw OHLCV; keep both `close` and `adj_close`. Include dividends/splits if present. `period` default 5y on first run, then incremental. |
+| `bronze/prices` | `(ticker, date, source)` | Raw OHLCV; keep both `close` and `adj_close`. Include dividends/splits if present. `period` default 10y on first run, then incremental. |
 | `bronze/bhavcopy` | `(symbol, series, bhav_date)` | Official NSE EOD + `delivery_qty`, `delivery_pct`. |
 | `bronze/news` | `(ticker, url)` else `(ticker, headline, published_at)` (one story fetched for several tickers keeps a row per ticker) | RSS first; yfinance news fallback. Store `published_at` UTC + `published_at_ist`. |
 | `bronze/fundamentals` | `(ticker, period, source)` | yfinance (income/balance/ratios). FMP optional later. |
@@ -137,7 +137,7 @@ Partition: `ticker` only, and only if it helps local reads. Do not partition tin
 
 Out of v1: Finnhub, Alpha Vantage, CoinGecko, SEC EDGAR, Screener scrape, broker APIs, FinBERT (optional later if VADER is too generic).
 
-First backfill: 5 years daily. Incremental: last 5–10 calendar days MERGE.
+First backfill: 10 years daily. Incremental: last 5–10 calendar days MERGE.
 
 ---
 

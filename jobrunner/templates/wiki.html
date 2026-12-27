@@ -51,6 +51,15 @@
     </div>
     {% if selected.path %}<p class="mono muted wiki-path">{{ selected.path }}</p>{% endif %}
     {% if selected.details %}<p>{{ selected.details }}</p>{% endif %}
+    {% if selected.sql_examples %}
+    <section class="wiki-examples">
+      <h3>SQL examples</h3>
+      {% for title, sql in selected.sql_examples %}
+      <p class="muted small">{{ title }}</p>
+      <pre class="log ddl-code">{{ sql }}</pre>
+      {% endfor %}
+    </section>
+    {% endif %}
     {% if selected.cron %}<p><strong>Schedule</strong> <code>{{ selected.cron }}</code></p>{% endif %}
     {% if selected.steps is defined %}
     <section>

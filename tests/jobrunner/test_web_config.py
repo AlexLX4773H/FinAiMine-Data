@@ -55,18 +55,18 @@ def test_page_shows_where_the_files_are_on_the_host(client_as):
 
 def test_contributor_saves_a_valid_edit(client_as):
     c = client_as("contributor")
-    new, tag = _edited("ingestion", '"backfill_years": 5', '"backfill_years": 10')
+    new, tag = _edited("ingestion", '"backfill_years": 10', '"backfill_years": 15')
     assert f'name="etag" value="{tag}"' in c.get("/config?tab=ingestion").text
     r = _post(c, "/config/ingestion", {"text": new, "etag": tag})
     assert r.status_code == 200 and SAVED in r.text
-    assert store.load("ingestion").backfill_years == 10
+    assert store.load("ingestion").backfill_years == 15
     assert store.list_history("ingestion")[0].who == "contributor1"
 
 
 def test_invalid_edit_is_not_saved_and_keeps_the_posted_text(client_as):
     c = client_as("contributor")
     before = store.read_text("ingestion")
-    bad, tag = _edited("ingestion", '"backfill_years": 5', '"backfill_years": 99')
+    bad, tag = _edited("ingestion", '"backfill_years": 10', '"backfill_years": 99')
     r = _post(c, "/config/ingestion", {"text": bad, "etag": tag})
     assert r.status_code == 400
     page = _text(r)
@@ -79,12 +79,12 @@ def test_stale_save_keeps_the_posted_text(client_as):
     c = client_as("contributor")
     theirs, old_tag = _edited("ingestion", '"overlap_days": 5', '"overlap_days": 6')
     store.save_text("ingestion", theirs, if_match=old_tag, who="someone")
-    mine = theirs.replace('"overlap_days": 6', '"overlap_days": 5').replace('"backfill_years": 5', '"backfill_years": 7')
+    mine = theirs.replace('"overlap_days": 6', '"overlap_days": 5').replace('"backfill_years": 10', '"backfill_years": 7')
     r = _post(c, "/config/ingestion", {"text": mine, "etag": old_tag})
     assert r.status_code == 409
     page = _text(r)
     assert STALE in page and '"backfill_years": 7' in page
-    assert store.load("ingestion").backfill_years == 5
+    assert store.load("ingestion").backfill_years == 10
 
 
 def test_validate_checks_without_saving(client_as):
@@ -116,7 +116,7 @@ def test_universe_tab_shows_counts_and_last_dates(client_as):
 
 def test_ingestion_and_scoring_summaries(client_as):
     c = client_as("reader")
-    assert "5 years" in c.get("/config?tab=ingestion").text
+    assert "10 years" in c.get("/config?tab=ingestion").text
     scoring = c.get("/config?tab=scoring").text
     assert "momentum" in scoring and "25%" in scoring
 
@@ -146,14 +146,14 @@ def test_reset_needs_a_windowed_source_and_a_key(client_as, fake_queue):
 
 def test_restore_puts_an_old_version_back(client_as):
     c = client_as("contributor")
-    newer, tag = _edited("ingestion", '"backfill_years": 5', '"backfill_years": 8')
+    newer, tag = _edited("ingestion", '"backfill_years": 10', '"backfill_years": 8')
     store.save_text("ingestion", newer, if_match=tag, who="someone")
     version = store.list_history("ingestion")[0].version
     view = c.get(f"/config/ingestion/history/{version}")
-    assert view.status_code == 200 and '"backfill_years": 5' in _text(view)
+    assert view.status_code == 200 and '"backfill_years": 10' in _text(view)
     r = _post(c, f"/config/ingestion/restore/{version}")
     assert r.status_code == 200 and "Restored" in r.text
-    assert store.load("ingestion").backfill_years == 5
+    assert store.load("ingestion").backfill_years == 10
     assert store.list_history("ingestion")[0].who == "restore-contributor1"
 
 
@@ -206,7 +206,7 @@ def test_app_start_creates_the_config_files(app):
 
 def test_saved_text_keeps_lf_line_endings(client_as):
     c = client_as("contributor")
-    new, tag = _edited("ingestion", '"backfill_years": 5', '"backfill_years": 6')
+    new, tag = _edited("ingestion", '"backfill_years": 10', '"backfill_years": 6')
     assert _post(c, "/config/ingestion", {"text": new.replace("\n", "\r\n"), "etag": tag}).status_code == 200
     assert b"\r\n" not in (store.root() / "ingestion.json").read_bytes()
 

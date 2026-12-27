@@ -32,7 +32,7 @@ TABLE_DOCS = {
     ),
     "bronze_bhavcopy": (
         "Official NSE end-of-day trade and delivery figures per symbol, series and session",
-        "Keeps NSE price and trade totals, delivery quantity and percentage, and ISIN.",
+        "Keeps NSE price and trade totals plus delivery quantity and percentage. ISINs are stored in bronze.instruments, not here.",
         ("source:nse_bhavcopy",), "ingest_bhavcopy",
     ),
     "bronze_news": (
@@ -52,7 +52,7 @@ TABLE_DOCS = {
     ),
     "bronze_instruments": (
         "Every listed stock, ETF and mutual fund, one row per official list and code",
-        "Keeps the exchange symbol or scheme code, name and ISIN from the NSE, BSE and AMFI lists. A list that can't be loaded keeps its rows from the last good load.",
+        "Keeps the exchange symbol or scheme code, name and ISIN from the NSE, BSE and AMFI lists. Use this table whenever you need an ISIN: join tracked tickers in price tables by symbol with source LIKE 'nse_%', and mutual funds by AMFI scheme_code with source = 'amfi'. A list that can't be loaded keeps its rows from the last good load.",
         ("source:instrument_lists",), "ingest_instruments",
     ),
     "silver_prices": (
@@ -76,9 +76,9 @@ TABLE_DOCS = {
         ("table:bronze_mutual_funds",), "transform_silver",
     ),
     "silver_company_logos": (
-        "Link to each tracked company's logo, one row per ticker",
-        "Matches companies by ISIN, NSE symbol or official website. Stores the link and the page it came from, never the image. A null link means no confirmed logo.",
-        ("source:wikimedia", "table:bronze_instruments"), "ingest_logos",
+        "Link to each tracked company's logo or ETF fund house icon, one row per ticker",
+        "Looks up Wikidata's logo image first, then the confirmed Wikipedia article's lead image, then a matching logo file used inside that article, and finally the official website icon (from Yahoo Finance, or the fund house site for ETFs). Stores the link and the page it came from, never the image. Stocks without a logo are checked on every run; found ones are rechecked after 30 days. A null link means no confirmed logo.",
+        ("source:wikimedia", "source:company_websites", "table:bronze_instruments"), "ingest_logos",
     ),
     "gold_sentiment_agg": (
         "Daily article counts and mean sentiment per ticker",
@@ -110,7 +110,8 @@ SOURCES = {
     "newsapi": ("NewsAPI", "Adds ticker-related articles when configured and available."),
     "fmp": ("Financial Modeling Prep", "Fundamentals are fetched from FMP when configured and available. The job falls back to yfinance."),
     "instrument_lists": ("NSE, BSE and AMFI lists", "Official lists of shares, trusts, ETFs and mutual fund schemes with their ISINs."),
-    "wikimedia": ("Wikidata and Wikipedia", "Supply links to company logos, matched by ISIN, NSE symbol or official website."),
+    "wikimedia": ("Wikidata and Wikipedia", "Supply links to company logos from Wikidata, article lead images, and logo files inside confirmed articles."),
+    "company_websites": ("Company and fund house websites", "Fallback source for logo icons when Wikidata and Wikipedia have no confirmed logo. Browsers load these links directly."),
     "amfi": ("AMFI NAVs via mftool", "AMFI supplies current and historical mutual fund NAVs for tracked schemes."),
 }
 
@@ -242,7 +243,13 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
     add("guide:warehouse", "Warehouse and data flow",
         "External feeds enter Bronze. Silver standardizes the data. Gold builds features, sentiment, predictions and a portfolio snapshot.",
         "Follow a table to its sources, schema, consumers and the workflows that read or update it. Backup tables are recovery mirrors. "
-        "Workflow links describe possible reads and writes. A specific run may skip work based on its parameters or available data.")
+        "Workflow links describe possible reads and writes. A specific run may skip work based on its parameters or available data. "
+        "New installs fetch 10 years of daily stock and fund history (backfill_years in ingestion.json). "
+        "ISINs for every NSE/BSE stock, ETF and AMFI fund live in bronze.instruments. "
+        "On the Runs page, Refresh sits beside the filters and updates both the list and the status next to the title. "
+        "On the Tables page, Preview, Schema, History and CREATE toggle open and closed. "
+        "Uploaded user portfolios are not warehouse tables: they are stored encrypted in the workspace SQLite database using a key only the web app holds "
+        "(JOBRUNNER_PORTFOLIO_KEY, or JOBRUNNER_SECRET_KEY when that is unset), owned by permanent account IDs and gated by a startup key check and cleanup check.")
     for key, (title, summary) in SOURCES.items():
         add(_id("source", key), title, summary)
         link("guide:warehouse", "External sources", _id("source", key))
@@ -261,10 +268,12 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
             flow(_id("table", original), entry_id)
         elif key == "operations_tracking_requests":
             summary = "Tracking requests from the dashboard, one row per account and Yahoo Finance symbol."
-            details = ("Data validates symbols via yfinance. Request IDs hide account names. A contributor or admin "
-                       "can enable, reject or hold requests in Tracking requests. Enabling updates universe.json for future "
-                       "ingestion. Rejected and on_hold are kept in review_status with a reviewed_at time, and enabling "
-                       "clears them. "
+            details = ("Data validates symbols via yfinance. Request IDs hide account names; when an account is deleted, "
+                       "its rows are re-keyed to random IDs so a recreated same-name account sees none while the anonymous "
+                       "request stays in the review queue. Workspace readers can still see requested symbols and timestamps. "
+                       "A contributor or admin can enable, reject or hold requests in Tracking requests. Enabling updates "
+                       "universe.json for future ingestion. Rejected and on_hold are kept in review_status with a reviewed_at "
+                       "time, and enabling clears them. "
                        "Configured status and UTC timestamps reflect the last configuration check. "
                        "Market pipelines do not populate or reset this table.")
             link(entry_id, "Sources", "source:yahoo_finance")
@@ -279,8 +288,28 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
             summary, details = "Configured Delta table", "The live schema is shown when the Delta log is readable."
         if key in API_READERS:
             details += " Platform uses this table for " + API_READERS[key].lower()
+        extra = {}
+        if key == "bronze_instruments":
+            extra["sql_examples"] = [
+                ("Join a tracked NSE stock or ETF to its ISIN:",
+                 "SELECT p.ticker, p.date, p.close, i.isin, i.name\n"
+                 "FROM silver.prices p\n"
+                 "JOIN bronze.instruments i\n"
+                 "  ON i.source LIKE 'nse_%' AND i.symbol = p.symbol\n"
+                 "WHERE p.ticker = 'RELIANCE.NS'\n"
+                 "ORDER BY p.date DESC\n"
+                 "LIMIT 10"),
+                ("Join mutual fund NAVs to their AMFI ISIN:",
+                 "SELECT f.scheme_code, f.date, f.nav, i.isin, i.isin_alt, i.name\n"
+                 "FROM silver.mutual_funds f\n"
+                 "JOIN bronze.instruments i\n"
+                 "  ON i.source = 'amfi' AND i.code = f.scheme_code\n"
+                 "ORDER BY f.date DESC\n"
+                 "LIMIT 10"),
+            ]
         add(entry_id, sql_name(key), summary, details, layer=layer, schema_status=schema_status, columns=columns,
-            open_url="/sql?" + urlencode({"q": f"SELECT * FROM {sql_name(key)} LIMIT 100"}), open_label="Open in SQL editor")
+            open_url="/sql?" + urlencode({"q": f"SELECT * FROM {sql_name(key)} LIMIT 100"}), open_label="Open in SQL editor",
+            **extra)
         link("guide:warehouse", layer.title() + " tables", entry_id)
 
     for layer in LAYERS:
@@ -425,6 +454,8 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         entry["links"] = {label: destinations for label, destinations in links.items() if destinations}
         text = [entry["title"], entry["summary"], entry["details"]]
         text.extend(entry[key] for key in ("path", "schema_status", "cron") if key in entry)
+        if entry.get("sql_examples"):
+            text.extend(f"{title}\n{sql}" for title, sql in entry["sql_examples"])
         if entry.get("columns"):
             text.append("Columns: " + ", ".join(f"{col['name']} {col['type']}" for col in entry["columns"]))
         text.extend(label + ": " + ", ".join(link["title"] for link in destinations)

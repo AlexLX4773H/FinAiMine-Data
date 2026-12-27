@@ -1,8 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Runs{% endblock %}
 {% block content %}
+{% set here = '/runs?job=' ~ job|urlencode ~ '&status=' ~ status ~ '&page=' ~ page %}
 <div class="page-head">
-  <h1>Runs</h1>
+  <div class="runs-title">
+    <h1>Runs</h1>
+    <span id="runs-status" class="muted small" role="status">{% if active_runs %}⟳ {{ active_runs }} running or waiting{% else %}Nothing is running{% endif %} · updated {{ now|time }} IST</span>
+  </div>
   <form class="filters" method="get" action="/runs">
     <label>Job
       <select name="job">
@@ -22,15 +26,11 @@
       </select>
     </label>
     <button class="btn btn-ghost btn-sm">Filter</button>
+    <a class="btn btn-ghost btn-sm" href="{{ here }}" hx-get="{{ here }}" hx-target="#runs-list"
+       hx-select="#runs-list" hx-select-oob="#runs-status" hx-swap="outerHTML">↻ Refresh</a>
   </form>
 </div>
-{% set here = '/runs?job=' ~ job|urlencode ~ '&status=' ~ status ~ '&page=' ~ page %}
 <div id="runs-list">
-<div class="refresh-row">
-  <span class="muted small" role="status">{% if active_runs %}⟳ {{ active_runs }} running or waiting{% else %}Nothing is running{% endif %} · updated {{ now|time }} IST</span>
-  <a class="btn btn-ghost btn-sm" href="{{ here }}" hx-get="{{ here }}" hx-target="#runs-list" hx-select="#runs-list"
-     hx-swap="outerHTML">↻ Refresh</a>
-</div>
 <div class="card">
   <div class="table-scroll">
   <table id="runs-table" class="table" data-sortable>

@@ -199,7 +199,7 @@ class Sources(_Strict):
 
 
 class Ingestion(_Versioned):
-    backfill_years: int = Field(5, ge=1, le=20)
+    backfill_years: int = Field(10, ge=1, le=20)
     overlap_days: int = Field(5, ge=0, le=30)
     sources: Sources = Field(default_factory=Sources)
 

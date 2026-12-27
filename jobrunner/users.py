@@ -16,6 +16,7 @@ from .db import (
     AccessRequestRow,
     DailySignupLimitError,
     Db,
+    ENV_ADMIN_ACCOUNT_ID,
     EmailRequiredError,
     InvalidRoleRequestError,
     NoSuchUserError,
@@ -23,8 +24,10 @@ from .db import (
     PendingRequestExistsError,
     StaleAccountError,
     StaleRequestError,
+    TrackingDetachError,
     UserRecord,
     UsernameTakenError,
+    new_account_id,
 )
 from .passwords import (
     PASSWORD_RULES_MSG,
@@ -106,6 +109,8 @@ __all__ = [
     "EmailRequiredError",
     "InvalidRoleRequestError",
     "StaleRequestError",
+    "TrackingDetachError",
+    "ENV_ADMIN_ACCOUNT_ID",
     "CurrentUser",
     "Users",
     "check_password_rules",
@@ -122,6 +127,7 @@ class CurrentUser:
     name: str
     role: str
     from_env: bool  # the admin, whose password lives in .env
+    account_id: str  # opaque permanent id (32 hex for stored accounts, ENV_ADMIN_ACCOUNT_ID for .env admin)
 
     def can(self, role: str) -> bool:
         """True if this user's role is at least `role`."""
@@ -194,7 +200,7 @@ class Users:
             self._warn_if_shadowing(name)
             verify_password(password, _dummy_hash())
             if hmac.compare_digest(password.encode(), self._settings.password.encode()):
-                return CurrentUser(name, "admin", True), self._admin_epoch(name)
+                return CurrentUser(name, "admin", True, ENV_ADMIN_ACCOUNT_ID), self._admin_epoch(name)
             return None
         rec = self._db.get_user(name) if name else None
         matches = verify_password(password, rec.password_hash if rec else _dummy_hash())
@@ -213,7 +219,7 @@ class Users:
                     self._notify_change()
         # A plain login updates only last_login_at (never signals a Delta mirror commit).
         self._db.update_user(name, last_login_at=self._iso())
-        return CurrentUser(name, rec.role, False), str(rec.session_epoch)
+        return CurrentUser(name, rec.role, False, rec.account_id), str(rec.session_epoch)
 
     def authenticate(self, username: str, password: str) -> Optional[CurrentUser]:
         """The user for a correct login, else None. Always one password check, whatever the username."""
@@ -272,11 +278,15 @@ class Users:
         if self._now() - iat > SESSION_MAX_AGE_S:
             return None
         if name == self._settings.username:
-            return CurrentUser(name, "admin", True) if hmac.compare_digest(epoch, self._admin_epoch(name)) else None
+            return (
+                CurrentUser(name, "admin", True, ENV_ADMIN_ACCOUNT_ID)
+                if hmac.compare_digest(epoch, self._admin_epoch(name))
+                else None
+            )
         rec = self._db.get_user(name)
         if rec is None or rec.disabled or epoch != str(rec.session_epoch):
             return None
-        return CurrentUser(name, rec.role, False)
+        return CurrentUser(name, rec.role, False, rec.account_id)
 
     def _admin_epoch(self, name: str) -> str:
         """Changes when the .env password (or secret key) does, which ends the admin's sessions."""
@@ -308,10 +318,10 @@ class Users:
         rec = UserRecord(
             username=name, role=role, password_hash=hash_password(password), disabled=False,
             session_epoch=_new_epoch(), created_at=stamp, updated_at=stamp,
-            email=cleaned_email, created_via="admin",
+            email=cleaned_email, created_via="admin", account_id=new_account_id(),
         )
         try:
-            self._db.insert_user(rec, lift_reservation=True)
+            self._db.insert_user(rec, lift_reservation=True, admin_username=self._settings.username)
         except sqlite3.IntegrityError:
             raise ValueError(USERNAME_TAKEN_MSG) from None
         self._notify_change()
@@ -332,17 +342,18 @@ class Users:
             raise DailySignupLimitError(SIGNUP_FULL_MSG)
         stamp = self._iso()
         epoch = _new_epoch()
+        account_id = new_account_id()
         rec = UserRecord(
             username=name, role="viewer", password_hash=hash_password(password), disabled=False,
             session_epoch=epoch, created_at=stamp, updated_at=stamp,
-            email=cleaned_email, created_via="signup",
+            email=cleaned_email, created_via="signup", account_id=account_id,
         )
         try:
             self._db.create_signup_user(rec, utc_date, self._settings.signup_daily_limit)
         except UsernameTakenError:
             raise ValueError(USERNAME_TAKEN_MSG) from None
         self._notify_change()
-        return CurrentUser(name, "viewer", False), str(epoch)
+        return CurrentUser(name, "viewer", False, account_id), str(epoch)
 
     def set_role(self, username: str, role: str) -> None:
         if role not in DB_ROLES:
@@ -409,7 +420,7 @@ class Users:
 
     def delete(self, username: str) -> None:
         name = self._existing(username).username
-        self._db.delete_user(name)
+        self._db.delete_user(name, admin_username=self._settings.username)
         self._notify_change()
 
     # ---------------------------------------------------------------- profile and access requests

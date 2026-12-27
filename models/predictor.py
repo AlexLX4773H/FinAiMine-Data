@@ -15,7 +15,7 @@ MODEL_VERSION = "v2.0-return-gb"
 
 # Features that only exist for recent days (news ~7 days, NSE delivery % ~15 sessions).
 # Missing means "no news / no bhavcopy that day": filled with 0, never used to drop rows,
-# or the 5 years of price history would shrink to the last few days.
+# or the 10 years of price history would shrink to the last few days.
 SPARSE_FEATURES = ("avg_sentiment", "delivery_spike", "news_present")
 
 

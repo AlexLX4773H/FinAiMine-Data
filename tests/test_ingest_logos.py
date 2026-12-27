@@ -134,6 +134,7 @@ def job(load_settings, tmp_path, monkeypatch):
 
 
 def test_the_job_stores_links_skips_fresh_ones_and_keeps_them_through_an_outage(job, wiki, monkeypatch):
+    monkeypatch.setattr(il, "website_icon", lambda url: None)
     wiki.bindings = [_binding("isin", "INE002A01018", "Q1", logo="A.svg")]
     il.run_ingest_logos("r1")
     table = job()
@@ -142,10 +143,10 @@ def test_the_job_stores_links_skips_fresh_ones_and_keeps_them_through_an_outage(
     assert table.loc["C.NS", "logo_url"] == "https://example.com/c.png"
     asked = len(wiki.calls)
     il.run_ingest_logos("r2")
-    assert len(wiki.calls) == asked  # nothing is due yet
+    assert len(wiki.calls) > asked  # B.NS has no logo yet, so it is checked again on every run
+    assert job().loc["A.NS", "_run_id"] == "r1"  # A.NS already has a logo and stays fresh for 30 days
 
     monkeypatch.setattr(il, "RECHECK_FOUND_DAYS", -1)
-    monkeypatch.setattr(il, "RECHECK_MISSING_DAYS", -1)
 
     def down(url, params):
         raise requests.ConnectionError("down")
@@ -154,6 +155,206 @@ def test_the_job_stores_links_skips_fresh_ones_and_keeps_them_through_an_outage(
     il.run_ingest_logos("r3")
     assert job().loc["A.NS", "logo_url"] == COMMONS % ("A.svg", "A.svg") and job().loc["A.NS", "_run_id"] == "r1"
     assert store.load_state("logos").last_attempt.no_data == ["A.NS", "B.NS"]
+
+
+def test_missing_logo_is_rechecked_on_every_run_while_found_waits_30_days(job, wiki, monkeypatch):
+    wiki.bindings = [_binding("isin", "INE002A01018", "Q1", logo="A.svg")]
+    monkeypatch.setattr(il, "website_icon", lambda url: None)
+    il.run_ingest_logos("r1")
+    # Run again immediately: A.NS already has a logo so it is skipped, B.NS has none so it is retried.
+    asked = []
+
+    def track(url, params):
+        asked.append((url, params))
+        return wiki(url, params)
+
+    monkeypatch.setattr(il, "_get_json", track)
+    wiki.bindings = [_binding("isin", "INE101A01026", "Q2", logo="B.svg")]
+    il.run_ingest_logos("r2")
+    table = job()
+    assert table.loc["A.NS", "_run_id"] == "r1"
+    assert table.loc["B.NS", "logo_url"] == COMMONS % ("B.svg", "B.svg")
+    assert table.loc["B.NS", "_run_id"] == "r2"
+    assert any("INE101A01026" in str(p) for _, p in asked)
+    assert not any("INE002A01018" in str(p) for _, p in asked)
+
+
+def test_companies_by_name_strips_leading_the(wiki):
+    wiki.pages = {"Federal Bank": ("Q2044983", "Federal_bank_head_office_aluva.JPG")}
+    wiki.sites = {"Q2044983": ["https://www.federal.bank.in/"]}
+    got = il.companies_by_name(
+        {"FEDERALBNK.NS": "The Federal Bank Limited"},
+        website_for=lambda t: "https://www.federal.bank.in",
+    )
+    assert got == {"FEDERALBNK.NS": {"item": "Q2044983", "logo": None, "title": "Federal Bank"}}
+
+
+def test_article_image_fallback_picks_logo_with_distinctive_word(wiki, monkeypatch):
+    wiki.bindings = [_binding("isin", "INE171A01029", "Q2044983", page="Federal_Bank")]
+    wiki.pages = {"Federal Bank": ("Q2044983", "Federal_bank_head_office_aluva.JPG")}
+    monkeypatch.setattr(il, "wikipedia_article_images", lambda titles: {
+        "Federal Bank": [
+            "File:Commons-logo.svg",
+            "File:Edit-icon-logo.svg",
+            "File:Bank_logo_generic.svg",
+            "File:Federal bank.logo.svg",
+            "File:Federal_bank_office.jpg",
+        ]
+    })
+    monkeypatch.setattr(il, "wikipedia_images", lambda files: {
+        "Federal bank.logo.svg": "https://upload.wikimedia.org/wikipedia/en/thumb/a/ab/Federal_bank.logo.svg/250px-Federal_bank.logo.svg.png"
+    })
+    monkeypatch.setattr(il, "website_icon", lambda url: pytest.fail("should not fall back to website"))
+    row = il.find_logos({"FEDERALBNK.NS": _stock("INE171A01029", "FEDERALBNK", "The Federal Bank Limited")})["FEDERALBNK.NS"]
+    assert row["logo_source"] == "wikipedia"
+    assert row["logo_url"].endswith("Federal_bank.logo.svg.png")
+    assert row["source_page"] == "https://en.wikipedia.org/wiki/Federal_Bank"
+
+
+def test_pick_article_logo_ignores_icons_and_other_companies():
+    assert il.pick_article_logo(
+        ["File:Commons-logo.svg", "File:Zomato_logo.svg", "File:Eternal_headquarters.jpg"],
+        "ETERNAL LIMITED", "Eternal Limited",
+    ) is None
+    assert il.pick_article_logo(
+        ["File:Executive_logo.svg", "File:Solution_logo.png"],
+        "UTI Asset Management Company Limited", "UTI Asset Management",
+    ) is None
+    assert il.pick_article_logo(
+        ["File:Eternal_old_logo.png", "File:Eternal logo.png"],
+        "ETERNAL LIMITED", "Eternal Limited",
+    ) == "Eternal logo.png"
+    assert il.pick_article_logo(
+        ["File:Federal_bank_logo.png", "File:Federal bank.logo.svg"],
+        "The Federal Bank Limited", "Federal Bank",
+    ) == "Federal bank.logo.svg"
+
+
+def test_choose_icon_candidates_priority_and_small_fallback():
+    html = """
+    <html><head>
+      <link rel="icon" sizes="16x16" href="/tiny.png">
+      <link rel="icon" sizes="32x32" href="/small.png">
+      <link rel="icon" type="image/svg+xml" href="/mark.svg">
+      <link rel="icon" sizes="192x192" href="/big.png">
+      <link rel="apple-touch-icon" sizes="180x180" href="/apple.png">
+      <link rel="icon" href="data:image/png;base64,AAAA">
+      <link rel="icon" href="http://insecure.example.com/bad.png">
+    </head></html>
+    """
+    cands = il.choose_icon_candidates(html, "https://example.com/")
+    assert cands == [
+        "https://example.com/apple.png",
+        "https://example.com/mark.svg",
+        "https://example.com/big.png",
+        "https://example.com/small.png",
+        "https://example.com/tiny.png",
+    ]
+    # Only small icons declared -> tries /apple-touch-icon.png before the small ones.
+    small_html = '<link rel="icon" sizes="32x32" href="/small.png"><link rel="icon" sizes="16x16" href="/tiny.png">'
+    assert il.choose_icon_candidates(small_html, "https://example.com/home") == [
+        "https://example.com/apple-touch-icon.png",
+        "https://example.com/small.png",
+        "https://example.com/tiny.png",
+    ]
+    # None declared -> tries /apple-touch-icon.png.
+    assert il.choose_icon_candidates("<html></html>", "https://example.com/") == [
+        "https://example.com/apple-touch-icon.png",
+    ]
+
+
+@pytest.mark.parametrize("url,ip,expected", [
+    ("https://example.com/", "93.184.216.34", True),
+    ("http://example.com/", "93.184.216.34", False),
+    ("https://127.0.0.1/", "127.0.0.1", False),
+    ("https://[::1]/", "::1", False),
+    ("https://localhost/", "127.0.0.1", False),
+    ("https://router.local/", "192.168.1.1", False),
+    ("https://secret.internal/", "93.184.216.34", False),
+    ("https://evil.example/", "10.0.0.5", False),
+    ("https://evil.example/", "169.254.169.254", False),
+    ("https://evil.example/", "192.168.1.10", False),
+    ("https://evil.example/", "100.64.0.1", False),
+    ("https://user:pass@example.com/", "93.184.216.34", False),
+    ("https://example.com:8443/", "93.184.216.34", False),
+])
+def test_is_safe_public_https(monkeypatch, url, ip, expected):
+    monkeypatch.setattr(il.socket, "getaddrinfo", lambda host, port, type=0: [(2, 1, 6, "", (ip, 443))])
+    assert il.is_safe_public_https(url) is expected
+
+
+class _FakeResp:
+    def __init__(self, status, headers=None, body=b""):
+        self.status_code = status
+        self.headers = headers or {}
+        self._body = body
+        self.closed = False
+
+    def iter_content(self, chunk_size=4096):
+        for i in range(0, len(self._body), chunk_size):
+            yield self._body[i:i + chunk_size]
+
+    def close(self):
+        self.closed = True
+
+
+def test_website_icon_checks_status_type_body_and_blocks_bad_redirects(monkeypatch):
+    monkeypatch.setattr(il, "is_safe_public_https", lambda u: u.startswith("https://good.example/"))
+
+    # Happy path with page size cap and image check.
+    def fake_get(url, headers=None, timeout=None, allow_redirects=False, stream=False):
+        assert allow_redirects is False and stream is True
+        if url == "https://good.example/":
+            html = b'<link rel="apple-touch-icon" href="/icon.png">'
+            return _FakeResp(200, {"Content-Type": "text/html"}, html)
+        if url == "https://good.example/icon.png":
+            return _FakeResp(200, {"Content-Type": "image/png; charset=binary"}, b"\x89PNG")
+        return _FakeResp(404, {"Content-Type": "text/html"}, b"nope")
+
+    monkeypatch.setattr(il.requests, "get", fake_get)
+    assert il.website_icon("https://good.example/") == ("https://good.example/icon.png", "https://good.example/")
+
+    # Rejects redirect to private host / http.
+    def bad_redirect(url, **kw):
+        return _FakeResp(302, {"Location": "http://127.0.0.1/secret"})
+
+    monkeypatch.setattr(il.requests, "get", bad_redirect)
+    assert il.website_icon("https://good.example/") is None
+
+    # Rejects text/html or empty body on icon URL.
+    for hdrs, body in (({"Content-Type": "text/html"}, b"<html>"), ({"Content-Type": "image/png"}, b"")):
+        def bad_icon(url, _hdrs=hdrs, _body=body, **kw):
+            if url == "https://good.example/":
+                return _FakeResp(200, {"Content-Type": "text/html"}, b'<link rel="icon" href="/icon.png">')
+            return _FakeResp(200, _hdrs, _body)
+
+        monkeypatch.setattr(il.requests, "get", bad_icon)
+        assert il.website_icon("https://good.example/") is None
+
+
+def test_etf_fund_house_mapping_and_per_run_caching(wiki, monkeypatch):
+    assert il.fund_house_site("NIPINDETFGOLDBEES") == "https://mf.nipponindiaim.com/"
+    assert il.fund_house_site("NIPPONAMC-SILVERBEES") == "https://mf.nipponindiaim.com/"
+    assert il.fund_house_site("GROWWAMC - GROWWGOLD") == "https://growwmf.in/"
+    assert il.fund_house_site("KOTAKMAMC-KOTAKSILVE") == "https://www.kotakmf.com/"
+    assert il.fund_house_site("UTI Asset Management Company Limited") is None
+
+    calls = []
+
+    def fake_site(url):
+        calls.append(url)
+        return (url + "favicon.ico", url)
+
+    monkeypatch.setattr(il, "website_icon", fake_site)
+    rows = il.find_logos({
+        "GOLDBEES.NS": _stock(None, "GOLDBEES", "NIPINDETFGOLDBEES"),
+        "SILVERBEES.NS": _stock(None, "SILVERBEES", "NIPPONAMC-SILVERBEES"),
+        "GROWWGOLD.NS": _stock(None, "GROWWGOLD", "GROWWAMC - GROWWGOLD"),
+    })
+    assert calls == ["https://mf.nipponindiaim.com/", "https://growwmf.in/"]
+    assert rows["GOLDBEES.NS"]["logo_source"] == "website"
+    assert rows["SILVERBEES.NS"]["logo_url"] == "https://mf.nipponindiaim.com/favicon.ico"
+    assert rows["GROWWGOLD.NS"]["logo_url"] == "https://growwmf.in/favicon.ico"
 
 
 def test_the_switch_in_ingestion_json_turns_logos_off(job, wiki):

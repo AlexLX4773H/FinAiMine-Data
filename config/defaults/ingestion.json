@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "backfill_years": 5,
+  "backfill_years": 10,
   "overlap_days": 5,
   "sources": {
     "prices": {

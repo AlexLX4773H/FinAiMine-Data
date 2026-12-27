@@ -14,6 +14,7 @@ from pydantic import BaseModel, ValidationError
 
 from jobrunner.host_policy import is_data_host, is_public_host
 from jobrunner.ui_session import (
+    EXPECTED_ACCOUNT_HEADER,
     EXPECTED_USER_HEADER,
     SCOPE_UI,
     SESSION_SCOPE_HEADER,
@@ -322,6 +323,24 @@ def check_expected_user(request: Request) -> None:
     expected = raw.strip().lower()
     if user is None or not expected or expected != user.name.lower():
         raise HTTPException(status_code=412, detail=STALE_ACCOUNT_MSG)
+
+
+def check_expected_account(request: Request, *, required: bool = False) -> None:
+    """Reject stale-tab requests when ``X-FinAiMine-Expected-Account`` is missing (if required) or mismatches."""
+    raw = request.headers.get(EXPECTED_ACCOUNT_HEADER)
+    if raw is None:
+        if required:
+            raise HTTPException(status_code=412, detail=STALE_ACCOUNT_MSG)
+        return
+    user = getattr(request.state, "user", None)
+    expected = raw.strip()
+    if user is None or not expected or not hmac.compare_digest(expected, user.account_id):
+        raise HTTPException(status_code=412, detail=STALE_ACCOUNT_MSG)
+
+
+def require_strict_account(request: Request) -> None:
+    """Require ``X-FinAiMine-Expected-Account`` equal to the session's permanent account_id (else 412)."""
+    check_expected_account(request, required=True)
 
 
 def require_strict_ui_scope_and_user(request: Request) -> None:

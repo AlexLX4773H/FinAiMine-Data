@@ -13,7 +13,7 @@ CASA = yaml.safe_load((ROOT / "deploy/casaos/casaos-app.yml").read_text(encoding
 ALWAYS_ON = ["spark-master", "spark-worker", "spark-history", "finaimine-jobs", "finaimine-workspace"]
 VOLUMES = ["/DATA/FinAiMine/delta_warehouse:/data/delta_warehouse", "/DATA/AppData/finaimine:/data/state",
            "/DATA/FinAiMine/notebooks:/data/notebooks", "/DATA/FinAiMine/config:/data/config"]
-SECRETS = ("JOBRUNNER_USERNAME", "JOBRUNNER_PASSWORD", "JOBRUNNER_SECRET_KEY")
+SECRETS = ("JOBRUNNER_USERNAME", "JOBRUNNER_PASSWORD", "JOBRUNNER_SECRET_KEY", "JOBRUNNER_PORTFOLIO_KEY")
 
 
 def _same_command(main_cmd, casa_cmd):
@@ -73,6 +73,7 @@ def test_casaos_app_opens_the_job_app():
 def test_casaos_template_ships_no_password():
     env = CASA["services"]["finaimine-jobs"]["environment"]
     assert env["JOBRUNNER_PASSWORD"] == "" and env["JOBRUNNER_SECRET_KEY"] == ""
+    assert env["JOBRUNNER_PORTFOLIO_KEY"] == ""
     # Only finaimine-jobs holds the login secrets; the workspace no longer has the password.
     assert "JOBRUNNER_PASSWORD" not in CASA["services"]["finaimine-workspace"]["environment"]
 
@@ -84,6 +85,7 @@ def test_compose_gives_the_login_secrets_to_finaimine_jobs_only():
             assert env["JOBRUNNER_USERNAME"] == "${JOBRUNNER_USERNAME:-admin}"
             assert env["JOBRUNNER_PASSWORD"] == "${JOBRUNNER_PASSWORD:-}"
             assert env["JOBRUNNER_SECRET_KEY"] == "${JOBRUNNER_SECRET_KEY:-}"
+            assert env["JOBRUNNER_PORTFOLIO_KEY"] == "${JOBRUNNER_PORTFOLIO_KEY:-}"
         else:
             # env_file: .env hands every service the secrets; a blank here overrides them.
             assert all(env.get(k) == "" for k in SECRETS), name
@@ -95,6 +97,7 @@ def test_casaos_lists_login_settings_on_finaimine_jobs_only():
         if name == "finaimine-jobs":
             assert env["JOBRUNNER_USERNAME"] == "admin"
             assert env["JOBRUNNER_PASSWORD"] == "" and env["JOBRUNNER_SECRET_KEY"] == ""
+            assert env["JOBRUNNER_PORTFOLIO_KEY"] == ""
         else:
             assert not set(SECRETS) & set(env), name
 
@@ -182,6 +185,7 @@ def test_env_templates_have_the_admin_username():
         env = _dotenv(ROOT / "deploy/casaos" / template)
         assert env["JOBRUNNER_USERNAME"] == "admin", template
         assert env["JOBRUNNER_PASSWORD"] == "", template
+        assert env["JOBRUNNER_PORTFOLIO_KEY"] == "", template
 
 
 def test_entrypoint_drops_root_with_app_home():

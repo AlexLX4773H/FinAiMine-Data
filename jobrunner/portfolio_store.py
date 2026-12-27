@@ -1,15 +1,23 @@
-"""Each person's uploaded portfolios, in the job database (never in the warehouse, the SQL editor or the wiki).
+"""Each person's uploaded portfolios, sealed in the job database (never in the warehouse, the SQL editor or the wiki).
 
 A portfolio belongs to one account and every call names that account: there is no way to ask for somebody else's.
+Names, holdings and counts are stored inside an AES-256-GCM blob bound to the owner and portfolio id.
 Holdings are replaced as a whole. The uploaded file itself is never sent to this service.
 """
 
 import sqlite3
 import uuid
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from jobrunner.db import Db, StaleAccountError, utc_now_iso
+from jobrunner.db import (
+    PORTFOLIO_META_CLEANUP,
+    PORTFOLIO_META_KEY_CHECK,
+    Db,
+    StaleAccountError,
+    utc_now_iso,
+)
+from jobrunner.portfolio_seal import PortfolioSealer, PortfolioUnreadable
 from jobrunner.users import CurrentUser
 
 MAX_PORTFOLIOS = 10
@@ -30,6 +38,10 @@ class PortfolioLimit(Exception):
 
 class PortfolioChanged(Exception):
     """The portfolio was edited elsewhere since the caller read it."""
+
+
+class PortfolioCleanupPending(Exception):
+    """A legacy portfolio migration has not finished scrubbing disk and WAL yet."""
 
 
 @dataclass(frozen=True)
@@ -53,107 +65,188 @@ class PortfolioRow:
 
 
 def owner_of(user: CurrentUser) -> str:
-    """The .env admin isn't a stored account, so an account that later takes the same name must not match it."""
-    return f"{'admin' if user.from_env else 'user'}:{user.name}"
+    """Use permanent account_id so a recreated account with the same name never matches an old owner."""
+    if not user.account_id:
+        raise ValueError("Missing account_id.")
+    return f"{'admin' if user.from_env else 'user'}:{user.account_id}"
+
+
+def _holding_dict(holding: Holding) -> Dict[str, Any]:
+    return {
+        "key": holding.key,
+        "kind": holding.kind,
+        "name": holding.name,
+        "ticker": holding.ticker,
+        "scheme_code": holding.scheme_code,
+        "quantity": float(holding.quantity),
+        "cost": None if holding.cost is None else float(holding.cost),
+    }
+
+
+def _holding_from(raw: Dict[str, Any]) -> Holding:
+    return Holding(
+        raw["key"], raw["kind"], raw["name"], raw["ticker"], raw["scheme_code"], raw["quantity"], raw["cost"]
+    )
 
 
 class PortfolioStore:
-    def __init__(self, db: Db) -> None:
+    def __init__(self, db: Db, sealer: PortfolioSealer) -> None:
         self._db = db
+        self._sealer = sealer
+
+    @property
+    def key_env(self) -> str:
+        return self._sealer.key_env
 
     def list(self, user: CurrentUser) -> List[PortfolioRow]:
+        owner = owner_of(user)
         with self._db._conn() as conn:
+            self._check_ready(conn)
             rows = conn.execute(
-                "SELECT p.id, p.name, p.version, p.updated_at, COUNT(h.instrument_key) AS holdings FROM portfolios p "
-                "LEFT JOIN portfolio_holdings h ON h.portfolio_id = p.id WHERE p.owner = ? "
-                "GROUP BY p.id ORDER BY p.created_at, p.id", (owner_of(user),)).fetchall()
-        return [PortfolioRow(r["id"], r["name"], r["version"], r["holdings"], r["updated_at"]) for r in rows]
+                "SELECT id, owner, name_mac, version, created_at, updated_at, sealed "
+                "FROM portfolios_sealed WHERE owner = ? ORDER BY created_at, id",
+                (owner,),
+            ).fetchall()
+        out: List[PortfolioRow] = []
+        for row in rows:
+            name, holdings = self._open(owner, row)
+            out.append(PortfolioRow(row["id"], name, row["version"], len(holdings), row["updated_at"]))
+        return out
 
     def holdings(self, user: CurrentUser, portfolio_id: Optional[str] = None) -> List[Holding]:
         """One portfolio's holdings, or every portfolio's added up. Raises PortfolioNotFound for an unknown id."""
+        owner = owner_of(user)
         with self._db._conn() as conn:
+            self._check_ready(conn)
             if portfolio_id is not None:
-                self._get(conn, user, portfolio_id)
+                row = self._get(conn, owner, portfolio_id)
+                _, items = self._open(owner, row)
+                return sorted(items, key=lambda h: (h.name, h.key))
             rows = conn.execute(
-                "SELECT h.* FROM portfolio_holdings h JOIN portfolios p ON p.id = h.portfolio_id "
-                "WHERE p.owner = ? AND (? IS NULL OR p.id = ?) ORDER BY h.name, h.instrument_key",
-                (owner_of(user), portfolio_id, portfolio_id)).fetchall()
+                "SELECT id, owner, name_mac, version, created_at, updated_at, sealed "
+                "FROM portfolios_sealed WHERE owner = ? ORDER BY created_at, id",
+                (owner,),
+            ).fetchall()
         merged: Dict[str, Holding] = {}
-        for r in rows:
-            old = merged.get(r["instrument_key"])
-            quantity, cost = r["quantity"], r["cost"]
-            if old is not None:
-                quantity += old.quantity
-                cost = None if cost is None or old.cost is None else cost + old.cost
-            merged[r["instrument_key"]] = Holding(r["instrument_key"], r["kind"], r["name"], r["ticker"],
-                                                  r["scheme_code"], quantity, cost)
-        return list(merged.values())
+        for row in rows:
+            _, items = self._open(owner, row)
+            for item in items:
+                old = merged.get(item.key)
+                quantity, cost = item.quantity, item.cost
+                if old is not None:
+                    quantity += old.quantity
+                    cost = None if cost is None or old.cost is None else cost + old.cost
+                merged[item.key] = Holding(item.key, item.kind, item.name, item.ticker, item.scheme_code, quantity, cost)
+        return sorted(merged.values(), key=lambda h: (h.name, h.key))
 
     def create(self, user: CurrentUser, name: str, holdings: Sequence[Holding]) -> PortfolioRow:
+        owner = owner_of(user)
         now, portfolio_id = utc_now_iso(), str(uuid.uuid4())
+        encoded = [_holding_dict(h) for h in holdings]
+        name_mac, sealed = self._sealer.seal(owner, portfolio_id, name, encoded)
         with self._db._conn() as conn:
             self._begin(conn, user)
-            count = conn.execute("SELECT COUNT(*) FROM portfolios WHERE owner = ?", (owner_of(user),)).fetchone()[0]
+            count = conn.execute("SELECT COUNT(*) FROM portfolios_sealed WHERE owner = ?", (owner,)).fetchone()[0]
             if count >= MAX_PORTFOLIOS:
                 raise PortfolioLimit()
             try:
-                conn.execute("INSERT INTO portfolios (id, owner, name, name_key, version, created_at, updated_at) "
-                             "VALUES (?, ?, ?, ?, 1, ?, ?)",
-                             (portfolio_id, owner_of(user), name, name.casefold(), now, now))
+                conn.execute(
+                    "INSERT INTO portfolios_sealed (id, owner, name_mac, version, created_at, updated_at, sealed) "
+                    "VALUES (?, ?, ?, 1, ?, ?, ?)",
+                    (portfolio_id, owner, name_mac, now, now, sealed),
+                )
             except sqlite3.IntegrityError:
                 raise PortfolioNameTaken() from None
-            self._insert_holdings(conn, portfolio_id, holdings)
-        return PortfolioRow(portfolio_id, name, 1, len(holdings), now)
+        return PortfolioRow(portfolio_id, name, 1, len(encoded), now)
 
     def replace(self, user: CurrentUser, portfolio_id: str, version: int, holdings: Sequence[Holding]) -> PortfolioRow:
+        owner = owner_of(user)
         now = utc_now_iso()
+        encoded = [_holding_dict(h) for h in holdings]
         with self._db._conn() as conn:
             self._begin(conn, user)
-            row = self._get(conn, user, portfolio_id, version)
-            conn.execute("UPDATE portfolios SET version = version + 1, updated_at = ? WHERE id = ?", (now, portfolio_id))
-            conn.execute("DELETE FROM portfolio_holdings WHERE portfolio_id = ?", (portfolio_id,))
-            self._insert_holdings(conn, portfolio_id, holdings)
-        return PortfolioRow(portfolio_id, row["name"], version + 1, len(holdings), now)
+            row = self._get(conn, owner, portfolio_id, version)
+            name, _ = self._open(owner, row)
+            _, sealed = self._sealer.seal(owner, portfolio_id, name, encoded)
+            cur = conn.execute(
+                "UPDATE portfolios_sealed SET version = version + 1, updated_at = ?, sealed = ? "
+                "WHERE id = ? AND owner = ? AND version = ?",
+                (now, sealed, portfolio_id, owner, version),
+            )
+            if cur.rowcount != 1:
+                raise PortfolioChanged()
+        return PortfolioRow(portfolio_id, name, version + 1, len(encoded), now)
 
     def rename(self, user: CurrentUser, portfolio_id: str, version: int, name: str) -> int:
         """The new version."""
+        owner = owner_of(user)
+        now = utc_now_iso()
         with self._db._conn() as conn:
             self._begin(conn, user)
-            self._get(conn, user, portfolio_id, version)
+            row = self._get(conn, owner, portfolio_id, version)
+            _, items = self._open(owner, row)
+            name_mac, sealed = self._sealer.seal(owner, portfolio_id, name, [_holding_dict(h) for h in items])
             try:
-                conn.execute("UPDATE portfolios SET name = ?, name_key = ?, version = version + 1, updated_at = ? "
-                             "WHERE id = ?", (name, name.casefold(), utc_now_iso(), portfolio_id))
+                cur = conn.execute(
+                    "UPDATE portfolios_sealed SET name_mac = ?, version = version + 1, updated_at = ?, sealed = ? "
+                    "WHERE id = ? AND owner = ? AND version = ?",
+                    (name_mac, now, sealed, portfolio_id, owner, version),
+                )
             except sqlite3.IntegrityError:
                 raise PortfolioNameTaken() from None
+            if cur.rowcount != 1:
+                raise PortfolioChanged()
         return version + 1
 
     def delete(self, user: CurrentUser, portfolio_id: str, version: int) -> None:
+        owner = owner_of(user)
         with self._db._conn() as conn:
             self._begin(conn, user)
-            self._get(conn, user, portfolio_id, version)
-            conn.execute("DELETE FROM portfolios WHERE id = ?", (portfolio_id,))
+            row = self._get(conn, owner, portfolio_id, version)
+            self._open(owner, row)
+            cur = conn.execute(
+                "DELETE FROM portfolios_sealed WHERE id = ? AND owner = ? AND version = ?",
+                (portfolio_id, owner, version),
+            )
+            if cur.rowcount != 1:
+                raise PortfolioChanged()
 
-    @staticmethod
-    def _begin(conn: sqlite3.Connection, user: CurrentUser) -> None:
-        """Take the write lock, and refuse if the account was deleted after this request signed in."""
+    def _open(self, owner: str, row: sqlite3.Row) -> Tuple[str, List[Holding]]:
+        name, raw_holdings = self._sealer.open(
+            owner, row["id"], row["sealed"], expected_name_mac=row["name_mac"]
+        )
+        return name, [_holding_from(item) for item in raw_holdings]
+
+    def _check_ready(self, conn: sqlite3.Connection) -> None:
+        if conn.execute("SELECT 1 FROM portfolio_meta WHERE key = ?", (PORTFOLIO_META_CLEANUP,)).fetchone():
+            raise PortfolioCleanupPending()
+        meta = conn.execute("SELECT value FROM portfolio_meta WHERE key = ?", (PORTFOLIO_META_KEY_CHECK,)).fetchone()
+        if meta is not None:
+            if not self._sealer.verify_check(meta["value"]):
+                raise PortfolioUnreadable("Portfolio key check failed.")
+            return
+        count = conn.execute("SELECT COUNT(*) FROM portfolios_sealed").fetchone()[0]
+        if count > 0:
+            sample = conn.execute("SELECT id, owner, name_mac, sealed FROM portfolios_sealed LIMIT 1").fetchone()
+            self._sealer.open(sample["owner"], sample["id"], sample["sealed"], expected_name_mac=sample["name_mac"])
+
+    def _begin(self, conn: sqlite3.Connection, user: CurrentUser) -> None:
+        """Take the write lock, verify storage/key readiness, and refuse stale or disabled accounts."""
         conn.execute("BEGIN IMMEDIATE")
-        if not user.from_env and not conn.execute("SELECT 1 FROM users WHERE username = ?", (user.name,)).fetchone():
-            raise StaleAccountError()
+        self._check_ready(conn)
+        if not user.from_env:
+            self._db._require_active_account(conn, user.name, user.account_id)
 
     @staticmethod
-    def _get(conn: sqlite3.Connection, user: CurrentUser, portfolio_id: str,
+    def _get(conn: sqlite3.Connection, owner: str, portfolio_id: str,
              version: Optional[int] = None) -> sqlite3.Row:
-        row = conn.execute("SELECT * FROM portfolios WHERE id = ? AND owner = ?",
-                           (portfolio_id, owner_of(user))).fetchone()
+        row = conn.execute(
+            "SELECT id, owner, name_mac, version, created_at, updated_at, sealed "
+            "FROM portfolios_sealed WHERE id = ? AND owner = ?",
+            (portfolio_id, owner),
+        ).fetchone()
         if row is None:
             raise PortfolioNotFound()
         if version is not None and row["version"] != version:
             raise PortfolioChanged()
         return row
-
-    @staticmethod
-    def _insert_holdings(conn: sqlite3.Connection, portfolio_id: str, holdings: Sequence[Holding]) -> None:
-        conn.executemany(
-            "INSERT INTO portfolio_holdings (portfolio_id, instrument_key, kind, name, ticker, scheme_code, quantity, "
-            "cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            [(portfolio_id, h.key, h.kind, h.name, h.ticker, h.scheme_code, h.quantity, h.cost) for h in holdings])

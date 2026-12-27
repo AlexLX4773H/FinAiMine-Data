@@ -17,8 +17,13 @@ from starlette.concurrency import run_in_threadpool
 
 from config import store
 from config.store import ConfigError
-from jobrunner.auth import check_expected_user, origin_allowed as _auth_origin_allowed
-from jobrunner.db import Db, RequestedSymbol, TrackingRequestRow
+from jobrunner.auth import (
+    STALE_ACCOUNT_MSG,
+    check_expected_account,
+    check_expected_user,
+    origin_allowed as _auth_origin_allowed,
+)
+from jobrunner.db import Db, RequestedSymbol, StaleAccountError, TrackingRequestRow
 from jobrunner.ui_session import platform_session_scope, session_for_scope
 
 logger = logging.getLogger(__name__)
@@ -108,6 +113,7 @@ def _require_user(request: Request) -> None:
     request.state.auth = "session"
     request.state.session_scope = scope
     request.state.user = user
+    check_expected_account(request, required=False)
 
 
 _require_user.required_role = "viewer"  # type: ignore[attr-defined]  # read by test_web_roles.py
@@ -444,18 +450,43 @@ def workspace_requests(
     return rows, statuses, codes, snapshot.exists and snapshot.valid
 
 
-def tracking_states(db: Db, root: Path, username: str, symbols: Set[str]) -> Dict[str, str]:
+def tracking_states(
+    db: Db,
+    root: Path,
+    username: str,
+    symbols: Set[str],
+    *,
+    expected_account_id: Optional[str] = None,
+    from_env: bool = False,
+) -> Dict[str, str]:
     """Each symbol's state for one person: configured, their own request's status, or none. Writes nothing."""
     if not symbols:
+        if expected_account_id is not None:
+            db.require_active_account(username, expected_account_id, from_env=from_env)
         return {}
     snapshot = _load_universe_snapshot(root, include_history=False)
     if not (snapshot.exists and snapshot.valid):
+        if expected_account_id is not None:
+            db.require_active_account(username, expected_account_id, from_env=from_env)
         return dict.fromkeys(symbols, "unknown")
-    asked = {row.symbol: row.review_status or "pending" for row in db.list_tracking_requests(username)}
+    asked = {
+        row.symbol: row.review_status or "pending"
+        for row in db.list_tracking_requests(
+            username, expected_account_id=expected_account_id, from_env=from_env
+        )
+    }
     return {s: "configured" if s in snapshot.enabled_symbols else asked.get(s, "none") for s in symbols}
 
 
-def record_requests(db: Db, root: Path, username: str, items: List[Dict[str, str]]) -> Dict[str, Tuple[str, bool]]:
+def record_requests(
+    db: Db,
+    root: Path,
+    username: str,
+    items: List[Dict[str, str]],
+    *,
+    expected_account_id: Optional[str] = None,
+    from_env: bool = False,
+) -> Dict[str, Tuple[str, bool]]:
     """Request many symbols from the official lists at once: symbol -> (state, whether a new request was filed).
 
     Symbols already enabled need no request. Raises FileNotFoundError when the universe can't be read, because then
@@ -467,10 +498,27 @@ def record_requests(db: Db, root: Path, username: str, items: List[Dict[str, str
             raise FileNotFoundError("The universe file is unavailable.")
         wanted = [item for item in items if item["symbol"] not in snapshot.enabled_symbols]
         now = _utc_now()
-        created = db.add_tracking_requests(username, wanted, requested_at=_iso_seconds(now),
-                                           last_checked_at=_iso_seconds(now),
-                                           since=_iso_seconds(now - timedelta(days=1))) if wanted else set()
-    states = tracking_states(db, root, username, {item["symbol"] for item in items})
+        created = (
+            db.add_tracking_requests(
+                username,
+                wanted,
+                requested_at=_iso_seconds(now),
+                last_checked_at=_iso_seconds(now),
+                since=_iso_seconds(now - timedelta(days=1)),
+                expected_account_id=expected_account_id,
+                from_env=from_env,
+            )
+            if wanted
+            else set()
+        )
+    states = tracking_states(
+        db,
+        root,
+        username,
+        {item["symbol"] for item in items},
+        expected_account_id=expected_account_id,
+        from_env=from_env,
+    )
     return {symbol: (state, symbol in created) for symbol, state in states.items()}
 
 
@@ -620,8 +668,14 @@ async def search_tracking(q: str = Query(..., min_length=1, max_length=MAX_QUERY
 @router.get("/requests", dependencies=[Depends(_require_user)])
 def list_tracking_requests(request: Request) -> List[Dict[str, Any]]:
     db = _get_db(request)
+    user = request.state.user
     with _MEMBERSHIP_LOCK:
-        rows = db.list_tracking_requests(request.state.user.name)
+        try:
+            rows = db.list_tracking_requests(
+                user.name, expected_account_id=user.account_id, from_env=user.from_env
+            )
+        except StaleAccountError:
+            raise HTTPException(status_code=412, detail=STALE_ACCOUNT_MSG) from None
         if not rows:
             return []
         snapshot = _load_universe_snapshot(config_root(request))
@@ -669,13 +723,17 @@ async def create_tracking_request(request: Request) -> JSONResponse:
             detail=f"Symbol {symbol} was not found as a stock, ETF, or mutual fund on Yahoo Finance.",
         )
 
-    row, created = await run_in_threadpool(_record_request, request, quote)
+    try:
+        row, created = await run_in_threadpool(_record_request, request, quote)
+    except StaleAccountError:
+        raise HTTPException(status_code=412, detail=STALE_ACCOUNT_MSG) from None
     return JSONResponse(_row_out(row), status_code=201 if created else 200)
 
 
 def _record_request(request: Request, quote: Dict[str, str]) -> Tuple[TrackingRequestRow, bool]:
     db = _get_db(request)
     canonical = quote["symbol"]
+    user = request.state.user
     with _MEMBERSHIP_LOCK:
         now_dt = _utc_now()
         now_iso = _iso_seconds(now_dt)
@@ -684,7 +742,7 @@ def _record_request(request: Request, quote: Dict[str, str]) -> Tuple[TrackingRe
         prev_cfg, prev_cfg_at, prev_chk = prev if prev is not None else (None, None, None)
         configured, configured_at = _resolve_symbol_membership(canonical, prev_cfg, prev_cfg_at, prev_chk, snapshot, now_dt)
         return db.upsert_tracking_request(
-            username=request.state.user.name,
+            username=user.name,
             symbol=canonical,
             name=quote["name"],
             exchange=quote["exchange"],
@@ -693,4 +751,6 @@ def _record_request(request: Request, quote: Dict[str, str]) -> Tuple[TrackingRe
             configured=configured,
             configured_at=configured_at,
             last_checked_at=now_iso if snapshot.valid else None,
+            expected_account_id=user.account_id,
+            from_env=user.from_env,
         )

@@ -428,6 +428,98 @@
     if (document.visibilityState === "visible") checkWorkspaceAuth();
   });
 
+  // Tables page panels: Preview, Schema, History and CREATE toggle open/closed, with late-response guards.
+  var panelStates = {};
+
+  function panelForButton(btn) {
+    var id = btn.getAttribute("aria-controls");
+    return id ? document.getElementById(id) : null;
+  }
+
+  function getPanelState(id) {
+    if (!panelStates[id]) panelStates[id] = { seq: 0, activeBtn: null, pending: null };
+    return panelStates[id];
+  }
+
+  function setPanelButtonsExpanded(panelId, activeBtn) {
+    var btns = document.querySelectorAll('.table-panel-btn[aria-controls="' + panelId + '"]');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].setAttribute("aria-expanded", btns[i] === activeBtn ? "true" : "false");
+    }
+  }
+
+  function abortPendingPanel(state) {
+    if (state.pending && state.pending.xhr) {
+      var xhr = state.pending.xhr;
+      state.pending = null;
+      try { xhr.abort(); } catch (e) { /* already finished */ }
+    } else {
+      state.pending = null;
+    }
+  }
+
+  document.body.addEventListener("click", function (event) {
+    var btn = event.target.closest ? event.target.closest(".table-panel-btn") : null;
+    if (!btn) return;
+    var panel = panelForButton(btn);
+    if (!panel) return;
+    var state = getPanelState(panel.id);
+    var isOpen = state.activeBtn === btn;
+    var isPendingSame = state.pending && state.pending.btn === btn;
+    if (isOpen || isPendingSame) {
+      state.seq++;
+      abortPendingPanel(state);
+      state.activeBtn = null;
+      panel.textContent = "";
+      setPanelButtonsExpanded(panel.id, null);
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    state.seq++;
+    abortPendingPanel(state);
+  }, true);
+
+  document.body.addEventListener("htmx:beforeRequest", function (event) {
+    var btn = event.detail && event.detail.elt;
+    if (!btn || !btn.classList || !btn.classList.contains("table-panel-btn")) return;
+    var panel = panelForButton(btn);
+    if (!panel) return;
+    var state = getPanelState(panel.id);
+    state.seq++;
+    abortPendingPanel(state);
+    var seq = state.seq;
+    event.detail.xhr._panelId = panel.id;
+    event.detail.xhr._panelBtn = btn;
+    event.detail.xhr._panelReqSeq = seq;
+    state.pending = { btn: btn, seq: seq, xhr: event.detail.xhr };
+  });
+
+  document.body.addEventListener("htmx:beforeSwap", function (event) {
+    var xhr = event.detail && event.detail.xhr;
+    if (!xhr || !xhr._panelId) return;
+    var state = getPanelState(xhr._panelId);
+    if (xhr._panelReqSeq !== state.seq) {
+      event.detail.shouldSwap = false;
+      event.preventDefault();
+    }
+  });
+
+  document.body.addEventListener("htmx:afterRequest", function (event) {
+    var xhr = event.detail && event.detail.xhr;
+    if (!xhr || !xhr._panelId) return;
+    var state = getPanelState(xhr._panelId);
+    if (xhr._panelReqSeq !== state.seq) return;
+    state.pending = null;
+    if (event.detail.successful && xhr.status >= 200 && xhr.status < 300 && !event.detail.failed) {
+      var panel = document.getElementById(xhr._panelId);
+      if (panel) {
+        state.activeBtn = xhr._panelBtn;
+        setPanelButtonsExpanded(xhr._panelId, xhr._panelBtn);
+      }
+    }
+  });
+
   initFolders(document);
   initSortables(document);
   var log = document.querySelector("#log[data-stream]");

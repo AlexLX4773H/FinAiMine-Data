@@ -5,9 +5,11 @@ transaction serializes read/modify/write across Data processes sharing state.
 """
 
 import hmac
+import secrets
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -25,6 +27,10 @@ MAX_UNREVIEWED_SYMBOLS = 2000
 
 class TooManyRequests(Exception):
     pass
+
+
+class TrackingDetachError(Exception):
+    """Raised when a deleted account's tracking requests cannot be detached in Delta."""
 
 _SCHEMA = pa.schema([
     ("request_id", pa.string()), ("symbol", pa.string()), ("name", pa.string()),
@@ -109,14 +115,115 @@ class TrackingStore:
             conn.execute("DROP TABLE tracking_requests")
 
     @contextmanager
-    def _edit_requests(self):
+    def _edit_requests(self, *, username=None, expected_account_id=None, from_env=False):
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if expected_account_id is not None:
+                self._require_active_account(conn, username, expected_account_id, from_env=from_env)
             before = self._read_requests()
             rows = {key: row.copy() for key, row in before.items()}
             yield rows
             if rows != before:
                 self._write_requests(rows)
+
+    def _read_requests_for_account(self, username, *, expected_account_id=None, from_env=False):
+        if expected_account_id is None:
+            return self._read_requests()
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._require_active_account(conn, username, expected_account_id, from_env=from_env)
+            return self._read_requests()
+
+    @staticmethod
+    def _parse_utc(raw: Optional[str]) -> Optional[datetime]:
+        if not raw:
+            return None
+        try:
+            dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+    def detach_legacy_tracking_links(self, *, admin_username: Optional[str] = None) -> int:
+        """Detach tracking links belonging to deleted/reserved names or predating a current user's created_at.
+
+        Driven by `portfolio_meta['tracking_detach_pending']`, so it runs once per v8->v9 upgrade,
+        stays safe if interrupted, and is idempotent on repeat calls.
+        """
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            pending = conn.execute(
+                "SELECT 1 FROM portfolio_meta WHERE key = 'tracking_detach_pending'"
+            ).fetchone()
+            if pending is None:
+                return 0
+            current_users = {
+                row["username"]: self._parse_utc(row["created_at"])
+                for row in conn.execute("SELECT username, created_at FROM users").fetchall()
+                if admin_username is None or row["username"] != admin_username
+            }
+            orphan_names = {
+                row["username"]
+                for row in conn.execute("SELECT username FROM reserved_usernames").fetchall()
+                if row["username"] not in current_users
+                and (admin_username is None or row["username"] != admin_username)
+            }
+            detached_count = 0
+            if current_users or orphan_names:
+                before = self._read_requests()
+                existing = set(before.keys())
+                rows = {}
+                for key, row in before.items():
+                    symbol = row["symbol"]
+                    detach = any(key == self._id(name, symbol) for name in orphan_names)
+                    if not detach:
+                        req_dt = self._parse_utc(row.get("requested_at"))
+                        for uname, created_dt in current_users.items():
+                            if key == self._id(uname, symbol):
+                                if req_dt is None or created_dt is None or req_dt < created_dt:
+                                    detach = True
+                                break
+                    if detach:
+                        new_key = secrets.token_hex(32)
+                        while new_key in existing or new_key in rows:
+                            new_key = secrets.token_hex(32)
+                        existing.add(new_key)
+                        detached = row.copy()
+                        detached["request_id"] = new_key
+                        rows[new_key] = detached
+                        detached_count += 1
+                    else:
+                        rows[key] = row
+                if detached_count:
+                    self._write_requests(rows)
+            conn.execute("DELETE FROM portfolio_meta WHERE key = 'tracking_detach_pending'")
+            return detached_count
+
+    def _detach_tracking_requests_locked(self, username):
+        """Re-key every Delta request belonging to `username` to a fresh random id (caller holds BEGIN IMMEDIATE)."""
+        try:
+            before = self._read_requests()
+            existing = set(before.keys())
+            rows = {}
+            changed = False
+            for key, row in before.items():
+                if key == self._id(username, row["symbol"]):
+                    new_key = secrets.token_hex(32)
+                    while new_key in existing or new_key in rows:
+                        new_key = secrets.token_hex(32)
+                    existing.add(new_key)
+                    detached = row.copy()
+                    detached["request_id"] = new_key
+                    rows[new_key] = detached
+                    changed = True
+                else:
+                    rows[key] = row
+            if changed:
+                self._write_requests(rows)
+        except Exception as exc:
+            raise TrackingDetachError(
+                "Could not delete this account because its tracking requests could not be updated. Try again later."
+            ) from exc
 
     @staticmethod
     def _personal(username, row):
@@ -137,11 +244,12 @@ class TrackingStore:
         return (best[1], best[2]) if best is not None else (None, None)
 
     def upsert_tracking_request(self, username, symbol, name, exchange, instrument_type,
-                                requested_at, configured, configured_at, last_checked_at):
+                                requested_at, configured, configured_at, last_checked_at,
+                                *, expected_account_id=None, from_env=False):
         if instrument_type not in {"EQUITY", "ETF", "MUTUALFUND"}:
             raise ValueError("Invalid instrument type")
         key = self._id(username, symbol)
-        with self._edit_requests() as rows:
+        with self._edit_requests(username=username, expected_account_id=expected_account_id, from_env=from_env) as rows:
             created = key not in rows
             if created:
                 review_status, reviewed_at = (None, None) if configured else self._symbol_review_state(rows, symbol)
@@ -159,13 +267,14 @@ class TrackingStore:
                 self._apply(rows, {symbol: (configured, configured_at, last_checked_at)})
         return self._personal(username, row), created
 
-    def add_tracking_requests(self, username, items, requested_at, last_checked_at, since):
+    def add_tracking_requests(self, username, items, requested_at, last_checked_at, since,
+                              *, expected_account_id=None, from_env=False):
         """File many requests in one commit; symbols this person already asked for stay untouched.
 
         `items` are dicts of symbol, name, exchange and type, none of them enabled for ingestion. `since` is when the
         daily allowance started. Returns the set of symbols that are new. Raises TooManyRequests and files nothing.
         """
-        with self._edit_requests() as rows:
+        with self._edit_requests(username=username, expected_account_id=expected_account_id, from_env=from_env) as rows:
             new = {i["symbol"]: i for i in items if self._id(username, i["symbol"]) not in rows}
             if not new:
                 return set()
@@ -183,13 +292,20 @@ class TrackingStore:
                                  last_checked_at=last_checked_at, review_status=review_status, reviewed_at=reviewed_at)
         return set(new)
 
-    def get_tracking_request(self, username, symbol):
-        row = self._read_requests().get(self._id(username, symbol))
+    def get_tracking_request(self, username, symbol, *, expected_account_id=None, from_env=False):
+        row = self._read_requests_for_account(
+            username, expected_account_id=expected_account_id, from_env=from_env
+        ).get(self._id(username, symbol))
         return self._personal(username, row) if row else None
 
-    def list_tracking_requests(self, username):
-        rows = [self._personal(username, row) for key, row in self._read_requests().items()
-                if key == self._id(username, row["symbol"])]
+    def list_tracking_requests(self, username, *, expected_account_id=None, from_env=False):
+        rows = [
+            self._personal(username, row)
+            for key, row in self._read_requests_for_account(
+                username, expected_account_id=expected_account_id, from_env=from_env
+            ).items()
+            if key == self._id(username, row["symbol"])
+        ]
         rows.sort(key=lambda r: r.symbol)
         return sorted(rows, key=lambda r: r.requested_at, reverse=True)
 

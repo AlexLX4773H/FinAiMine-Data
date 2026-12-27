@@ -59,8 +59,9 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
             "Every listed stock, ETF and mutual fund with its ISIN into bronze/instruments. Uploaded holdings are "
             "matched against it.",
             ("python", "-m", "etl.ingest_instruments"), (), 15),
-    JobSpec("ingest_logos", "Ingest", "Company logos (Wikidata, Wikipedia)",
-            "A link to each tracked company's logo into silver/company_logos. Looks a stock up again after 30 days.",
+    JobSpec("ingest_logos", "Ingest", "Company logos (Wikidata, Wikipedia, websites)",
+            "A link to each tracked company's logo into silver/company_logos. Looks a stock up again after 30 days, "
+            "or on every run if it has no logo yet.",
             ("python", "-m", "etl.ingest_logos"), (), 15),
     JobSpec("transform_silver", "Transform", "Build Silver tables",
             "Clean, type and de-duplicate Bronze; score news sentiment.",

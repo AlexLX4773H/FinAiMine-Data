@@ -48,6 +48,16 @@ def test_raising_backfill_years_fills_the_gap_once():
     assert plan_windows(["TCS.NS"], new, TODAY, 10, 5) == [Window(date(2026, 12, 4), TODAY, ("TCS.NS",))]
 
 
+def test_raising_backfill_years_for_stock_listed_later_fills_once():
+    recent = {"NEW.NS": KeyRange(covered_from=date(2023, 5, 1), last_date=date(2026, 12, 8))}
+    windows = plan_windows(["NEW.NS"], recent, TODAY, 10, 5)
+    assert Window(date(2016, 12, 9), date(2023, 4, 30), ("NEW.NS",)) in windows
+    # Backward window returns nothing (pre-IPO), forward window returns recent rows.
+    new, no_data = apply_results(recent, windows, {"NEW.NS": (date(2026, 12, 3), TODAY)})
+    assert new["NEW.NS"] == KeyRange(covered_from=date(2016, 12, 9), last_date=TODAY) and no_data == []
+    assert plan_windows(["NEW.NS"], new, TODAY, 10, 5) == [Window(date(2026, 12, 4), TODAY, ("NEW.NS",))]
+
+
 def test_backward_and_forward_windows_that_touch_merge():
     short = {"TCS.NS": KeyRange(covered_from=date(2026, 12, 5), last_date=date(2026, 12, 8))}  # backward ends 12-04
     assert plan_windows(["TCS.NS"], short, TODAY, 5, 5) == [Window(date(2021, 12, 9), TODAY, ("TCS.NS",))]

@@ -44,6 +44,15 @@ class Settings:
     data_hosts: tuple[str, ...] = ()  # JOBRUNNER_DATA_HOSTS: public workspace hostnames
     internal_hosts: tuple[str, ...] = ()  # JOBRUNNER_INTERNAL_HOSTS: extra internal hostnames
     data_url: str = ""  # JOBRUNNER_DATA_URL: canonical https://<data-host> (no trailing slash)
+    portfolio_key: str = ""  # JOBRUNNER_PORTFOLIO_KEY: optional AES key for sealing portfolios (defaults to secret_key)
+
+    @property
+    def effective_portfolio_key(self) -> str:
+        return self.portfolio_key or self.secret_key
+
+    @property
+    def portfolio_key_env(self) -> str:
+        return "JOBRUNNER_PORTFOLIO_KEY" if self.portfolio_key else "JOBRUNNER_SECRET_KEY"
 
     @property
     def strict_hosts(self) -> bool:
@@ -186,6 +195,9 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
     secret_key = env.get("JOBRUNNER_SECRET_KEY") or ""
     if len(secret_key) < 32:
         raise ValueError("JOBRUNNER_SECRET_KEY must be set and at least 32 characters")
+    portfolio_key = env.get("JOBRUNNER_PORTFOLIO_KEY") or ""
+    if portfolio_key and len(portfolio_key) < 32:
+        raise ValueError("JOBRUNNER_PORTFOLIO_KEY must be at least 32 characters when set")
     try:
         username = normalize_username((env.get("JOBRUNNER_USERNAME") or "").strip() or "admin")
     except ValueError:
@@ -227,4 +239,5 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         data_hosts=data_hosts,
         internal_hosts=internal_hosts,
         data_url=data_url,
+        portfolio_key=portfolio_key,
     )

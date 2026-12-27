@@ -12,6 +12,7 @@
 #   JOBRUNNER_USERNAME    → the first admin's user name (finaimine-jobs only; default "admin")
 #   JOBRUNNER_PASSWORD    → 12+ characters (finaimine-jobs only; the job app refuses to start while it's empty)
 #   JOBRUNNER_SECRET_KEY  → 32+ random characters: python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+#   JOBRUNNER_PORTFOLIO_KEY → optional 32+ characters to encrypt portfolios separately (empty = JOBRUNNER_SECRET_KEY; finaimine-jobs only)
 #   JOBRUNNER_RETURN_ORIGINS → where login may send people back to, e.g. http://casaos.local:5173 (finaimine-jobs only)
 # The login settings go in finaimine-jobs only; no other service holds them. finaimine-jobs starts as root
 # ("user: 0:0") so its PID 1 is unreadable to app; the entrypoint then drops to app. Keep both lines.
@@ -131,6 +132,7 @@ services:
       JOBRUNNER_USERNAME: "admin"
       JOBRUNNER_PASSWORD: ""
       JOBRUNNER_SECRET_KEY: ""
+      JOBRUNNER_PORTFOLIO_KEY: ""
       JOBRUNNER_RETURN_ORIGINS: ""
       JOBRUNNER_VIEWER_PREDICTIONS: "false"
       JOBRUNNER_CLIENT_IP_HEADER: ""

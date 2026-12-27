@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from jobrunner import tokens
 from jobrunner.auth import OUTCOME_FAILURE, OUTCOME_NEITHER, OUTCOME_SUCCESS, client_ip_key
 from jobrunner.config import normalize_username
-from jobrunner.db import StaleAccountError, StaleRequestError, UserRecord
+from jobrunner.db import StaleAccountError, StaleRequestError, TrackingDetachError, UserRecord
 from jobrunner.host_policy import is_public_host
 from jobrunner.pages import Web
 from jobrunner.ui_session import SCOPE_WORKSPACE
@@ -197,6 +197,8 @@ def register(app: FastAPI, web: Web) -> None:
         cuts_off = was_contributor(username)
         try:
             users.delete(username)
+        except TrackingDetachError as e:
+            return after(request, str(e), status_code=503)
         except ValueError as e:
             return after(request, str(e))
         return after(request, None, username, cuts_off)

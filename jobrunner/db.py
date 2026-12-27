@@ -1,6 +1,8 @@
 """SQLite store for runs, schedules, pipelines and SQL history (one short-lived connection per call)."""
 
 import json
+import logging
+import secrets
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -8,7 +10,36 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
-from jobrunner.tracking_store import RequestedSymbol, TrackingRequestRow, TrackingStore
+from jobrunner.portfolio_seal import PortfolioSealer
+from jobrunner.tracking_store import RequestedSymbol, TrackingDetachError, TrackingRequestRow, TrackingStore
+
+logger = logging.getLogger(__name__)
+
+ENV_ADMIN_ACCOUNT_ID = "env-admin"
+PORTFOLIO_META_CLEANUP = "cleanup_pending"
+PORTFOLIO_META_KEY_CHECK = "key_check"
+PORTFOLIO_META_TRACKING_DETACH = "tracking_detach_pending"
+
+
+def new_account_id() -> str:
+    """Return a fresh random opaque 32-hex account identifier."""
+    return secrets.token_hex(16)
+
+
+def _split_sql(script: str) -> List[str]:
+    """Split a SQL script into individual statements without triggering executescript's implicit COMMIT."""
+    statements: List[str] = []
+    buf = ""
+    for line in script.splitlines(keepends=True):
+        buf += line
+        if sqlite3.complete_statement(buf):
+            stripped = buf.strip()
+            if stripped:
+                statements.append(stripped)
+            buf = ""
+    if buf.strip():
+        statements.append(buf.strip())
+    return statements
 
 RUN_STATUSES = ("QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "TIMED_OUT", "SKIPPED")
 ACTIVE_STATUSES = ("QUEUED", "RUNNING")
@@ -238,7 +269,50 @@ CREATE TABLE portfolio_holdings (
 );
 """
 
-MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8}
+# v9: permanent opaque account_id per stored account, sealed portfolios, and metadata (cleanup flag + key check).
+# Existing plain-text rows in portfolios/portfolio_holdings are moved by Db.migrate_portfolios() at app start
+# because SQL migrations have no key.
+_V9 = """
+CREATE TABLE users_v9 (
+  username      TEXT PRIMARY KEY,
+  role          TEXT NOT NULL CHECK (role IN ('viewer','reader','writer','contributor')),
+  password_hash TEXT NOT NULL,
+  disabled      INTEGER NOT NULL DEFAULT 0,
+  session_epoch INTEGER NOT NULL,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  last_login_at TEXT,
+  email         TEXT,
+  created_via   TEXT NOT NULL DEFAULT 'admin' CHECK (created_via IN ('admin','signup')),
+  account_id    TEXT NOT NULL UNIQUE
+);
+INSERT INTO users_v9 (
+  username, role, password_hash, disabled, session_epoch, created_at, updated_at, last_login_at, email, created_via, account_id
+)
+  SELECT
+    username, role, password_hash, disabled, session_epoch, created_at, updated_at, last_login_at, email, created_via,
+    lower(hex(randomblob(16)))
+  FROM users;
+DROP TABLE users;
+ALTER TABLE users_v9 RENAME TO users;
+CREATE TABLE portfolios_sealed (
+  id         TEXT PRIMARY KEY,
+  owner      TEXT NOT NULL,
+  name_mac   TEXT NOT NULL,
+  version    INTEGER NOT NULL CHECK (version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  sealed     BLOB NOT NULL,
+  UNIQUE (owner, name_mac)
+);
+CREATE TABLE portfolio_meta (
+  key   TEXT PRIMARY KEY,
+  value BLOB NOT NULL
+);
+INSERT INTO portfolio_meta (key, value) VALUES ('tracking_detach_pending', X'31');
+"""
+
+MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8, 9: _V9}
 SCHEMA_VERSION = max(MIGRATIONS)
 QUERY_HISTORY_KEEP = 500
 
@@ -351,6 +425,7 @@ class UserRecord:
     last_login_at: Optional[str] = None
     email: Optional[str] = None
     created_via: str = "admin"
+    account_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -434,7 +509,7 @@ def _user_from(row: sqlite3.Row) -> UserRecord:
         username=row["username"], role=row["role"], password_hash=row["password_hash"],
         disabled=bool(row["disabled"]), session_epoch=row["session_epoch"], created_at=row["created_at"],
         updated_at=row["updated_at"], last_login_at=row["last_login_at"],
-        email=row["email"], created_via=row["created_via"],
+        email=row["email"], created_via=row["created_via"], account_id=row["account_id"],
     )
 
 
@@ -454,6 +529,10 @@ def _access_request_from(row: sqlite3.Row) -> AccessRequestRow:
     )
 
 
+class _CleanupIncomplete(Exception):
+    pass
+
+
 class Db(TrackingStore):
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
@@ -463,6 +542,7 @@ class Db(TrackingStore):
         conn = sqlite3.connect(self.path, timeout=10)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA secure_delete = ON")
         try:
             yield conn
             conn.commit()
@@ -473,11 +553,53 @@ class Db(TrackingStore):
         finally:
             conn.close()
 
-    def init(self) -> None:
-        """Create the tables, then apply each migration above the file's user_version, one transaction each."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+    @staticmethod
+    def _require_active_account(
+        conn: sqlite3.Connection,
+        username: str,
+        expected_account_id: str,
+        *,
+        from_env: bool = False,
+    ) -> None:
+        if from_env:
+            if expected_account_id != ENV_ADMIN_ACCOUNT_ID:
+                raise StaleAccountError()
+            return
+        if expected_account_id == ENV_ADMIN_ACCOUNT_ID:
+            raise StaleAccountError()
+        row = conn.execute(
+            "SELECT account_id, disabled FROM users WHERE username = ?", (username,)
+        ).fetchone()
+        if row is None or bool(row["disabled"]) or row["account_id"] != expected_account_id:
+            raise StaleAccountError()
+
+    def require_active_account(
+        self,
+        username: str,
+        expected_account_id: str,
+        *,
+        from_env: bool = False,
+    ) -> None:
         with self._conn() as conn:
-            conn.executescript(SCHEMA)
+            conn.execute("BEGIN IMMEDIATE")
+            self._require_active_account(conn, username, expected_account_id, from_env=from_env)
+
+    def init(self, *, admin_username: Optional[str] = None) -> None:
+        """Create the tables and apply pending migrations under one write lock."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA busy_timeout = 30000")
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA secure_delete = ON")
+            conn.execute("PRAGMA legacy_alter_table = ON")
+            conn.execute("PRAGMA foreign_keys = OFF")
+            conn.execute("BEGIN IMMEDIATE")
+            for stmt in _split_sql(SCHEMA):
+                if stmt.upper().startswith("PRAGMA JOURNAL_MODE"):
+                    continue
+                conn.execute(stmt)
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version > SCHEMA_VERSION:
                 raise RuntimeError(
@@ -485,14 +607,176 @@ class Db(TrackingStore):
                 )
             for number in sorted(MIGRATIONS):
                 if number > version:
-                    try:
-                        conn.executescript(f"BEGIN;\n{MIGRATIONS[number]}\nPRAGMA user_version = {number};\nCOMMIT;")
-                    except BaseException:
-                        if conn.in_transaction:
-                            conn.execute("ROLLBACK")
-                        raise
+                    for stmt in _split_sql(MIGRATIONS[number]):
+                        conn.execute(stmt)
+                    conn.execute(f"PRAGMA user_version = {number}")
+            fk_issues = conn.execute("PRAGMA foreign_key_check").fetchall()
+            if fk_issues:
+                raise RuntimeError("Database foreign key check failed after schema migration.")
+            conn.execute("COMMIT")
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA legacy_alter_table = OFF")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
 
         self._init_tracking()
+        self.detach_legacy_tracking_links(admin_username=admin_username)
+
+    def portfolio_cleanup_pending(self) -> bool:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM portfolio_meta WHERE key = ?", (PORTFOLIO_META_CLEANUP,)
+            ).fetchone()
+            return row is not None
+
+    def migrate_portfolios(self, sealer: PortfolioSealer, *, admin_username: Optional[str] = None) -> int:
+        """Seal and move legacy plain-text portfolio rows into portfolios_sealed, then scrub the file and WAL.
+
+        Records a persistent cleanup-pending flag inside the same transaction that moves rows.
+        On every start while pending, runs VACUUM + wal_checkpoint(TRUNCATE) and verifies both
+        before clearing the flag; if cleanup cannot complete, the flag stays set and callers must
+        fail portfolio routes closed with 503 while allowing the rest of the app to start.
+        """
+        conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA secure_delete = ON")
+            conn.execute("BEGIN IMMEDIATE")
+            has_legacy = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'portfolios'"
+            ).fetchone()
+            migrated = 0
+            orphans = 0
+            if has_legacy is not None:
+                has_holdings = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'portfolio_holdings'"
+                ).fetchone() is not None
+                legacy_rows = conn.execute(
+                    "SELECT id, owner, name, version, created_at, updated_at FROM portfolios ORDER BY created_at, id"
+                ).fetchall()
+                user_ids = {
+                    r["username"]: r["account_id"]
+                    for r in conn.execute("SELECT username, account_id FROM users").fetchall()
+                }
+                holdings_by_id: Dict[str, List[Dict[str, Any]]] = {}
+                if has_holdings:
+                    for h in conn.execute(
+                        "SELECT portfolio_id, instrument_key, kind, name, ticker, scheme_code, quantity, cost "
+                        "FROM portfolio_holdings ORDER BY portfolio_id, name, instrument_key"
+                    ).fetchall():
+                        holdings_by_id.setdefault(h["portfolio_id"], []).append({
+                            "key": h["instrument_key"],
+                            "kind": h["kind"],
+                            "name": h["name"],
+                            "ticker": h["ticker"],
+                            "scheme_code": h["scheme_code"],
+                            "quantity": float(h["quantity"]),
+                            "cost": None if h["cost"] is None else float(h["cost"]),
+                        })
+                for row in legacy_rows:
+                    old_owner = row["owner"]
+                    if old_owner.startswith("user:") and old_owner[5:] in user_ids:
+                        new_owner = f"user:{user_ids[old_owner[5:]]}"
+                    elif admin_username is not None and old_owner == f"admin:{admin_username}":
+                        new_owner = f"admin:{ENV_ADMIN_ACCOUNT_ID}"
+                    else:
+                        new_owner = old_owner
+                        orphans += 1
+                    portfolio_id = row["id"]
+                    name_mac, sealed = sealer.seal(
+                        new_owner, portfolio_id, row["name"], holdings_by_id.get(portfolio_id, [])
+                    )
+                    conn.execute(
+                        "INSERT INTO portfolios_sealed (id, owner, name_mac, version, created_at, updated_at, sealed) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (portfolio_id, new_owner, name_mac, row["version"], row["created_at"], row["updated_at"], sealed),
+                    )
+                if has_holdings:
+                    conn.execute("DELETE FROM portfolio_holdings")
+                conn.execute("DELETE FROM portfolios")
+                if has_holdings:
+                    conn.execute("DROP TABLE portfolio_holdings")
+                conn.execute("DROP TABLE portfolios")
+                conn.execute(
+                    "INSERT OR REPLACE INTO portfolio_meta (key, value) VALUES (?, ?)",
+                    (PORTFOLIO_META_CLEANUP, b"1"),
+                )
+                migrated = len(legacy_rows)
+                conn.execute("COMMIT")
+                if orphans:
+                    logger.warning(
+                        "Migrated %d legacy portfolio(s) whose account no longer exists; kept sealed under their old owner.",
+                        orphans,
+                    )
+            else:
+                conn.execute("ROLLBACK")
+
+            pending = conn.execute(
+                "SELECT 1 FROM portfolio_meta WHERE key = ?", (PORTFOLIO_META_CLEANUP,)
+            ).fetchone()
+            if pending is not None:
+                try:
+                    conn.execute("VACUUM")
+                    checkpoint = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                    freelist = conn.execute("PRAGMA freelist_count").fetchone()[0]
+                    if checkpoint is None or checkpoint[0] != 0 or freelist != 0:
+                        raise _CleanupIncomplete()
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.execute("DELETE FROM portfolio_meta WHERE key = ?", (PORTFOLIO_META_CLEANUP,))
+                    conn.execute("COMMIT")
+                except (sqlite3.Error, _CleanupIncomplete):
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    logger.error(
+                        "Portfolio migration cleanup did not finish; portfolio routes stay unavailable (503) "
+                        "until a restart completes VACUUM and WAL truncation."
+                    )
+            return migrated
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    def verify_or_init_portfolio_key(self, sealer: PortfolioSealer) -> bool:
+        """Verify the stored key-check value (or replace it when no portfolios exist). True when usable."""
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            meta = conn.execute(
+                "SELECT value FROM portfolio_meta WHERE key = ?", (PORTFOLIO_META_KEY_CHECK,)
+            ).fetchone()
+            count = conn.execute("SELECT COUNT(*) FROM portfolios_sealed").fetchone()[0]
+            if meta is None:
+                if count > 0:
+                    sample = conn.execute(
+                        "SELECT id, owner, name_mac, sealed FROM portfolios_sealed LIMIT 1"
+                    ).fetchone()
+                    try:
+                        sealer.open(
+                            sample["owner"], sample["id"], sample["sealed"], expected_name_mac=sample["name_mac"]
+                        )
+                    except Exception:
+                        return False
+                conn.execute(
+                    "INSERT OR REPLACE INTO portfolio_meta (key, value) VALUES (?, ?)",
+                    (PORTFOLIO_META_KEY_CHECK, sealer.seal_check()),
+                )
+                return True
+            if sealer.verify_check(meta["value"]):
+                return True
+            if count == 0:
+                conn.execute(
+                    "INSERT OR REPLACE INTO portfolio_meta (key, value) VALUES (?, ?)",
+                    (PORTFOLIO_META_KEY_CHECK, sealer.seal_check()),
+                )
+                return True
+            return False
 
     # ---------------------------------------------------------------- runs
     def insert_run(self, run: RunRow) -> None:
@@ -665,21 +949,35 @@ class Db(TrackingStore):
         return [QueryRow(**dict(r)) for r in rows]
 
     # ---------------------------------------------------------------- users
-    def insert_user(self, rec: UserRecord, *, lift_reservation: bool = False) -> None:
-        """Raises sqlite3.IntegrityError if the username exists."""
+    def insert_user(
+        self,
+        rec: UserRecord,
+        *,
+        lift_reservation: bool = False,
+        admin_username: Optional[str] = None,
+    ) -> None:
+        """Raises sqlite3.IntegrityError if the username or account_id exists."""
+        account_id = rec.account_id or new_account_id()
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if lift_reservation:
+                was_reserved = conn.execute(
+                    "SELECT 1 FROM reserved_usernames WHERE username = ?", (rec.username,)
+                ).fetchone()
+                if was_reserved is not None and (admin_username is None or rec.username != admin_username):
+                    self._detach_tracking_requests_locked(rec.username)
             conn.execute(
                 "INSERT INTO users (username, role, password_hash, disabled, session_epoch, created_at, "
-                "updated_at, last_login_at, email, created_via) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "updated_at, last_login_at, email, created_via, account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (rec.username, rec.role, rec.password_hash, _value("disabled", rec.disabled), rec.session_epoch,
-                 rec.created_at, rec.updated_at, rec.last_login_at, rec.email, rec.created_via),
+                 rec.created_at, rec.updated_at, rec.last_login_at, rec.email, rec.created_via, account_id),
             )
             if lift_reservation:
                 conn.execute("DELETE FROM reserved_usernames WHERE username = ?", (rec.username,))
 
     def create_signup_user(self, rec: UserRecord, utc_date: str, daily_limit: int) -> None:
         """Atomically reserve-check, cap-check, insert a signup viewer, and increment the UTC day counter."""
+        account_id = rec.account_id or new_account_id()
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("SELECT 1 FROM reserved_usernames WHERE username = ?", (rec.username,)).fetchone():
@@ -693,9 +991,9 @@ class Db(TrackingStore):
             try:
                 conn.execute(
                     "INSERT INTO users (username, role, password_hash, disabled, session_epoch, created_at, "
-                    "updated_at, last_login_at, email, created_via) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "updated_at, last_login_at, email, created_via, account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (rec.username, rec.role, rec.password_hash, _value("disabled", rec.disabled), rec.session_epoch,
-                     rec.created_at, rec.updated_at, rec.last_login_at, rec.email, rec.created_via),
+                     rec.created_at, rec.updated_at, rec.last_login_at, rec.email, rec.created_via, account_id),
                 )
             except sqlite3.IntegrityError:
                 raise UsernameTakenError() from None
@@ -907,19 +1205,36 @@ class Db(TrackingStore):
                 raise StaleAccountError()
             return True
 
-    def delete_user(self, username: str) -> None:
-        """Delete user (cascading access_requests) with their portfolios, and reserve the name against public sign-up."""
+    def delete_user(self, username: str, *, admin_username: Optional[str] = None) -> None:
+        """Delete user (cascading access_requests) with their portfolios, detach tracking requests, and reserve the name.
+
+        If detaching tracking requests in Delta fails, raises TrackingDetachError and rolls back so nothing is deleted.
+        """
         now = utc_now_iso()
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            cur = conn.execute("DELETE FROM users WHERE username = ?", (username,))
-            conn.execute("DELETE FROM portfolios WHERE owner = ?", (f"user:{username}",))
-            if cur.rowcount == 1:
-                conn.execute(
-                    "INSERT OR IGNORE INTO reserved_usernames (username, reason, reserved_at) "
-                    "VALUES (?, 'deleted', ?)",
-                    (username, now),
-                )
+            user_row = conn.execute(
+                "SELECT account_id FROM users WHERE username = ?", (username,)
+            ).fetchone()
+            if user_row is None:
+                return
+            account_id = user_row["account_id"]
+            if admin_username is None or username != admin_username:
+                self._detach_tracking_requests_locked(username)
+            conn.execute("DELETE FROM users WHERE username = ?", (username,))
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'portfolios_sealed'"
+            ).fetchone():
+                conn.execute("DELETE FROM portfolios_sealed WHERE owner = ?", (f"user:{account_id}",))
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'portfolios'"
+            ).fetchone():
+                conn.execute("DELETE FROM portfolios WHERE owner = ?", (f"user:{username}",))
+            conn.execute(
+                "INSERT OR IGNORE INTO reserved_usernames (username, reason, reserved_at) "
+                "VALUES (?, 'deleted', ?)",
+                (username, now),
+            )
 
     # ---------------------------------------------------------------- access requests
     def get_latest_access_request(self, username: str) -> Optional[AccessRequestRow]:

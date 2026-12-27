@@ -7,8 +7,8 @@ import pytest
 from jobrunner.config import load_settings
 from jobrunner.db import UserRecord
 from jobrunner.users import (
-    DB_ROLES, ROLE_LABELS, ROLES, SESSION_MAX_AGE_S, TOKEN_ROLES, CurrentUser, Users, check_password_rules,
-    hash_password, sees_predictions, verify_password,
+    DB_ROLES, ENV_ADMIN_ACCOUNT_ID, ROLE_LABELS, ROLES, SESSION_MAX_AGE_S, TOKEN_ROLES, CurrentUser, Users,
+    check_password_rules, hash_password, sees_predictions, verify_password,
 )
 
 TEST_PASSWORD = "test-password-123"  # as in conftest
@@ -43,21 +43,21 @@ def test_roles_are_ordered_lowest_first():
 
 
 def test_can_compares_role_rank():
-    viewer = CurrentUser("v", "viewer", False)
+    viewer = CurrentUser("v", "viewer", False, "id-v")
     assert viewer.can("viewer") and not viewer.can("reader")
-    writer = CurrentUser("w", "writer", False)
+    writer = CurrentUser("w", "writer", False, "id-w")
     assert writer.can("viewer") and writer.can("reader") and writer.can("writer") and not writer.can("contributor")
-    assert CurrentUser("a", "admin", True).can("admin")
+    assert CurrentUser("a", "admin", True, ENV_ADMIN_ACCOUNT_ID).can("admin")
 
 
 def test_sees_predictions_depends_on_role_and_setting(settings):
     off = dataclasses.replace(settings, viewer_predictions=False)
     on = dataclasses.replace(settings, viewer_predictions=True)
     for role in ("reader", "writer", "contributor", "admin"):
-        u = CurrentUser(role, role, role == "admin")
+        u = CurrentUser(role, role, role == "admin", ENV_ADMIN_ACCOUNT_ID if role == "admin" else f"id-{role}")
         assert sees_predictions(u, off) is True
         assert sees_predictions(u, on) is True
-    viewer = CurrentUser("v", "viewer", False)
+    viewer = CurrentUser("v", "viewer", False, "id-v")
     assert sees_predictions(viewer, off) is False
     assert sees_predictions(viewer, on) is True
 
@@ -72,7 +72,7 @@ def test_password_length_rules(pw, ok):
 
 
 def test_env_admin_logs_in_whatever_the_case(users):
-    assert users.authenticate(" Admin ", TEST_PASSWORD) == CurrentUser("admin", "admin", True)
+    assert users.authenticate(" Admin ", TEST_PASSWORD) == CurrentUser("admin", "admin", True, ENV_ADMIN_ACCOUNT_ID)
 
 
 def test_env_admin_wrong_password_fails(users):
@@ -95,9 +95,9 @@ def test_malformed_username_returns_none_and_costs_one_hash_check(users, monkeyp
 
 
 def test_db_user_logs_in_and_last_login_is_set(users, db):
-    users.create("Alice", "writer", "pw-alice-123456")
+    rec = users.create("Alice", "writer", "pw-alice-123456")
     assert db.get_user("alice").last_login_at is None
-    assert users.authenticate("alice", "pw-alice-123456") == CurrentUser("alice", "writer", False)
+    assert users.authenticate("alice", "pw-alice-123456") == CurrentUser("alice", "writer", False, rec.account_id)
     assert db.get_user("alice").last_login_at is not None
 
 
@@ -148,11 +148,11 @@ def test_list_is_ordered_by_name(users):
 
 
 def test_disabled_user_cannot_log_in(users):
-    users.create("bob", "reader", PW)
+    rec = users.create("bob", "reader", PW)
     users.set_disabled("bob", True)
     assert users.authenticate("bob", PW) is None
     users.set_disabled("bob", False)
-    assert users.authenticate("bob", PW) == CurrentUser("bob", "reader", False)
+    assert users.authenticate("bob", PW) == CurrentUser("bob", "reader", False, rec.account_id)
 
 
 def test_password_reset_ends_sessions(users):
@@ -182,12 +182,12 @@ def test_disable_and_delete_end_sessions(users):
 
 
 def test_enabling_does_not_end_sessions(users):
-    users.create("bob", "reader", PW)
+    rec = users.create("bob", "reader", PW)
     users.set_disabled("bob", True)
     users.set_disabled("bob", False)
     s = users.session_for(users.authenticate("bob", PW))
     users.set_disabled("bob", False)
-    assert users.resolve(s) == CurrentUser("bob", "reader", False)
+    assert users.resolve(s) == CurrentUser("bob", "reader", False, rec.account_id)
 
 
 def test_recreated_name_does_not_resume_old_session(users):
@@ -199,10 +199,10 @@ def test_recreated_name_does_not_resume_old_session(users):
 
 
 def test_role_change_applies_to_live_session(users):
-    users.create("bob", "contributor", PW)
+    rec = users.create("bob", "contributor", PW)
     s = users.session_for(users.authenticate("bob", PW))
     users.set_role("bob", "reader")
-    assert users.resolve(s) == CurrentUser("bob", "reader", False)
+    assert users.resolve(s) == CurrentUser("bob", "reader", False, rec.account_id)
 
 
 def test_set_role_refuses_admin_and_unknown_users(users):
@@ -215,14 +215,14 @@ def test_set_role_refuses_admin_and_unknown_users(users):
 
 def test_session_payload(db, settings):
     u = Users(db, settings, now=lambda: 1234.9)
-    s = u.session_for(CurrentUser("admin", "admin", True))
+    s = u.session_for(CurrentUser("admin", "admin", True, ENV_ADMIN_ACCOUNT_ID))
     assert set(s) == {"user", "epoch", "iat", "scope"} and s["user"] == "admin" and s["iat"] == 1234 and s["scope"] == "workspace"
     assert isinstance(s["epoch"], str)
 
 
 def test_admin_session_resolves(users):
     s = users.session_for(users.authenticate("admin", TEST_PASSWORD))
-    assert users.resolve(s) == CurrentUser("admin", "admin", True)
+    assert users.resolve(s) == CurrentUser("admin", "admin", True, ENV_ADMIN_ACCOUNT_ID)
 
 
 def test_admin_session_ends_when_env_password_changes(users, db, settings):
@@ -231,7 +231,7 @@ def test_admin_session_ends_when_env_password_changes(users, db, settings):
 
 
 def test_session_expires_after_seven_days(db, settings):
-    s = Users(db, settings, now=lambda: 1000.0).session_for(CurrentUser("admin", "admin", True))
+    s = Users(db, settings, now=lambda: 1000.0).session_for(CurrentUser("admin", "admin", True, ENV_ADMIN_ACCOUNT_ID))
     assert Users(db, settings, now=lambda: 1000.0 + SESSION_MAX_AGE_S).resolve(dict(s)) is not None
     assert Users(db, settings, now=lambda: 1000.0 + SESSION_MAX_AGE_S + 1).resolve(s) is None
 
@@ -254,11 +254,11 @@ def test_db_user_with_the_admins_name_is_shadowed(db, settings, caplog):
                               "2026-12-07T00:00:00+00:00", "2026-12-07T00:00:00+00:00"))
     with caplog.at_level(logging.WARNING):
         assert users.authenticate("admin", "shadow-password-1") is None
-        assert users.authenticate("admin", TEST_PASSWORD) == CurrentUser("admin", "admin", True)
+        assert users.authenticate("admin", TEST_PASSWORD) == CurrentUser("admin", "admin", True, ENV_ADMIN_ACCOUNT_ID)
     assert len([r for r in caplog.records if "admin" in r.getMessage()]) == 1  # warned once
     # a fresh session carrying the shadow row's epoch must not resume as that DB user
     assert users.resolve({"user": "admin", "epoch": "5", "iat": int(NOW)}) is None
-    assert users.resolve(users.session_for(CurrentUser("admin", "admin", True))) == CurrentUser("admin", "admin", True)
+    assert users.resolve(users.session_for(CurrentUser("admin", "admin", True, ENV_ADMIN_ACCOUNT_ID))) == CurrentUser("admin", "admin", True, ENV_ADMIN_ACCOUNT_ID)
 
 
 def test_change_own_password(users):

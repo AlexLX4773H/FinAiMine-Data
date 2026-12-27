@@ -190,6 +190,7 @@ def register(app: FastAPI, web: Web) -> None:
             role=user.role,
             predictions=sees_predictions(user, settings),
             workspace_url=_workspace_url(request, user, settings),
+            account_id=user.account_id,
         )
 
     @app.get("/api/me/state/{key:path}", responses={200: {"model": StateOut}}, dependencies=signed_in)

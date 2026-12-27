@@ -49,9 +49,11 @@ from jobrunner.labels import STATUS_LABELS
 from jobrunner.notebook_view import inspect_job
 from jobrunner.notebooks import EXAMPLE_NOTEBOOK, seed
 from jobrunner.pipelines import run_steps as pipeline_steps
+from jobrunner.portfolio_seal import PortfolioSealer
 from jobrunner.returnto import safe_return_url, safe_workspace_path
 from jobrunner.ui_session import (
     CookieSessionMiddleware,
+    EXPECTED_ACCOUNT_HEADER,
     EXPECTED_USER_HEADER,
     SCOPE_UI,
     SCOPE_WORKSPACE,
@@ -238,7 +240,16 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     if db is None:
         check_mirror_before_db_init(settings.db_path, settings.accounts_delta_path)
         db = Db(settings.db_path)
-    db.init()
+    db.init(admin_username=settings.username)
+    portfolio_sealer = PortfolioSealer(settings.effective_portfolio_key, key_env=settings.portfolio_key_env)
+    db.migrate_portfolios(portfolio_sealer, admin_username=settings.username)
+    portfolio_key_ok = db.verify_or_init_portfolio_key(portfolio_sealer)
+    if not portfolio_key_ok:
+        hint = (
+            "" if portfolio_sealer.key_env == "JOBRUNNER_PORTFOLIO_KEY"
+            else " (or set JOBRUNNER_PORTFOLIO_KEY to the previous secret key)"
+        )
+        logger.error("Portfolio key check failed. Check %s%s.", portfolio_sealer.key_env, hint)
     try:
         db.seed_reservations_from_user_state(settings.user_state_db_path)
     except Exception:
@@ -317,6 +328,8 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     signup_limiter = SignupRateLimiter()
     app.state.settings = settings
     app.state.db = db
+    app.state.portfolio_sealer = portfolio_sealer
+    app.state.portfolio_key_ok = portfolio_key_ok
     app.state.mirror_worker = mirror_worker
     app.state.login_limiter = limiter
     app.state.signup_limiter = signup_limiter
@@ -350,6 +363,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             "X-CSRF-Token",
             SESSION_SCOPE_HEADER,
             EXPECTED_USER_HEADER,
+            EXPECTED_ACCOUNT_HEADER,
         ],
     )
     app.add_middleware(HostPolicyMiddleware, fastapi_app=app, settings=settings)

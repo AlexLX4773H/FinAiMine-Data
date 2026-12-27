@@ -85,7 +85,7 @@ def main(argv=None):
     parser.add_argument("--tickers", type=str, default=None, help="Comma-separated Yahoo tickers")
     parser.add_argument("--skip-news", action="store_true")
     parser.add_argument("--train", action="store_true", help="Fit return models and append gold_predictions")
-    parser.add_argument("--period", type=str, default=None, help="yfinance period override (e.g. 5y, 1mo, 10d)")
+    parser.add_argument("--period", type=str, default=None, help="yfinance period override (e.g. 10y, 1mo, 10d)")
     parser.add_argument("--backfill", action="store_true",
                         help="Ignore last loaded dates: fetch from backfill_years (ingestion.json)")
     args = parser.parse_args(argv)

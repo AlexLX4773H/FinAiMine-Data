@@ -61,7 +61,7 @@ def fetch_yfinance_prices(
     if start is not None:
         span = {"start": start.isoformat(), "end": end.isoformat()}
     else:
-        span = {"period": period or "5y"}
+        span = {"period": period or "10y"}
     logger.info("Downloading yfinance OHLCV for %d tickers (%s).", len(tickers),
                 ", ".join(f"{k}={v}" for k, v in span.items()))
     try:

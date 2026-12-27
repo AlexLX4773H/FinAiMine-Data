@@ -6,7 +6,7 @@ value must be sent as an explicit null, never omitted and never 0.
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Role = Literal["viewer", "reader", "writer", "contributor", "admin"]
 
@@ -111,6 +111,7 @@ class Me(_Contract):
     role: Role
     predictions: bool
     workspace_url: str | None = None
+    account_id: str
 
 
 RequestStatus = Literal["pending", "approved", "rejected", "withdrawn", "cancelled"]
@@ -452,6 +453,12 @@ _Cost = Annotated[float, Field(ge=0, le=1e15, allow_inf_nan=False)]
 _Key = Annotated[str, Field(min_length=4, max_length=20)]
 
 
+_EXCHANGE_VARIANTS: dict[str, str] = {
+    "NSE": "NSE", "NSI": "NSE", "XNSE": "NSE", "NSE_EQ": "NSE", "NSE-EQ": "NSE", "NSE EQ": "NSE", "NSEI": "NSE",
+    "BSE": "BSE", "BOM": "BSE", "XBOM": "BSE", "BSE_EQ": "BSE", "BSE-EQ": "BSE", "BSE EQ": "BSE",
+}
+
+
 class MatchRowIn(_Contract):
     row: int
     isin: Annotated[str, Field(max_length=20)] = ""
@@ -459,6 +466,11 @@ class MatchRowIn(_Contract):
     exchange: Annotated[str, Field(max_length=20)] = ""
     scheme_code: Annotated[str, Field(max_length=12)] = ""
     name: Annotated[str, Field(max_length=200)] = ""
+
+    @field_validator("exchange")
+    @classmethod
+    def _normalise_exchange(cls, value: str) -> str:
+        return _EXCHANGE_VARIANTS.get(value.strip().upper(), "")
 
 
 class MatchIn(_Contract):

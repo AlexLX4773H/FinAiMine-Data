@@ -31,7 +31,7 @@ def test_bearer_reads_config_and_gets_an_etag(client, admin_token):
 def test_put_needs_if_match_and_refuses_stale(client, admin_token):
     auth = {"Authorization": f"Bearer {admin_token('contributor')}"}
     doc = client.get("/api/config/ingestion", headers=auth)
-    body = {**doc.json(), "backfill_years": 10}
+    body = {**doc.json(), "backfill_years": 15}
     assert client.put("/api/config/ingestion", json=body, headers=auth).status_code == 428
     ok = client.put("/api/config/ingestion", json=body, headers={**auth, "If-Match": doc.headers["ETag"]})
     assert ok.status_code == 200
@@ -61,11 +61,11 @@ def test_revoked_token_is_refused_at_once(client, admin_token, db):
 def test_saving_returns_the_new_etag_and_keeps_the_file_readable(client, admin_token):
     auth = _bearer(admin_token("contributor"))
     doc = client.get("/api/config/ingestion", headers=auth)
-    r = client.put("/api/config/ingestion", content=json.dumps({**doc.json(), "backfill_years": 10}),
+    r = client.put("/api/config/ingestion", content=json.dumps({**doc.json(), "backfill_years": 15}),
                    headers={**auth, "If-Match": doc.headers["ETag"], "Content-Type": "application/json"})
     text, tag = store.read_text("ingestion")
     assert r.json() == {"etag": tag} and r.headers["ETag"] == f'"{tag}"'
-    assert '\n  "backfill_years": 10,' in text
+    assert '\n  "backfill_years": 15,' in text
     assert store.list_history("ingestion")[0].who == "token-finaimine-ai"
 
 
@@ -98,13 +98,13 @@ def test_config_list_history_and_restore(client, admin_token):
     assert [f["name"] for f in listing] == list(store.CONFIG_NAMES)
     assert all(f["valid"] and len(f["etag"]) == 64 and f["updated_at"] for f in listing)
     doc = client.get("/api/config/ingestion", headers=auth)
-    client.put("/api/config/ingestion", json={**doc.json(), "backfill_years": 10},
+    client.put("/api/config/ingestion", json={**doc.json(), "backfill_years": 15},
                headers={**auth, "If-Match": doc.headers["ETag"]})
     history = client.get("/api/config/ingestion/history", headers=auth).json()
     assert history[0]["who"] == "token-finaimine-ai" and set(history[0]) == {"version", "saved_at", "who"}
     r = client.post(f"/api/config/ingestion/restore/{history[0]['version']}", headers=auth)
     assert r.status_code == 200 and "etag" in r.json()
-    assert store.load("ingestion").backfill_years == 5
+    assert store.load("ingestion").backfill_years == 10
     assert client.post("/api/config/ingestion/restore/..%2Fx.json", headers=auth).status_code == 404
 
 

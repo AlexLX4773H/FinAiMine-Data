@@ -35,21 +35,56 @@ flowchart LR
 | **Gold** | Per-stock features such as moving averages, RSI, MACD, volatility and delivery spikes, plus daily sentiment, a portfolio summary and model predictions |
 | **Operations** | Requests from users to track more stocks, ETFs or funds |
 
-A new install tracks 51 large Indian stocks based on the Nifty 50, the Nifty 50 index and eight mutual funds. You can change that list on the Config page, or approve requests that people send from the dashboard.
+A new install tracks 51 large Indian stocks based on the Nifty 50, the Nifty 50 index and eight mutual funds, with 10 years of daily price and NAV history (`backfill_years` in `ingestion.json`). You can change that list on the Config page, or approve requests that people send from the dashboard.
 
 Every source in the diagram works without an API key. Keys for NewsAPI and Financial Modeling Prep are optional extras.
 
 ### Company logos
 
-`silver.company_logos` holds a link to each tracked company's logo, never the picture. The **Company logos** job finds it through the company's ISIN on Wikidata, or its Wikipedia article, and tries a company again after 30 days. It doesn't fall back to website icons, so a company without a confirmed logo shows its initials in the dashboard. The job finds about three in four of the default stocks; the rest have a checked link in the default `universe.json`.
+`silver.company_logos` holds a link to each tracked company's logo, never the picture. The **Company logos** job tries these confirmed sources in order:
+
+1. The company's logo on Wikidata (matched by ISIN or NSE symbol).
+2. The lead image on its confirmed English Wikipedia article, if its file name looks like a logo.
+3. A logo file used inside that article, matching the company's name.
+4. The icon on the company's official website (from Yahoo Finance), or its fund house's website for ETFs.
+
+Found logos are checked again after 30 days. Stocks without a logo are checked on every run. A stock with no confirmed logo shows its initials in the dashboard.
 
 - To choose a logo yourself, set `logo_url` for that stock in `universe.json` on the Config page.
 - To stop the lookups, set `sources.logos.enabled` to `false` in `ingestion.json`.
+- Browsers load logos directly from Wikimedia and company websites, so those servers can see a visitor's IP address.
 - Logos are trademarks of their companies, and some on Wikipedia are not freely licensed. Check that before you publish the dashboard to other people.
+
+### Finding ISINs
+
+`bronze.instruments` holds the ISIN of every listed NSE/BSE stock, ETF and AMFI mutual fund. `bronze.bhavcopy` does not store ISINs.
+
+Join a tracked NSE stock or ETF to its ISIN through `symbol` and the `nse_*` sources:
+
+```sql
+SELECT p.ticker, p.date, p.close, i.isin, i.name
+FROM silver.prices p
+JOIN bronze.instruments i
+  ON i.source LIKE 'nse_%' AND i.symbol = p.symbol
+WHERE p.ticker = 'RELIANCE.NS'
+ORDER BY p.date DESC
+LIMIT 10
+```
+
+Join a mutual fund to its ISIN through the AMFI scheme code:
+
+```sql
+SELECT f.scheme_code, f.date, f.nav, i.isin, i.isin_alt, i.name
+FROM silver.mutual_funds f
+JOIN bronze.instruments i
+  ON i.source = 'amfi' AND i.code = f.scheme_code
+ORDER BY f.date DESC
+LIMIT 10
+```
 
 ### Portfolios
 
-People can upload their holdings in the dashboard. The file is read in their browser and never reaches this service. It receives names and codes, matches them against `bronze.instruments`, and saves the quantities and costs they confirm in `jobrunner.db`. Portfolios aren't in the warehouse, the SQL editor or the Wiki, and no page here shows them. Anyone who can run code on this server or read its backups can still open that file, and that includes Contributors.
+People can upload their holdings in the dashboard. The file is read in their browser and never reaches this service. It receives names and codes, matches them against `bronze.instruments`, and saves the names, holdings and counts encrypted in `jobrunner.db` (AES-256-GCM). It uses `JOBRUNNER_PORTFOLIO_KEY`, or `JOBRUNNER_SECRET_KEY` when that is empty. Only the `finaimine-jobs` web process holds that key; notebooks and jobs do not. Portfolios aren't in the warehouse, the SQL editor or the Wiki, and no page here shows them. Portfolio names reject PANs, e-mail addresses, long digit runs and labelled account identifiers (such as `Client ID: AB1234`, `Demat IN12345678`, `DP ID`, `BO ID`, `UCC`, `Folio`, `Account No` or `A/C`). Deleted accounts are detached from both portfolios and tracking requests, so a recreated account with the same name starts empty. If the key check fails, a row is damaged or migration cleanup is still pending, portfolio routes return 503 and write or delete nothing until fixed. A Contributor can still change the state files (for example, an account's password hash), so the role is for trusted people only.
 
 Holdings that aren't tracked arrive on **Tracking requests** like any other request, so you still decide what gets collected.
 
@@ -65,9 +100,9 @@ This is a research tool, not financial advice.
 
 | Page | What it is for |
 |---|---|
-| **Jobs, Runs, Schedules** | Run ingestion, transforms, training, backups and maintenance by hand or on a timetable, with live logs. **Refresh** on Runs shows what is running now |
+| **Jobs, Runs, Schedules** | Run ingestion, transforms, training, backups and maintenance by hand or on a timetable, with live logs. On Runs, **Refresh** sits beside the filters and updates both the list and the running status beside the title |
 | **Pipelines** | Chain jobs and notebooks into one run. Click a pipeline to see the jobs it runs, in order |
-| **Tables, SQL editor** | Browse table schemas and rows, see how much disk space each table and each layer takes, and run read-only SQL |
+| **Tables, SQL editor** | Browse table schemas, previews, history and CREATE statements (each button toggles open and closed), see how much disk space each table and each layer takes, and run read-only SQL |
 | **Notebooks** | JupyterLab with Spark ready to use |
 | **Config** | Choose what to collect and how far back, with version history |
 | **Tracking requests** | Enable, hold or reject instruments people have asked for |
@@ -82,7 +117,7 @@ Each role includes everything the one before it can do:
 | **Viewer** | Use the dashboard, save preferences and watchlists, search and request tracking, and use the dashboard assistant (no workspace, JupyterLab or API tokens; predictions off by default) |
 | **Reader** | View every page except Users, run read-only SQL and see predictions |
 | **Writer** | Run and cancel jobs, pipelines and notebooks |
-| **Contributor** | Edit config, schedules, pipelines and notebooks, open JupyterLab and review tracking requests (trusted code operator — can access container state including SQLite and the accounts mirror) |
+| **Contributor** | Edit config, schedules, pipelines and notebooks, open JupyterLab and review tracking requests (trusted role — can read and change container state files such as `jobrunner.db` and `accounts_delta`, for example an account's password hash, though it lacks the portfolio key) |
 | **Admin** | Manage users, access requests and API tokens |
 
 ## Accounts and sign-up
@@ -92,7 +127,7 @@ Each role includes everything the one before it can do:
 - **Admin** comes only from `JOBRUNNER_USERNAME` / `JOBRUNNER_PASSWORD` in `deploy/casaos/.env` and is never stored in SQLite or the Delta mirror.
 - **Database accounts** (`viewer`, `reader`, `writer`, `contributor`) are stored in SQLite (`state_dir/jobrunner.db`) and managed on the **Users** page. Every **Viewer** (whether created by the admin or self-registered) keeps the dashboard assistant; predictions follow `JOBRUNNER_VIEWER_PREDICTIONS`.
 - Passwords use Argon2id (`m=65536 KiB`, `t=3`, `p=1`). Existing scrypt hashes keep working and upgrade automatically on the next successful login.
-- **Contributor** is a trusted code operator role: notebooks and jobs can read `/data/state`, including `jobrunner.db` and `accounts_delta`. Grant it only to people you trust as admin.
+- **Contributor** is a trusted role: notebooks and jobs can read and change `/data/state`, including `jobrunner.db` (for example, an account's password hash) and `accounts_delta`. Portfolios are encrypted with a key only `finaimine-jobs` holds, so Contributors can't read them directly, though they can still tamper with state files. Grant Contributor only to people you trust as admin.
 
 ### Self sign-up
 
@@ -120,7 +155,7 @@ Signed-in users can request a higher role from the dashboard profile page (`/pro
 
 ### Where accounts are stored
 
-- **Authority:** `state_dir/jobrunner.db` (SQLite, schema v8) holds accounts, `session_epoch`, `last_login_at`, `signup_daily_counts`, `reserved_usernames`, `access_requests`, uploaded portfolios, runs, schedules, pipelines, tokens and query history.
+- **Authority:** `state_dir/jobrunner.db` (SQLite, schema v9) holds accounts (including permanent `account_id`, excluded from the Delta mirror), `session_epoch`, `last_login_at`, `signup_daily_counts`, `reserved_usernames`, `access_requests`, encrypted portfolios and their metadata (`portfolio_meta`), runs, schedules, pipelines, tokens and query history.
 - **Delta mirror:** `state_dir/accounts_delta` is a separate operational Delta table maintained off the event loop by `finaimine-jobs`. It stores `username`, `email`, `role`, `password_hash` (Argon2id/scrypt hash string, never a plaintext password), `disabled`, `created_via`, `created_at`, and `updated_at` — **not** `session_epoch`, `last_login_at`, or access requests. Change Data Feed is never enabled on it. It is outside the warehouse, `TABLE_PATHS`, Spark catalog, Tables, Storage, wiki and AI mounts.
 - A plain login updates only `last_login_at` in SQLite and causes no Delta commit unless it upgrades a legacy scrypt hash.
 - **Not a backup substitute:** `accounts_delta` is a mirror only, with no restore command. Always back up `jobrunner.db` (and `user_state.db`, AI state, warehouse and config) consistently. Vacuum runs daily with a 168-hour minimum retention, so old Parquet files and backups can retain removed usernames past vacuum.
@@ -304,6 +339,7 @@ Settings live in `deploy/casaos/.env`. After a change, run the start command aga
 |---|---|
 | `JOBRUNNER_USERNAME`, `JOBRUNNER_PASSWORD` | The first admin account. The password needs at least 12 characters |
 | `JOBRUNNER_SECRET_KEY` | Signs login sessions. At least 32 random characters. Changing it signs everyone out |
+| `JOBRUNNER_PORTFOLIO_KEY` | Optional key (32+ characters) that encrypts uploaded portfolios. Leave empty to use `JOBRUNNER_SECRET_KEY`. Set it to the old `JOBRUNNER_SECRET_KEY` before rotating that key so portfolios stay readable |
 | `SERVER_HOST` | The address other machines use for this server |
 | `JOBRUNNER_RETURN_ORIGINS` | Every address people use to open the dashboard, separated by commas. Sign-in only returns to addresses listed here |
 | `JOBRUNNER_VIEWER_PREDICTIONS` | Whether Viewer accounts may see model predictions in the dashboard (`false` by default) |
@@ -418,9 +454,11 @@ sudo docker compose -f /var/lib/casaos/apps/finaimine-data/docker-compose.yml up
 
 Back up the warehouse, config and state (`jobrunner.db`, `user_state.db`, and AI's `chat.db`) together, with the containers stopped (or using SQLite's backup API). The key that hides usernames in tracking requests lives in `jobrunner.db`, and `state_dir/accounts_delta` is a mirror only — never a replacement for backing up `jobrunner.db`.
 
-**Coming from a version without portfolios:** run **Instrument lists (NSE, BSE, AMFI)** and **Company logos (Wikidata, Wikipedia)** once from **Jobs** after updating. The daily pipeline keeps both current from then on. Don't run the "Create" table jobs for this, because they empty existing tables.
+**Coming from a version without portfolios:** run **Instrument lists (NSE, BSE, AMFI)** and **Company logos (Wikidata, Wikipedia, websites)** once from **Jobs** after updating. The daily pipeline keeps both current from then on. Don't run the "Create" table jobs for this, because they empty existing tables.
 
-For a rollback from schema v7 or v8, stop all writes and close public ingress first, restore matching pre-upgrade backups and images together, delete stale `-wal`/`-shm` sidecars from the restore target, and archive `state_dir/accounts_delta` so it rebuilds cleanly from the restored SQLite database. Older images skip newer versions and cannot verify Argon2id hashes, so never just downgrade `PRAGMA user_version`.
+**Coming from schema v8 (plain-text portfolios):** update **FinAiMine-Data and FinAiMine-UI together** because `/api/me` now includes `account_id` and portfolio routes require the `X-FinAiMine-Expected-Account` header. On first start, `finaimine-jobs` assigns each account a permanent `account_id`, encrypts existing portfolios with `JOBRUNNER_PORTFOLIO_KEY` (or `JOBRUNNER_SECRET_KEY`), removes the old plain-text tables, and records a cleanup-pending flag until `VACUUM` and WAL truncation are verified (portfolio routes return 503 until cleanup finishes; the rest of the app still starts). Backups taken before this version may still hold plain-text portfolios. If you change the key later without keeping the old value in `JOBRUNNER_PORTFOLIO_KEY`, the key check fails and every portfolio route (writes included) returns 503 without deleting or modifying anything until you restore the key. If there are no stored portfolios, a new key replaces the check value automatically. Recreated same-name accounts start empty (both portfolios and tracking requests).
+
+For a rollback from schema v7, v8 or v9, stop all writes and close public ingress first, restore matching pre-upgrade backups and images together, delete stale `-wal`/`-shm` sidecars from the restore target, and archive `state_dir/accounts_delta` so it rebuilds cleanly from the restored SQLite database. Older images skip newer versions and cannot verify Argon2id hashes, so never just downgrade `PRAGMA user_version`.
 
 <details>
 <summary><strong>Upgrading an older Windows install</strong></summary>

@@ -29,6 +29,7 @@ WORKSPACE_SESSION_COOKIE = "finaimine_session"
 UI_SESSION_COOKIE = "finaimine_ui_session"
 SESSION_SCOPE_HEADER = "X-FinAiMine-Session-Scope"
 EXPECTED_USER_HEADER = "X-FinAiMine-Expected-User"
+EXPECTED_ACCOUNT_HEADER = "X-FinAiMine-Expected-Account"
 
 SCOPE_WORKSPACE = "workspace"
 SCOPE_UI = "ui"
