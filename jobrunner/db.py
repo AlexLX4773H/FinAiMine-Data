@@ -312,14 +312,20 @@ CREATE TABLE portfolio_meta (
 INSERT INTO portfolio_meta (key, value) VALUES ('tracking_detach_pending', X'31');
 """
 
-MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8, 9: _V9}
+# v10: when each schedule was last handled, so one that came due while the computer was off still runs (scheduler.py).
+_V10 = """
+ALTER TABLE schedules ADD COLUMN last_due_at TEXT;
+"""
+
+MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8, 9: _V9,
+              10: _V10}
 SCHEMA_VERSION = max(MIGRATIONS)
 QUERY_HISTORY_KEEP = 500
 
 _RUN_FIELDS = ("job_id", "params", "status", "trigger", "queued_at", "started_at",
                "finished_at", "exit_code", "message", "log_path", "parent_run_id", "step_index",
                "output_path", "spec", "started_by")
-_SCHEDULE_FIELDS = ("name", "job_id", "cron", "params", "enabled")
+_SCHEDULE_FIELDS = ("name", "job_id", "cron", "params", "enabled", "last_due_at")
 _USER_FIELDS = ("role", "password_hash", "disabled", "session_epoch", "updated_at", "last_login_at", "email")
 _COLUMNS = {"params": "params_json", "trigger": '"trigger"', "spec": "spec_json"}
 _ROLE_RANK = {"viewer": 0, "reader": 1, "writer": 2, "contributor": 3}
@@ -461,6 +467,7 @@ class ScheduleRow:
     cron: str
     params: Dict[str, str]
     enabled: bool
+    last_due_at: Optional[str] = None  # when it was last queued, or set up
 
 
 def _value(field: str, value):
@@ -496,6 +503,7 @@ def _schedule_from(row: sqlite3.Row) -> ScheduleRow:
     return ScheduleRow(
         id=row["id"], name=row["name"], job_id=row["job_id"], cron=row["cron"],
         params=json.loads(row["params_json"] or "{}"), enabled=bool(row["enabled"]),
+        last_due_at=row["last_due_at"],
     )
 
 
@@ -870,8 +878,8 @@ class Db(TrackingStore):
                         enabled: bool = True) -> int:
         with self._conn() as conn:
             cur = conn.execute(
-                "INSERT INTO schedules (name, job_id, cron, params_json, enabled) VALUES (?, ?, ?, ?, ?)",
-                (name, job_id, cron, _value("params", params), _value("enabled", enabled)),
+                "INSERT INTO schedules (name, job_id, cron, params_json, enabled, last_due_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (name, job_id, cron, _value("params", params), _value("enabled", enabled), utc_now_iso()),
             )
             return int(cur.lastrowid)
 

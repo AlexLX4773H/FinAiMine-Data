@@ -1,10 +1,15 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from jobrunner.db import RunRow
-from jobrunner.scheduler import JobScheduler, format_ist, housekeeping, next_fire_time, validate_cron
+from jobrunner.scheduler import CATCH_UP_DELAY, JobScheduler, format_ist, housekeeping, next_fire_time, validate_cron
+
+
+def last_handled(db, schedule_id, ago):
+    """Pretend the schedule was last handled that long ago."""
+    db.update_schedule(schedule_id, last_due_at=(datetime.now(timezone.utc) - ago).isoformat())
 
 
 def test_cron_rejects_numeric_day_of_week():
@@ -69,6 +74,8 @@ async def test_scheduled_fire_enqueues_enabled_schedule_only(db, fake_queue, set
     try:
         first, second = db.list_schedules()[:2]
         s.upsert(second.id, second.name, second.job_id, second.cron, second.params, False)
+        for x in (first, second):
+            last_handled(db, x.id, timedelta(days=8))
         await s._fire(first.id)
         await s._fire(second.id)
         assert fake_queue.enqueued == [("pipeline_daily", {}, "schedule")]
@@ -120,6 +127,7 @@ async def test_scheduled_fire_enqueues_on_the_event_loop_thread(db, settings):
     s.start()
     try:
         first = db.list_schedules()[0]
+        last_handled(db, first.id, timedelta(days=8))
         s._scheduler.get_job(f"schedule-{first.id}").modify(next_run_time=datetime.now(timezone.utc))
         s._scheduler.wakeup()
         with anyio.fail_after(5):
@@ -140,6 +148,7 @@ async def test_schedule_for_a_pipeline_queues_the_pipeline(db, fake_queue, setti
     try:
         sid = s.upsert(None, "Mine nightly", f"pipeline:{pid}", "0 22 * * *", {}, True)
         assert s._scheduler.get_job(f"schedule-{sid}") is not None
+        last_handled(db, sid, timedelta(days=2))
         await s._fire(sid)
         assert fake_queue.enqueued[-1] == (f"pipeline:{pid}", {}, "schedule")
         with pytest.raises(ValueError, match="unknown pipeline: 999"):
@@ -205,5 +214,86 @@ async def test_schedule_rejects_unknown_target(db, fake_queue, settings, tmp_pat
         with pytest.raises(ValueError, match=message):
             s.upsert(None, "Bad", target, "0 22 * * *", {}, True)
         assert len(db.list_schedules()) == before
+    finally:
+        s.shutdown()
+
+
+@pytest.mark.anyio
+async def test_missed_schedules_start_once_oldest_first(db, fake_queue, settings):
+    s = JobScheduler(db, fake_queue, settings)
+    s.start()
+    try:
+        for x in db.list_schedules():
+            db.update_schedule(x.id, enabled=False)
+        # Added in the wrong order on purpose: the retrain is due half an hour after the refresh.
+        now = datetime.now(ZoneInfo("Asia/Kolkata"))
+        train, refresh = now - timedelta(hours=2), now - timedelta(hours=2, minutes=30)
+        ids = [s.upsert(None, name, job, f"{at.minute} {at.hour} * * *", {}, True)
+               for name, job, at in (("Retrain", "train_models", train), ("Refresh", "pipeline_daily", refresh))]
+        later = now + timedelta(hours=2)
+        waiting = s.upsert(None, "Later", "qa_checks", f"{later.minute} {later.hour} * * *", {}, True)
+        off = s.upsert(None, "Off", "ingest_news", f"{train.minute} {train.hour} * * *", {}, False)
+        for sid in ids + [off]:
+            last_handled(db, sid, timedelta(days=5))
+        last_handled(db, waiting, timedelta(hours=3))
+        await s._catch_up()
+        assert fake_queue.enqueued == [("pipeline_daily", {}, "schedule"), ("train_models", {}, "schedule")]
+        await s._catch_up()
+        for sid in ids:
+            await s._fire(sid)  # APScheduler firing late for the same time
+        assert len(fake_queue.enqueued) == 2
+    finally:
+        s.shutdown()
+
+
+@pytest.mark.anyio
+async def test_a_restart_finds_what_was_missed_but_an_upgrade_does_not(db, fake_queue, settings):
+    s = JobScheduler(db, fake_queue, settings)
+    s.start()
+    s.shutdown()
+    first, second = db.list_schedules()[:2]
+    last_handled(db, first.id, timedelta(days=8))
+    db.update_schedule(second.id, last_due_at=None)  # a database from before last_due_at
+    s = JobScheduler(db, fake_queue, settings)
+    s.start()
+    try:
+        wait = s._scheduler.get_job("catch-up").next_run_time - datetime.now(timezone.utc)
+        assert timedelta(0) < wait <= CATCH_UP_DELAY and fake_queue.enqueued == []
+        await s._catch_up()
+        assert fake_queue.enqueued == [("pipeline_daily", {}, "schedule")]
+    finally:
+        s.shutdown()
+
+
+@pytest.mark.anyio
+async def test_changing_a_schedule_forgets_what_was_missed(db, fake_queue, settings):
+    s = JobScheduler(db, fake_queue, settings)
+    s.start()
+    try:
+        first, second, third = db.list_schedules()
+        for x in (first, second, third):
+            last_handled(db, x.id, timedelta(days=8))
+        s.upsert(first.id, first.name, first.job_id, "5 19 * * mon-fri", {}, True)
+        db.update_schedule(second.id, enabled=False)
+        s.upsert(second.id, second.name, second.job_id, second.cron, {}, True)
+        s.upsert(third.id, "New name", third.job_id, third.cron, {}, True)
+        await s._catch_up()
+        assert fake_queue.enqueued == [(third.job_id, {}, "schedule")]
+    finally:
+        s.shutdown()
+
+
+@pytest.mark.anyio
+async def test_a_time_in_the_future_does_not_block_a_schedule(db, fake_queue, settings):
+    s = JobScheduler(db, fake_queue, settings)
+    s.start()
+    try:
+        first, second = db.list_schedules()[:2]
+        for x in (first, second):
+            last_handled(db, x.id, -timedelta(days=30))
+        await s._fire(first.id)
+        await s._catch_up()
+        assert fake_queue.enqueued == [("pipeline_daily", {}, "schedule")]
+        assert datetime.fromisoformat(db.get_schedule(second.id).last_due_at) <= datetime.now(timezone.utc)
     finally:
         s.shutdown()

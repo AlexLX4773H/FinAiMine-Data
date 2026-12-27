@@ -598,7 +598,7 @@ def test_v8_database_migrates_to_v9_sealed_and_scrubs_plaintext_bytes(tmp_path, 
 
     check = sqlite3.connect(path)
     try:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 9
+        assert check.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 10
         assert check.execute("PRAGMA foreign_key_check").fetchall() == []
         fk_sql = check.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'access_requests'").fetchone()[0]
         assert "REFERENCES users(username) ON DELETE CASCADE" in fk_sql
@@ -1141,7 +1141,7 @@ def test_concurrent_schema_upgrades_serialize_cleanly(tmp_path):
 
     check = sqlite3.connect(path)
     try:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 10
         assert check.execute("PRAGMA foreign_key_check").fetchall() == []
         acct = check.execute("SELECT account_id FROM users WHERE username = 'ann'").fetchone()[0]
         assert len(acct) == 32

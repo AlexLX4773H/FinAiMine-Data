@@ -2,6 +2,10 @@
 Schedules: APScheduler 3.x in IST. A fired schedule just enqueues a run (trigger "schedule") of its
 target: a job, "pipeline:<id>" or "notebook:<path>" (jobrunner/targets.py; stored in schedules.job_id).
 
+APScheduler keeps nothing on disk, so what came due while the computer was off or asleep would be lost. Each
+schedule therefore stores when it was last handled (schedules.last_due_at), and a check shortly after the start and
+every few minutes queues what was missed: once per schedule, however many times it was missed.
+
 Day-of-week must use names (mon..sun): APScheduler 3 numbers days from Monday=0, unlike crontab.
 """
 
@@ -14,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
 from jobrunner import targets
 from jobrunner.config import Settings
@@ -26,6 +31,10 @@ DEFAULT_SCHEDULES = (
     ("Weekly retrain", "pipeline_train", "0 9 * * sat"),
     ("Weekly maintenance", "delta_maintenance", "0 8 * * sun"),
 )
+
+# After a reboot Docker starts every container at once: give the network and Spark a moment first.
+CATCH_UP_DELAY = timedelta(minutes=2)
+CATCH_UP_EVERY = timedelta(minutes=5)
 
 _DAY = r"(mon|tue|wed|thu|fri|sat|sun)"
 _DOW_RE = re.compile(rf"^(\*|{_DAY}(-{_DAY})?(,{_DAY}(-{_DAY})?)*)$")
@@ -46,6 +55,15 @@ def validate_cron(cron: str, tz: str = "Asia/Kolkata") -> None:
 
 def next_fire_time(cron: str, after: datetime, tz: str = "Asia/Kolkata") -> datetime:
     return CronTrigger.from_crontab(cron, timezone=tz).get_next_fire_time(None, after)
+
+
+def _first_due(cron: str, last: datetime, tz: str) -> datetime:
+    """The first time after ``last`` that the schedule was or will be due."""
+    return next_fire_time(cron, last + timedelta(microseconds=1), tz)
+
+
+def _parse(raw: Optional[str]) -> Optional[datetime]:
+    return datetime.fromisoformat(raw) if raw else None
 
 
 def format_ist(dt: datetime) -> str:
@@ -80,7 +98,14 @@ class JobScheduler:
             job_defaults={"coalesce": True, "misfire_grace_time": 3600, "max_instances": 1},
         )
         for schedule in self.db.list_schedules():
+            if schedule.last_due_at is None:  # from before this was stored: nothing is known to be missed
+                self._mark_handled(schedule.id, datetime.now(timezone.utc))
             self._register(schedule)
+        self._scheduler.add_job(
+            self._catch_up,
+            IntervalTrigger(seconds=int(CATCH_UP_EVERY.total_seconds()), timezone=self.settings.tz),
+            next_run_time=datetime.now(timezone.utc) + CATCH_UP_DELAY, id="catch-up", replace_existing=True,
+        )
         self._scheduler.add_job(
             housekeeping, CronTrigger.from_crontab("0 3 * * *", timezone=self.settings.tz),
             args=[self.db, self.settings.logs_dir, self.settings.log_retention_days],
@@ -103,9 +128,12 @@ class JobScheduler:
         if schedule_id is None:
             schedule_id = self.db.insert_schedule(name, job_id, cron, clean, enabled)
         else:
-            if self.db.get_schedule(schedule_id) is None:
+            before = self.db.get_schedule(schedule_id)
+            if before is None:
                 raise ValueError("unknown schedule")
             self.db.update_schedule(schedule_id, name=name, job_id=job_id, cron=cron, params=clean, enabled=enabled)
+            if (before.job_id, before.cron, before.enabled) != (job_id, cron, enabled):
+                self._mark_handled(schedule_id, datetime.now(timezone.utc))  # nothing is missed from before a change
         schedule = self.db.get_schedule(schedule_id)
         if self._scheduler is not None and schedule is not None:
             self._register(schedule)
@@ -147,7 +175,37 @@ class JobScheduler:
         schedule = self.db.get_schedule(schedule_id)
         if schedule is None or not schedule.enabled:
             return
+        now = datetime.now(timezone.utc)
+        last = _parse(schedule.last_due_at)
+        # The catch-up check may have queued this one already. A time in the future (the clock was wrong) proves nothing.
+        if last is not None and last <= now and _first_due(schedule.cron, last, self.settings.tz) > now:
+            return
+        self._enqueue(schedule, now)
+
+    async def _catch_up(self) -> None:
+        """Queue every schedule that came due since it was last handled, oldest first and each only once."""
+        now = datetime.now(timezone.utc)
+        missed = []
+        for schedule in self.db.list_schedules():
+            if not schedule.enabled:
+                continue
+            last = _parse(schedule.last_due_at)
+            if last is None or last > now:
+                self._mark_handled(schedule.id, now)
+                continue
+            due = _first_due(schedule.cron, last, self.settings.tz)
+            if due <= now:
+                missed.append((due, schedule.id, schedule))
+        for due, _, schedule in sorted(missed, key=lambda m: m[:2]):
+            logger.warning("Schedule %r was due %s and did not run; starting it now.", schedule.name, format_ist(due))
+            self._enqueue(schedule, now)
+
+    def _enqueue(self, schedule: ScheduleRow, now: datetime) -> None:
+        self._mark_handled(schedule.id, now)
         try:
             self.queue.enqueue(schedule.job_id, schedule.params, "schedule")
         except ValueError as e:
             logger.warning("Schedule %r could not start: %s", schedule.name, e)
+
+    def _mark_handled(self, schedule_id: int, now: datetime) -> None:
+        self.db.update_schedule(schedule_id, last_due_at=now.astimezone(timezone.utc).isoformat())

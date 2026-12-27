@@ -25,7 +25,7 @@
 {% block content %}
 <div class="page-head">
   <h1>Schedules</h1>
-  <p class="muted">Times are India time (IST). Day-of-week uses names: <span class="mono">mon-fri</span>, <span class="mono">sat</span>, <span class="mono">sun</span>. Tickers, period and skip news are for jobs that take them; leave them empty for pipelines and notebooks.</p>
+  <p class="muted">Times are India time (IST). Day-of-week uses names: <span class="mono">mon-fri</span>, <span class="mono">sat</span>, <span class="mono">sun</span>. Tickers, period and skip news are for jobs that take them; leave them empty for pipelines and notebooks. If the computer was off or asleep when a run was due, it starts a few minutes after the computer is back, once per schedule.</p>
 </div>
 {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
 <datalist id="cron-presets">

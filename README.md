@@ -100,7 +100,7 @@ This is a research tool, not financial advice.
 
 | Page | What it is for |
 |---|---|
-| **Jobs, Runs, Schedules** | Run ingestion, transforms, training, backups and maintenance by hand or on a timetable, with live logs. On Runs, **Refresh** sits beside the filters and updates both the list and the running status beside the title |
+| **Jobs, Runs, Schedules** | Run ingestion, transforms, training, backups and maintenance by hand or on a timetable, with live logs. A scheduled run missed while the computer was off or asleep starts by itself a few minutes after it is back: once per schedule, oldest first. On Runs, **Refresh** sits beside the filters and updates both the list and the running status beside the title |
 | **Pipelines** | Chain jobs and notebooks into one run. Click a pipeline to see the jobs it runs, in order |
 | **Tables, SQL editor** | Browse table schemas, previews, history and CREATE statements (each button toggles open and closed), see how much disk space each table and each layer takes, and run read-only SQL |
 | **Notebooks** | JupyterLab with Spark ready to use |
@@ -155,7 +155,7 @@ Signed-in users can request a higher role from the dashboard profile page (`/pro
 
 ### Where accounts are stored
 
-- **Authority:** `state_dir/jobrunner.db` (SQLite, schema v9) holds accounts (including permanent `account_id`, excluded from the Delta mirror), `session_epoch`, `last_login_at`, `signup_daily_counts`, `reserved_usernames`, `access_requests`, encrypted portfolios and their metadata (`portfolio_meta`), runs, schedules, pipelines, tokens and query history.
+- **Authority:** `state_dir/jobrunner.db` (SQLite, schema v10) holds accounts (including permanent `account_id`, excluded from the Delta mirror), `session_epoch`, `last_login_at`, `signup_daily_counts`, `reserved_usernames`, `access_requests`, encrypted portfolios and their metadata (`portfolio_meta`), runs, schedules, pipelines, tokens and query history.
 - **Delta mirror:** `state_dir/accounts_delta` is a separate operational Delta table maintained off the event loop by `finaimine-jobs`. It stores `username`, `email`, `role`, `password_hash` (Argon2id/scrypt hash string, never a plaintext password), `disabled`, `created_via`, `created_at`, and `updated_at` — **not** `session_epoch`, `last_login_at`, or access requests. Change Data Feed is never enabled on it. It is outside the warehouse, `TABLE_PATHS`, Spark catalog, Tables, Storage, wiki and AI mounts.
 - A plain login updates only `last_login_at` in SQLite and causes no Delta commit unless it upgrades a legacy scrypt hash.
 - **Not a backup substitute:** `accounts_delta` is a mirror only, with no restore command. Always back up `jobrunner.db` (and `user_state.db`, AI state, warehouse and config) consistently. Vacuum runs daily with a 168-hour minimum retention, so old Parquet files and backups can retain removed usernames past vacuum.

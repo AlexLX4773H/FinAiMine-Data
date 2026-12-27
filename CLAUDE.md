@@ -46,6 +46,7 @@ What to collect lives in JSON files under `CONFIG_STORE_PATH` (`./config_store` 
 
 ### Job app (`jobrunner/`)
 - **The web process never imports pyspark.** Every run is a child process: an argv list with no shell, wrapped in `flock` on the shared writer lock (`jobs.flock_prefix`). The child becomes the Spark driver. Exit code 75 means the writer lock was busy. The Tables page reads Delta through `deltalake` only.
+- **Schedules** (`scheduler.py`): APScheduler holds them in memory only, so `schedules.last_due_at` records when each was last handled. `_catch_up` (2 min after start, then every 5 min) queues a missed one once; `_fire` skips what it already queued. Changing the cron, target or state of a schedule resets it.
 - **Run targets** (`targets.py`): a single string is stored in `runs.job_id` and `schedules.job_id`. It has three forms: a job id from `jobs.JOBS`, `pipeline:<id>`, or `notebook:<relative path>` (run with papermill).
 - **Adding a job:** add a `JobSpec` to `jobs.JOBS`. Parameters are whitelisted: allow them in `validate_params` and map them to flags in `build_argv`.
 - **Queue** (`runner.py`): one run at a time. A pipeline holds the single slot for all its steps, each step is a child run with `parent_run_id`, and the first failure marks the remaining steps SKIPPED.
