@@ -298,6 +298,61 @@ class Fundamentals(_Contract):
     debt_to_equity: float | None
     revenue: float | None
     net_income: float | None
+    scope: Literal["consolidated", "standalone"] | None = None
+    price_as_of: str | None = None
+    ttm_end: str | None = None
+    balance_as_of: str | None = None
+    profile_as_of: str | None = None
+    industry: str | None = None
+    sector: str | None = None
+    sector_pe: float | None = None
+    roe_pct: float | None = None
+    book_value: float | None = None
+    face_value: float | None = None
+    issued_shares: float | None = None
+    metric_sources: dict[str, str] = Field(default_factory=dict)
+
+
+class ShareholdingQuarter(_Contract):
+    quarter_end: str
+    published_at: str | None
+    promoters_pct: float | None
+    dii_pct: float | None
+    fii_pct: float | None
+    public_pct: float | None
+    mutual_funds_pct: float | None
+    government_pct: float | None
+    coverage: str
+    source: str
+
+
+class ShareholdingResponse(_Contract):
+    symbol: str
+    source: str
+    quarters: list[ShareholdingQuarter]
+
+
+class FinancialPeriod(_Contract):
+    period_start: str | None
+    period_end: str
+    published_at: str | None
+    revenue: float | None
+    profit: float | None
+    revenue_change: float | None
+    revenue_change_pct: float | None
+    profit_change: float | None
+    profit_change_pct: float | None
+    comparison_end: str | None
+    source: str
+
+
+class FinancialPerformanceResponse(_Contract):
+    symbol: str
+    source: str
+    scope: Literal["consolidated", "standalone"] | None
+    available_scopes: list[Literal["consolidated", "standalone"]]
+    quarters: list[FinancialPeriod]
+    years: list[FinancialPeriod]
 
 
 class StockForecast(_Contract):

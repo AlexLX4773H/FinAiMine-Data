@@ -130,3 +130,43 @@ def test_wiki_documents_daily_and_intraday_finality_rules(client_as):
     assert "share split" in intraday
     assert "when the market is closed" in intraday.lower()
     assert "lacks" in intraday
+
+
+def test_wiki_documents_dashboard_controls_and_portfolio_figures(client_as):
+    entries = _payload(client_as("reader"))
+    guide = entries["guide:warehouse"]["details"]
+    assert "Markets and My Portfolio" in guide
+    assert "minimised" in guide
+    assert "arrow at a tile's top right" in guide
+    assert "remembered" in guide
+    assert "Price change" in guide
+    assert "My profit or loss" in guide
+    assert "buy price" in guide
+    assert "Invested" in guide
+    assert "both a price and a known cost" in guide
+    assert "90%" in guide
+    assert "20" in guide
+    assert "same way" in guide
+    # Guide stays generic and free of personal figures.
+    assert "₹" not in guide
+
+    # Warehouse snapshot table stays separate from personal portfolio valuation.
+    snapshot = entries["table:gold_portfolio_summary"]["details"]
+    assert "My profit or loss" not in snapshot
+    assert "buy price" not in snapshot
+    assert "Invested" not in snapshot
+
+
+def test_wiki_documents_prediction_concentration_and_limits(client_as):
+    entries = _payload(client_as("reader"))
+    guesses = entries["table:gold_prediction_guesses"]["details"]
+    assert "pooled-gb" in guesses
+    assert "measures shared by the whole market" in guesses
+    assert "nearly every stock the same direction" in guesses
+    assert "does not guarantee a mix of up and down guesses" in guesses
+
+    backtests = entries["table:gold_prediction_backtests"]["details"]
+    assert "measures shared by the whole market" in backtests
+    assert "does not guarantee a mix of up and down guesses" in backtests
+    assert "Direction accuracy measures how often the sign was right" in backtests
+    assert "pick which stocks will perform best" in backtests

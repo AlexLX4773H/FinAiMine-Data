@@ -37,6 +37,9 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
     JobSpec("pipeline_train", "Pipelines", "Full pipeline + train models",
             "The full pipeline, then retrain the return models and append predictions.",
             _PIPELINE + ("--train",), ("tickers", "skip_news"), 180),
+    JobSpec("pipeline_models", "Pipelines", "Train models and predict",
+            "Score past guesses, train all three models and check the results. Uses stored data.",
+            _PIPELINE + ("--models-only",), (), 240),
     JobSpec("backfill_5y", "Pipelines", "Backfill (configured years)",
             "The full pipeline, fetching every stock and fund from backfill_years in ingestion.json.",
             _PIPELINE + ("--backfill",), ("tickers", "skip_news"), 240),
@@ -55,6 +58,9 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
     JobSpec("ingest_fundamentals", "Ingest", "Fundamentals (yfinance)",
             "Revenue, net income, EPS, P/E and more into bronze/fundamentals.",
             ("python", "-m", "etl.ingest_fundamentals"), (), 30),
+    JobSpec("ingest_nse_filings", "Ingest", "NSE filings (shareholding, results, profile)",
+            "Shareholding patterns, quarterly and yearly results, and company profiles from NSE.",
+            ("python", "-m", "etl.ingest_nse_filings"), (), 30),
     JobSpec("ingest_mutual_funds", "Ingest", "Mutual fund NAVs (mftool)",
             "Latest NAV for the tracked AMFI schemes into bronze/mutual_funds.",
             ("python", "-m", "etl.ingest_mutual_funds"), (), 15),
@@ -127,9 +133,12 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
 
 # What run_pipeline.py does, in order, as the jobs that do the same work one at a time.
 # tests/test_ingest_windows.py runs run_pipeline.py against this list, so the two can't drift apart.
-_PIPELINE_STEPS = ("ingest_prices", "ingest_intraday", "ingest_bhavcopy", "ingest_news", "ingest_fundamentals", "ingest_mutual_funds",
-                   "ingest_instruments", "ingest_logos", "transform_silver", "transform_gold", "score_predictions",
-                   "train_models", "qa_checks")
+_PIPELINE_STEPS = ("ingest_prices", "ingest_intraday", "ingest_bhavcopy", "ingest_news", "ingest_fundamentals",
+                    "ingest_nse_filings", "ingest_mutual_funds",
+                    "ingest_instruments", "ingest_logos", "transform_silver", "transform_gold", "score_predictions",
+                    "train_models", "qa_checks")
+
+_MODEL_PIPELINE_STEPS = ("score_predictions", "train_models", "qa_checks")
 
 
 def pipeline_steps(job_id: str) -> List[JobSpec]:
@@ -137,6 +146,8 @@ def pipeline_steps(job_id: str) -> List[JobSpec]:
     spec = JOBS.get(job_id)
     if spec is None or spec.group != PIPELINE_GROUP:
         raise ValueError(f"not a built-in pipeline: {job_id}")
+    if job_id == "pipeline_models":
+        return [JOBS[step] for step in _MODEL_PIPELINE_STEPS]
     trains = "--train" in spec.argv
     return [JOBS[step] for step in _PIPELINE_STEPS if trains or step != "train_models"]
 

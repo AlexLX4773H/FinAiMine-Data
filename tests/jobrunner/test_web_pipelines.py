@@ -165,14 +165,19 @@ def test_builtin_pipeline_page_lists_its_jobs_in_order(logged_in):
     assert 'href="/pipelines/builtin/pipeline_daily"' in logged_in.get("/pipelines").text
     daily = logged_in.get("/pipelines/builtin/pipeline_daily").text
     order = _positions(daily, ["Prices (yfinance)", "Intraday prices (5-minute)", "Bhavcopy + delivery % (NSE)", "News (RSS + yfinance)",
-                               "Fundamentals (yfinance)", "Mutual fund NAVs (mftool)", "Instrument lists (NSE, BSE, AMFI)",
+                               "Fundamentals (yfinance)", "NSE filings (shareholding, results, profile)",
+                               "Mutual fund NAVs (mftool)", "Instrument lists (NSE, BSE, AMFI)",
                                "Company logos (Wikidata, Wikipedia, websites)", "Build Silver tables",
                                "Build Gold tables", "Score past predictions", "Data quality checks"])
     assert order == sorted(order)
-    assert "12 steps, in this order" in daily and "Train models" not in daily
+    assert "13 steps, in this order" in daily and "Train models" not in daily
     train = logged_in.get("/pipelines/builtin/pipeline_train").text
     order = _positions(train, ["Build Gold tables", "Train models + predictions", "Data quality checks"])
-    assert "13 steps, in this order" in train and order == sorted(order)
+    assert "14 steps, in this order" in train and order == sorted(order)
+    models = logged_in.get("/pipelines/builtin/pipeline_models").text
+    order = _positions(models, ["Score past predictions", "Train models + predictions", "Data quality checks"])
+    assert "3 steps, in this order" in models and order == sorted(order)
+    assert "Prices (yfinance)" not in models
 
 
 @pytest.mark.parametrize("job_id", ["nope", "ingest_prices"])

@@ -11,21 +11,26 @@ from models.features import FEATURE_COLS
 class PooledGBForecaster(Forecaster):
     """One HistGradientBoostingRegressor per horizon, pooled across all non-index stocks.
 
-    Because shares tend to drift upward over time, raw regression models predict UP ~95% of
+    Because shares tend to drift upward over time, raw regression models predict UP most of
     the time. This model winsorises training labels at the 1%/99% quantiles, fits on
     ``label - train_median``, and subtracts the median of its in-training predictions at
     predict time. The resulting value is the predicted return relative to the usual drift,
-    and its sign gives the direction (``>= 0`` -> UP, ``< 0`` -> DOWN). Note: on longer
-    horizons, DOWN guesses have historically performed poorly in rising markets; the
-    leaderboard shows both UP and DOWN accuracy openly.
+    and its sign gives the direction (``>= 0`` -> UP, ``< 0`` -> DOWN). Because the model
+    also uses market-wide measures shared by every stock on the same date and does not
+    balance directions within each date, many stocks often get the same direction on a
+    given day; adjusting for the usual drift does not guarantee a mix of UP and DOWN
+    guesses in a single run. Note: on longer horizons, DOWN guesses have historically
+    performed poorly in rising markets; the leaderboard shows both UP and DOWN accuracy
+    openly.
     """
 
     id = "pooled-gb"
-    label = "All-stocks model"
+    label = "Market-wide"
     version = "3.0"
     description = (
-        "Learns from the past prices of all stocks together. "
-        "Leaves out the usual upward drift, so it can say down as well as up."
+        "Learns from the past prices of all stocks together, and from how the whole market has moved. "
+        "Leaves out the usual upward drift, so it can say down as well as up. "
+        "Many stocks often get the same answer on a given day."
     )
 
     def __init__(self, random_state: int = 42) -> None:

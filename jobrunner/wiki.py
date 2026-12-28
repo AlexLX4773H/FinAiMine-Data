@@ -14,7 +14,7 @@ from etl.table_ddl import medallion_ddls
 from jobrunner import notebooks
 from jobrunner.config import Settings
 from jobrunner.db import Db
-from jobrunner.jobs import PIPELINE_GROUP, available_jobs
+from jobrunner.jobs import PIPELINE_GROUP, available_jobs, pipeline_steps
 from jobrunner.tables import Column, table_schema
 from workspace.catalog import LAYERS, layer_of, sql_name
 
@@ -97,6 +97,41 @@ TABLE_DOCS = {
         "Looks up Wikidata's logo image first, then the confirmed Wikipedia article's lead image, then a matching logo file used inside that article, and finally the official website icon (from Yahoo Finance, or the fund house site for ETFs). Stores the link and the page it came from, never the image. Stocks without a logo are checked on every run; found ones are rechecked after 30 days. A null link means no confirmed logo.",
         ("source:wikimedia", "source:company_websites", "table:bronze_instruments"), "ingest_logos",
     ),
+    "bronze_shareholding": (
+        "Raw NSE quarterly shareholding filing rows and XBRL aggregates",
+        "Stores promoters, DII, FII, public, mutual fund and government percentages per ticker, quarter_end and filing_id, with publication timestamps and revision status. Typed-member holder rows are never stored.",
+        ("source:nse_filings",), "ingest_nse_filings",
+    ),
+    "silver_shareholding": (
+        "Normalized NSE quarterly shareholding history (revisions preserved)",
+        "Four-category split: promoters, DIIs, FIIs and residual public (100 - promoters - DII - FII). FII/DII splits come from XBRL documents from Sep 2022 onward; older quarters keep master-list promoters and public. Models join strictly before session date using the first published version of each quarter.",
+        ("table:bronze_shareholding",), "ingest_nse_filings",
+    ),
+    "bronze_financial_results": (
+        "Raw NSE quarterly and annual financial results filings",
+        "Stores income, profit, EPS, equity, face value and paid-up capital from integrated filing results (Mar 2025 on) and corporate financial results (through Dec 2024). Consolidated first, standalone only when no consolidated filings exist.",
+        ("source:nse_filings",), "ingest_nse_filings",
+    ),
+    "silver_financial_results": (
+        "Cleaned NSE quarterly and annual financial results",
+        "Standardized revenue (total income), profit (total profit for the period), EPS and balance-sheet equity in rupees, keeping revisions and reporting scope.",
+        ("table:bronze_financial_results",), "ingest_nse_filings",
+    ),
+    "bronze_company_profile": (
+        "Raw NSE company classification, share count and valuation snapshots",
+        "Stores macro, sector, industry, basic industry, issued shares, face value and market cap per snapshot date.",
+        ("source:nse_filings",), "ingest_nse_filings",
+    ),
+    "silver_company_profile": (
+        "Latest and historical NSE company profile snapshots",
+        "Provides sector/macro classification for sector-gb and issued shares and face value for stock fundamentals. Note: sector-gb applies today's sector classification across history when older snapshots do not exist.",
+        ("table:bronze_company_profile",), "ingest_nse_filings",
+    ),
+    "silver_fund_nav_cache": (
+        "On-demand mutual fund NAV cache for the Funds Calculator",
+        "Independent of tracked funds and scheduled ingestion. Stores public AMFI scheme NAVs fetched from mfapi.in with bounded timeouts and rate limits; never stores user amounts or account IDs. Written by the web app when someone uses the calculator, not by a job.",
+        ("source:mfapi",), None,  # written by the web app on demand, not by a job
+    ),
     "gold_sentiment_agg": (
         "Daily article counts and mean sentiment per ticker",
         "Groups scored articles by ticker and publication date in IST when available and counts Bullish, Bearish and Neutral labels.",
@@ -118,7 +153,17 @@ TABLE_DOCS = {
         "Append-only multi-horizon prediction guesses from every registered model run",
         "Stores guess_id, model_id, model_version, run_id, ticker, as_of_date, horizon (1D through 1Y), "
         "horizon_sessions, issued_at, origin_close, predicted_return, implied_close, direction (UP/DOWN), "
-        "train_end_date and estimated target date. Legacy gold_predictions rows are imported once as per-stock-gb.",
+        "train_end_date and estimated target date. Legacy gold_predictions rows are imported once as per-stock-gb. "
+        "Active models: Market-wide (pooled-gb v3.0), Stock-specific (stock-gb v1.0), and Sector peers (sector-gb v1.0). "
+        "The Market-wide model (pooled-gb) uses both individual share prices and measures shared by the whole market, "
+        "so it can give nearly every stock the same direction on a particular day. Adjusting for the usual rise in "
+        "prices does not guarantee a mix of up and down guesses in a single run. Stock-specific fits one small model "
+        "per stock (>= 250 labelled rows) and adds quarterly promoter/DII/FII shareholding at 3M to 1Y. Sector peers "
+        "fits one model per sector group (>= 250 labelled rows) on own, leave-one-out peer and market features, using "
+        "today's sector classification across history and no shareholding. Both scale each guess toward zero by how "
+        "many separate periods of history stand behind it, which changes its size but never its direction. Missing optional tables never break pooled-gb: "
+        "stock-gb runs with NaN shareholding columns when silver.shareholding is absent, and sector-gb is skipped when "
+        "silver.company_profile is absent.",
         ("table:gold_stock_features",), "train_models",
     ),
     "gold_prediction_outcomes": (
@@ -130,7 +175,19 @@ TABLE_DOCS = {
     "gold_prediction_backtests": (
         "Walk-forward backtest summaries per model, version, run and horizon",
         "Stores tested date range, sample count n, right_pct, always_up_pct, UP/DOWN said and right counts, "
-        "MAE, zero-return baseline MAE, and non-overlapping period count.",
+        "MAE, zero-return baseline MAE, and non-overlapping period count. "
+        "Because the Market-wide model (pooled-gb) uses measures shared by the whole market, it can give nearly "
+        "every stock the same direction on a particular day, and adjusting for the usual rise in prices does not "
+        "guarantee a mix of up and down guesses. Direction accuracy measures how often the sign was right. It does "
+        "not establish that the model can pick which stocks will perform best. "
+        "Published walk-forward tests (73 instruments; always up = saying up every time): "
+        "1D 51.2% / 50.0% / 50.1% (always up 50.4%); 2D 49.4% / 49.9% / 49.6% (51.1%); "
+        "1W 49.2% / 49.7% / 49.4% (52.7%); 2W 49.6% / 50.1% / 49.6% (53.6%); "
+        "1M 48.5% / 50.1% / 50.0% (55.3%); 3M 48.4% / 52.7% / 48.4% (59.0%); "
+        "6M 45.2% / 56.8% / 46.5% (65.5%); 1Y 45.1% / 61.0% / 50.0% (72.2%) for pooled-gb / stock-gb / sector-gb. "
+        "Only market-wide 1D beat always up, and by under one point; stock-specific and sector models tell stocks apart "
+        "(mixed up and down on the same day) and shareholding helped stock-specific for 3M-1Y; long periods overlap so "
+        "they rest on few independent cases. Live numbers come from the app's own backtest table.",
         ("table:gold_stock_features",), "train_models",
     ),
     "gold_portfolio_summary": (
@@ -151,6 +208,8 @@ SOURCES = {
     "wikimedia": ("Wikidata and Wikipedia", "Supply links to company logos from Wikidata, article lead images, and logo files inside confirmed articles."),
     "company_websites": ("Company and fund house websites", "Fallback source for logo icons when Wikidata and Wikipedia have no confirmed logo. Browsers load these links directly."),
     "amfi": ("AMFI NAVs via mftool", "AMFI supplies current and historical mutual fund NAVs for tracked schemes."),
+    "nse_filings": ("NSE corporate filings", "Official NSE shareholding patterns, quarterly and annual financial results, and company profiles (macro, sector, industry, issued shares, face value). One request at a time with pacing, timeouts and retries; permanent missing documents are retried after 30 days; individual holder rows are never stored."),
+    "mfapi": ("mfapi.in mutual fund NAV API", "On-demand fallback source for the Funds Calculator when a scheme is not covered by silver.mutual_funds or silver.fund_nav_cache (10 s timeout, one retry, rate-limited)."),
 }
 
 API_READERS = {
@@ -291,7 +350,15 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         "On the Runs page, Refresh sits beside the filters and updates both the list and the status next to the title. "
         "On the Tables page, Preview, Schema, History and CREATE toggle open and closed. "
         "Uploaded user portfolios are not warehouse tables: they are stored encrypted in the workspace SQLite database using a key only the web app holds "
-        "(JOBRUNNER_PORTFOLIO_KEY, or JOBRUNNER_SECRET_KEY when that is unset), owned by permanent account IDs and gated by a startup key check and cleanup check.")
+        "(JOBRUNNER_PORTFOLIO_KEY, or JOBRUNNER_SECRET_KEY when that is unset), owned by permanent account IDs and gated by a startup key check and cleanup check. "
+        "In the dashboard, tiles on Markets and My Portfolio can be minimised with the arrow at a tile's top right, and each account's choices are remembered. "
+        "On My Portfolio, the map lets you choose between \"Price change\" and \"My profit or loss\", which compares what a holding is worth now with the user's own buy price. "
+        "The \"Invested\" figure shows what was paid for holdings that have both a price and a known cost; it excludes unpriced holdings and positions with unknown cost (including merged positions where any contributing cost is unknown). "
+        "On Predictions, a model picker switches between Market-wide (pooled-gb), Stock-specific (stock-gb) and Sector peers (sector-gb), with retired models listed separately. Latest guesses shows a plain note when at least 90% of 20 or more displayed guesses point the same way. "
+        "Stock details include NSE-sourced Shareholding (four-category split: promoters, DIIs, FIIs and residual public = 100 - promoters - DII - FII; first published revision per quarter, strict pre-session date join for models), Fundamentals (TTM EPS, P/E, P/B, ROE, Book value, Face value, Sector P/E as the middle P/E of the profitable tracked companies in the same NSE sector, shown when there are at least three, Dividend yield, Debt to equity, Market cap; missing values stay null, negative earnings produce null P/E), and Financial performance (Quarterly/Yearly total income and total profit, period-over-period change, consolidated first with standalone fallback). "
+        "The Funds Calculator offers Past performance (SIP or lump sum, Direct/Regular sibling switch, stamp duty 0.005% from 1 Jul 2020, XIRR for SIP, CAGR for lump sum, exit loads/taxes/IDCW excluded; young funds start at their first NAV) and Expected return (no fund needed; monthly SIP rate = annual/12, start-of-month instalment). "
+        "The Train models and predict pipeline (pipeline_models, run_pipeline.py --models-only) runs score_predictions, train_models and qa_checks on stored data with no downloads, and exits non-zero if Gold is unusable or any model that should have run fails. "
+        "New tables are created on first write without running destructive create_*_tables jobs. Provider outages (NSE filings or mfapi.in) keep earlier stored data usable and do not stop the full pipeline.")
     for key, (title, summary) in SOURCES.items():
         add(_id("source", key), title, summary)
         link("guide:warehouse", "External sources", _id("source", key))
@@ -323,9 +390,10 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
             summary, details, inputs, producer = TABLE_DOCS[key]
             for source in inputs:
                 flow(source, entry_id)
-            producer_id = _id("job", producer)
-            link(entry_id, "Primary producer", producer_id)
-            access(producer_id, [source.split(":", 1)[1] for source in inputs if source.startswith("table:")], [key])
+            if producer:
+                producer_id = _id("job", producer)
+                link(entry_id, "Primary producer", producer_id)
+                access(producer_id, [source.split(":", 1)[1] for source in inputs if source.startswith("table:")], [key])
         else:
             summary, details = "Configured Delta table", "The live schema is shown when the Delta log is readable."
         if key in API_READERS:
@@ -367,11 +435,11 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         link(_id("source", source), "Source checks", "job:check_sources")
     for source, (key, _, _) in BOOTSTRAP.items():
         access(_id("job", f"ingest_{source}"), [key])
-    access("job:qa_checks", ["silver_prices", "silver_fundamentals", "gold_stock_features", "gold_predictions", "gold_prediction_guesses"])
+    access("job:qa_checks", ["silver_prices", "silver_fundamentals", "gold_stock_features", "gold_predictions", "gold_prediction_guesses", "gold_prediction_outcomes"])
     access("job:delta_maintenance", cfg.TABLE_PATHS, cfg.TABLE_PATHS)
     for key, (summary, _, sources, producer) in TABLE_DOCS.items():
         for source in sources:
-            if source.startswith("source:"):
+            if producer and source.startswith("source:"):
                 link(_id("job", producer), "External sources", source)
                 link(source, "Ingestion jobs", _id("job", producer))
 
@@ -400,12 +468,7 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         add(entry_id, spec.title, spec.description, details, group=spec.group, timeout_min=spec.timeout_min,
             open_url=f"/jobs/{spec.id}/notebook", open_label="View job notebook")
     for key in built_ins:
-        steps = [
-            "ingest_prices", "ingest_intraday", "ingest_bhavcopy", "ingest_news", "ingest_fundamentals", "ingest_mutual_funds",
-            "ingest_instruments", "ingest_logos", "transform_silver", "transform_gold", "score_predictions",
-            *(["train_models"] if key == "pipeline_train" else []),
-            "qa_checks",
-        ]
+        steps = [spec.id for spec in pipeline_steps(key)]
         workflow(_id("pipeline", key), [_id("job", step) for step in steps])
 
     for key, (title, summary, reads) in REPO_NOTEBOOKS.items():

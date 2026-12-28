@@ -24,6 +24,9 @@
     "fundamentals": {
       "enabled": true
     },
+    "nse_filings": {
+      "enabled": true
+    },
     "mutual_funds": {
       "enabled": true,
       "backfill_history": true

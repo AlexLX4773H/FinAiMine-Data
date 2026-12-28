@@ -15,6 +15,8 @@ from models.registry import active_models
 
 logger = logging.getLogger(__name__)
 
+_EXPECTED_DIRECTIONS = {"UP", "DOWN"}
+
 
 def _issues_prices(df: pd.DataFrame, layer: str) -> List[str]:
     issues = []
@@ -92,13 +94,109 @@ def _issues_fundamentals(fundamentals: pd.DataFrame, prices: pd.DataFrame) -> Li
     return issues
 
 
-def run_qa(run_id: Optional[str] = None) -> List[str]:
+def _issues_predictions(
+    guesses: pd.DataFrame,
+    outcomes: pd.DataFrame,
+    gold: pd.DataFrame,
+    *,
+    expect_predictions: bool = False,
+) -> List[str]:
+    """Validate prediction ledger completeness, versions, duplicates, directions, and counted slots."""
+    issues: List[str] = []
+    if guesses.empty:
+        if expect_predictions:
+            issues.append("gold_prediction_guesses: empty (expected active model predictions)")
+        return issues
+
+    required = {"model_id", "horizon", "as_of_date"}
+    if not required.issubset(guesses.columns):
+        return issues
+
+    if "guess_id" in guesses.columns:
+        dup_ids = int(guesses["guess_id"].astype(str).duplicated().sum())
+        if dup_ids:
+            issues.append(f"gold_prediction_guesses: {dup_ids} duplicate guess_id row(s)")
+
+    if "direction" in guesses.columns and "predicted_return" in guesses.columns:
+        dirs = guesses["direction"].astype(str).str.upper()
+        bad_dir = int((~dirs.isin(_EXPECTED_DIRECTIONS)).sum())
+        if bad_dir:
+            issues.append(f"gold_prediction_guesses: {bad_dir} row(s) with invalid direction")
+        rets = pd.to_numeric(guesses["predicted_return"], errors="coerce")
+        non_finite = int((~rets.notna() | ~rets.map(lambda v: math.isfinite(float(v)) if pd.notna(v) else False)).sum())
+        if non_finite:
+            issues.append(f"gold_prediction_guesses: {non_finite} row(s) with non-finite predicted_return")
+        mismatch = int((
+            ((dirs == "UP") & (rets < 0.0))
+            | ((dirs == "DOWN") & (rets >= 0.0))
+        ).sum())
+        if mismatch:
+            issues.append(f"gold_prediction_guesses: {mismatch} row(s) where direction disagrees with predicted_return")
+
+    if not gold.empty and "date" in gold.columns:
+        latest_feat = str(gold["date"].max())[:10]
+        norm_g = guesses.assign(
+            model_id=guesses["model_id"].astype(str),
+            horizon=guesses["horizon"].astype(str),
+            as_of_date=guesses["as_of_date"].astype(str).str.slice(0, 10),
+        )
+        max_by_mh = norm_g.groupby(["model_id", "horizon"])["as_of_date"].max().to_dict()
+        ver_by_mh: dict[tuple[str, str], set[str]] = {}
+        if "model_version" in norm_g.columns:
+            latest_ver_df = norm_g.assign(model_version=norm_g["model_version"].astype(str))
+            for (mid, hid, d_val), grp in latest_ver_df.groupby(["model_id", "horizon", "as_of_date"], sort=False):
+                if d_val == max_by_mh.get((mid, hid)):
+                    ver_by_mh.setdefault((mid, hid), set()).update(grp["model_version"].unique().tolist())
+
+        has_profiles = False
+        profile_path = TABLE_PATHS.get("silver_company_profile")
+        if profile_path:
+            try:
+                has_profiles = not read_delta_table(profile_path).empty
+            except Exception:
+                has_profiles = False
+
+        for m in active_models():
+            if m.id == "sector-gb" and not has_profiles and not any(k[0] == "sector-gb" for k in max_by_mh):
+                logger.info("QA: sector-gb skipped (silver_company_profile is missing or empty).")
+                continue
+            for h_id in HORIZON_IDS:
+                last_g = max_by_mh.get((m.id, h_id))
+                if last_g is None:
+                    issues.append(f"gold_prediction_guesses: missing guesses for {m.id}/{h_id}")
+                    continue
+                if last_g != latest_feat:
+                    issues.append(
+                        f"gold_prediction_guesses: {m.id}/{h_id} latest as_of_date {last_g} != {latest_feat}"
+                    )
+                if m.version and ver_by_mh:
+                    latest_versions = ver_by_mh.get((m.id, h_id), set())
+                    if latest_versions and m.version not in latest_versions:
+                        issues.append(
+                            f"gold_prediction_guesses: {m.id}/{h_id} latest version {sorted(latest_versions)} "
+                            f"!= active {m.version}"
+                        )
+
+    slot_cols = {"model_id", "ticker", "as_of_date", "horizon", "counted"}
+    if not outcomes.empty and slot_cols.issubset(outcomes.columns):
+        counted = outcomes[outcomes["counted"].fillna(False).astype(bool)].copy()
+        if not counted.empty:
+            counted["as_of_date"] = counted["as_of_date"].astype(str).str.slice(0, 10)
+            multi = int(counted.duplicated(subset=["model_id", "ticker", "as_of_date", "horizon"]).sum())
+            if multi:
+                issues.append(
+                    f"gold_prediction_outcomes: {multi} duplicate counted outcome(s) for the same slot"
+                )
+    return issues
+
+
+def run_qa(run_id: Optional[str] = None, *, expect_predictions: bool = False) -> List[str]:
     logger.info("=== Data quality checks ===")
     with run_state.recording("qa", run_id or new_run_id()):
-        return _run_qa()
+        return _run_qa(expect_predictions=expect_predictions)
 
 
-def _run_qa() -> List[str]:
+def _run_qa(*, expect_predictions: bool = False) -> List[str]:
     issues: List[str] = []
     silver = read_delta_table(TABLE_PATHS["silver_prices"])
     issues.extend(_issues_prices(silver, "silver_prices"))
@@ -128,23 +226,8 @@ def _run_qa() -> List[str]:
             issues.append(f"gold_predictions: {mismatch} tickers' latest as_of_date != last feature date")
 
     guesses = read_delta_table(TABLE_PATHS["gold_prediction_guesses"])
-    if not guesses.empty and not gold.empty and {"model_id", "horizon", "as_of_date"}.issubset(guesses.columns):
-        latest_feat = str(gold["date"].max())[:10]
-        norm_g = guesses.assign(
-            model_id=guesses["model_id"].astype(str),
-            horizon=guesses["horizon"].astype(str),
-            as_of_date=guesses["as_of_date"].astype(str).str.slice(0, 10),
-        )
-        max_by_mh = norm_g.groupby(["model_id", "horizon"])["as_of_date"].max().to_dict()
-        for m in active_models():
-            for h_id in HORIZON_IDS:
-                last_g = max_by_mh.get((m.id, h_id))
-                if last_g is None:
-                    issues.append(f"gold_prediction_guesses: missing guesses for {m.id}/{h_id}")
-                elif last_g != latest_feat:
-                    issues.append(
-                        f"gold_prediction_guesses: {m.id}/{h_id} latest as_of_date {last_g} != {latest_feat}"
-                    )
+    outcomes = read_delta_table(TABLE_PATHS["gold_prediction_outcomes"])
+    issues.extend(_issues_predictions(guesses, outcomes, gold, expect_predictions=expect_predictions))
 
     if issues:
         for msg in issues:

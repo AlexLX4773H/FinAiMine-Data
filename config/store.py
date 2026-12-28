@@ -26,8 +26,8 @@ from config import settings
 logger = logging.getLogger(__name__)
 
 CONFIG_NAMES = ("universe", "ingestion", "scoring")
-STATE_SOURCES = ("prices", "intraday", "bhavcopy", "mutual_funds", "news", "fundamentals", "instruments",
-                 "logos", "transform_silver", "transform_gold", "train", "qa")
+STATE_SOURCES = ("prices", "intraday", "bhavcopy", "mutual_funds", "news", "fundamentals", "nse_filings",
+                 "instruments", "logos", "transform_silver", "transform_gold", "train", "qa")
 WINDOWED_SOURCES = ("prices", "intraday", "bhavcopy", "mutual_funds")
 HISTORY_KEEP = 20
 MAX_BYTES = 256 * 1024
@@ -200,6 +200,7 @@ class Sources(_Strict):
     bhavcopy: BhavcopySource = Field(default_factory=BhavcopySource)
     news: NewsSource = Field(default_factory=NewsSource)
     fundamentals: SourceSwitch = Field(default_factory=SourceSwitch)
+    nse_filings: SourceSwitch = Field(default_factory=SourceSwitch)
     mutual_funds: FundSource = Field(default_factory=FundSource)
     logos: SourceSwitch = Field(default_factory=SourceSwitch)
 

@@ -12,7 +12,8 @@ from starlette.testclient import TestClient
 from jobrunner import tokens
 from jobrunner.config import Settings, load_settings
 from jobrunner.db import Db, RunRow
-from jobrunner.host_policy import parse_data_url, parse_host_list, parse_raw_host_header
+from jobrunner.host_policy import DASHBOARD_ROUTES, parse_data_url, parse_host_list, parse_raw_host_header
+from jobrunner.platform.routes import PRIVATE_PREFIXES
 from jobrunner.main import create_app
 from jobrunner.ui_session import SESSION_SCOPE_HEADER, UI_SESSION_COOKIE, WORKSPACE_SESSION_COOKIE
 
@@ -513,3 +514,11 @@ def test_internal_ai_and_jupyter_lookups_stay_internal_in_strict_mode(
                 assert (await c.get("/api/whoami")).json() == {"user": "contrib1", "role": "contributor"}
 
     asyncio.run(run())
+
+
+def test_new_filing_and_calculator_routes_in_dashboard_allowlist():
+    assert ("GET", "/api/stocks/{symbol}/shareholding") in DASHBOARD_ROUTES
+    assert ("GET", "/api/stocks/{symbol}/financial-performance") in DASHBOARD_ROUTES
+    assert ("GET", "/api/funds/calculator/search") in DASHBOARD_ROUTES
+    assert ("POST", "/api/funds/calculator/nav") in DASHBOARD_ROUTES
+    assert "/api/funds/calculator/" in PRIVATE_PREFIXES

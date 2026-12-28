@@ -21,6 +21,10 @@ TABLES: dict[str, str] = {
     "silver_fundamentals": "silver/fundamentals",
     "silver_mutual_funds": "silver/mutual_funds",
     "silver_company_logos": "silver/company_logos",
+    "silver_shareholding": "silver/shareholding",
+    "silver_financial_results": "silver/financial_results",
+    "silver_company_profile": "silver/company_profile",
+    "silver_fund_nav_cache": "silver/fund_nav_cache",
     "bronze_instruments": "bronze/instruments",
 }
 
@@ -112,6 +116,10 @@ class Warehouse:
         with self._lock:
             self._memos[name] = _Memo(token=token, value=value)
         return value
+
+    def versions(self, keys: tuple[str, ...]) -> tuple:
+        """The Delta versions of these tables, to use in a ``memo`` token."""
+        return tuple(self._entry(key).version for key in keys)
 
     def derived(
         self, keys: tuple[str, ...], name: str, builder: Callable[..., T], extra: Hashable = ()

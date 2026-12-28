@@ -1,6 +1,6 @@
 import pytest
 
-from jobrunner.jobs import JOBS, available_jobs, build_argv, validate_params
+from jobrunner.jobs import JOBS, available_jobs, build_argv, pipeline_steps, validate_params
 
 
 def test_build_argv_pipeline_with_params(tmp_path):
@@ -48,12 +48,26 @@ def test_available_jobs_hides_missing_modules(tmp_path):
 
 def test_catalog_matches_plan_order():
     assert list(JOBS) == [
-        "pipeline_daily", "pipeline_train", "backfill_5y", "ingest_prices", "ingest_intraday", "ingest_bhavcopy",
-        "ingest_news", "ingest_fundamentals", "ingest_mutual_funds", "ingest_instruments", "ingest_logos", "transform_silver",
+        "pipeline_daily", "pipeline_train", "pipeline_models", "backfill_5y", "ingest_prices", "ingest_intraday",
+        "ingest_bhavcopy", "ingest_news", "ingest_fundamentals", "ingest_nse_filings", "ingest_mutual_funds",
+        "ingest_instruments", "ingest_logos", "transform_silver",
         "transform_gold", "score_predictions", "train_models", "qa_checks", "check_sources", "spark_smoke_test",
         "delta_maintenance", "reset_state", "rebuild_state", "create_bronze_tables", "create_silver_tables", "create_gold_tables",
         "backup_bronze_tables", "backup_silver_tables", "backup_gold_tables",
         "restore_bronze_tables", "restore_silver_tables", "restore_gold_tables",
+    ]
+
+
+def test_pipeline_models_spec_and_steps(tmp_path):
+    spec = JOBS["pipeline_models"]
+    assert spec.title == "Train models and predict"
+    assert spec.timeout_min == 240
+    assert spec.params == ()
+    assert build_argv("pipeline_models", {}, tmp_path / "w.lock", 600)[LOCK_PREFIX_LEN:] == [
+        "python", "run_pipeline.py", "--models-only",
+    ]
+    assert [s.id for s in pipeline_steps("pipeline_models")] == [
+        "score_predictions", "train_models", "qa_checks",
     ]
 
 

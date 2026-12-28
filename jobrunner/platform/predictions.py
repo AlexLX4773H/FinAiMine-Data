@@ -196,6 +196,10 @@ def _live_score(rows: pd.DataFrame) -> ScoreOut:
     always_up_right = int(done["_always_up"].fillna(False).astype(bool).sum())
     mean_error = num(done["_abs_error"].mean()) if counted else None
 
+    # Repeat runs on one day never count twice in results, so they wait as one guess too.
+    slot = ["model_id", "ticker", "as_of_date", "horizon"]
+    waiting = len(rows.loc[~rows["_scored"], slot].drop_duplicates())
+
     return ScoreOut.model_validate({
         "counted": counted,
         "right": right,
@@ -206,7 +210,7 @@ def _live_score(rows: pd.DataFrame) -> ScoreOut:
         "down_said": int((~said_up).sum()),
         "down_right": int((~said_up & is_right).sum()),
         "mean_abs_error_pct": round_value(pct(mean_error)),
-        "pending": int((~rows["_scored"]).sum()),
+        "pending": waiting,
         "days": int(done["as_of_date"].nunique()),
         "stocks": int(done["ticker"].nunique()),
         "periods": None,
@@ -260,11 +264,26 @@ def _validate_model_horizon(
     return chosen_model, chosen_horizon
 
 
-def _latest_backtest_map(backtests: pd.DataFrame) -> dict[tuple[str, str], dict]:
+def _latest_backtest_map(
+    backtests: pd.DataFrame,
+    active_versions: Mapping[str, str] | None = None,
+) -> dict[tuple[str, str], dict]:
     if backtests.empty:
         return {}
-    sort_cols = ["created_at"] if "created_at" in backtests.columns else []
-    ordered = backtests.sort_values(sort_cols) if sort_cols else backtests
+    df = backtests.copy()
+    if active_versions and "model_version" in df.columns:
+        df["_ver"] = df["model_version"].astype(str)
+        df["_mid"] = df["model_id"].astype(str)
+        # Never show an older version's backtest as if it belonged to an active model's current version.
+        keep_mask = [
+            (mid not in active_versions) or (not active_versions[mid]) or (ver == active_versions[mid])
+            for mid, ver in zip(df["_mid"], df["_ver"])
+        ]
+        df = df.loc[keep_mask]
+        if df.empty:
+            return {}
+    sort_cols = [c for c in ("created_at", "run_id") if c in df.columns]
+    ordered = df.sort_values(sort_cols, kind="mergesort", na_position="first") if sort_cols else df
     out: dict[tuple[str, str], dict] = {}
     for row in ordered.to_dict(orient="records"):
         out[(str(row["model_id"]), str(row["horizon"]))] = row
@@ -296,7 +315,8 @@ def _sort_guesses_newest_first(df: pd.DataFrame) -> pd.DataFrame:
 
 def get_board(wh: Warehouse) -> PredictionsBoard:
     snap = load_prediction_snapshot(wh)
-    bt_map = _latest_backtest_map(snap.backtests)
+    active_versions = {m.id: m.version for m in snap.models if m.active}
+    bt_map = _latest_backtest_map(snap.backtests, active_versions=active_versions)
 
     models_out: list[BoardModel] = []
     for info in snap.models:

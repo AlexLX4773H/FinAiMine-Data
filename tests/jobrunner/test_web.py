@@ -235,6 +235,8 @@ def test_every_route_goes_through_need(app):
                 assert require_json_write in deps, route.path
             elif route.path in strict_profile_writes:
                 assert any(getattr(d, "__name__", "") == "require_strict_json_write" for d in deps), route.path
+            elif route.path == "/api/funds/calculator/nav":  # writes only the public NAV cache
+                assert any(getattr(d, "__name__", "") == "_require_json_write" for d in deps), route.path
             elif route.path == "/api/tracking/requests" and "POST" in route.methods:
                 assert _require_tracking_write in deps, route.path
             elif route.path in {"/ui/login", "/ui/logout"}:

@@ -35,6 +35,14 @@ from jobrunner.platform.calc import (
     spark_30,
     window_return_pct,
 )
+from jobrunner.platform.company_financials import (
+    PROFILE_SOURCE,
+    RESULTS_SOURCE,
+    build_fundamentals,
+    latest_profile_row,
+    load_profiles_map,
+    load_results_map,
+)
 from jobrunner.platform.logos import logos_for
 from jobrunner.platform.predictions import forecasts_for
 from jobrunner.platform.schemas import (
@@ -61,6 +69,7 @@ STOCK_SOURCE = "gold_stock_features,gold_sentiment_agg,gold_predictions,silver_f
 STOCK_SOURCE_NO_PREDICTIONS = "gold_stock_features,gold_sentiment_agg,silver_fundamentals"
 HISTORY_SOURCE = "gold_stock_features"
 SNAPSHOT_TABLES = ("gold_stock_features", "gold_sentiment_agg", "gold_predictions", "silver_fundamentals")
+MIN_SECTOR_COMPANIES = 3  # fewer profitable companies than this say little about a sector
 PREDICTION_DATES = ("as_of_date", "train_end_date")
 
 ROW_SENTIMENT_DAYS = 7  # days of sentiment on a stock row / detail
@@ -353,6 +362,39 @@ def _latest_fundamentals(t: Snapshot, ticker: str) -> pd.Series | None:
     return frame.sort_values("period", na_position="first").iloc[-1]
 
 
+def _fundamentals(
+    t: Snapshot, ticker: str, latest: _Latest,
+    profiles: Mapping[str, pd.DataFrame], results: Mapping[str, pd.DataFrame],
+) -> Fundamentals | None:
+    return build_fundamentals(
+        close=latest.close,
+        price_as_of=_session_date(t, latest),
+        yahoo_row=_latest_fundamentals(t, ticker),
+        profile_row=latest_profile_row(profiles, ticker),
+        results_df=results.get(ticker),
+    )
+
+
+def sector_pes(wh: Warehouse, t: Snapshot, uni: Universe, s: Settings) -> Mapping[str, float]:
+    """The middle P/E of each sector's profitable tracked companies, for sectors with enough of them.
+
+    NSE's own "sector P/E" isn't used: it differs between companies of one sector.
+    """
+    def build() -> Mapping[str, float]:
+        profiles, results = load_profiles_map(wh), load_results_map(wh)
+        by_sector: dict[str, list[float]] = {}
+        for stock in uni.stocks:
+            f = _fundamentals(t, stock.ticker, _latest(t, stock.ticker, s), profiles, results)
+            if f is not None and f.sector and f.pe is not None:
+                by_sector.setdefault(f.sector, []).append(f.pe)
+        return MappingProxyType({
+            sector: float(np.median(pes)) for sector, pes in by_sector.items() if len(pes) >= MIN_SECTOR_COMPANIES
+        })
+
+    token = (t, tuple(uni.stocks), wh.versions((PROFILE_SOURCE, RESULTS_SOURCE)))
+    return wh.memo("sector_pes", token, build)
+
+
 # ---- rows ------------------------------------------------------------------------------
 
 
@@ -498,6 +540,15 @@ def build_detail(
     row = latest.row
     change = None if latest.close is None or latest.prev_close is None else latest.close - latest.prev_close
     sentiment_days = _sentiment_days(t, stock.ticker)
+    fundamentals = _fundamentals(t, stock.ticker, latest, load_profiles_map(wh), load_results_map(wh))
+    # A fund has no earnings of its own, so its "sector" says nothing about its price.
+    has_earnings = fundamentals is not None and fundamentals.sector is not None and fundamentals.eps is not None
+    sector_pe = sector_pes(wh, t, uni, s).get(fundamentals.sector) if has_earnings else None
+    if sector_pe is not None:
+        fundamentals = fundamentals.model_copy(update={
+            "sector_pe": round_value(sector_pe),
+            "metric_sources": {**fundamentals.metric_sources, "sector_pe": "calculated"},
+        })
     return StockDetail(
         as_of=t.as_of,
         source=stock_source(include_predictions),
@@ -536,7 +587,7 @@ def build_detail(
         ),
         model=model_for(t, stock.ticker) if include_predictions else None,
         forecasts=forecasts_for(wh, stock.ticker) if include_predictions else None,
-        fundamentals=_fundamentals_out(_latest_fundamentals(t, stock.ticker)),
+        fundamentals=fundamentals,
         sentiment_daily=[
             SentimentDay(
                 date=str(day["date"]),

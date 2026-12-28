@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import run_pipeline
 from config import spark_config
 from config.spark_config import read_delta_table, write_delta_table
 from etl import intraday_store, qa, score_predictions
@@ -153,6 +154,41 @@ def test_few_rows_skips_short_history_stocks(warehouse):
     assert set(preds["direction"].unique()) <= {"BULLISH", "BEARISH"}
 
 
+def test_stock_behind_the_newest_session_gets_no_new_guess(warehouse):
+    df = _synthetic_gold(n_sessions=360, seed=3)
+    newest = sorted(df["date"].unique())
+    # AAA.NS stopped trading five sessions ago; the other stocks' later returns are in the final fit.
+    df = df[~((df["ticker"] == "AAA.NS") & (df["date"] > newest[-6]))]
+    write_delta_table(df, warehouse["gold_stock_features"])
+    train.train_and_predict_all(persist_artifacts=False)
+    guesses = read_delta_table(warehouse["gold_prediction_guesses"])
+    assert set(guesses["ticker"]) == {"BBB.NS", "CCC.NS", "DDD.NS"}
+    assert set(guesses["as_of_date"]) == {newest[-1]}
+    assert set(guesses["model_id"]) == {"pooled-gb", "stock-gb"}
+    preds = read_delta_table(warehouse["gold_predictions"])
+    assert set(preds["model_version"]) == {"3.0"}
+
+
+def test_stock_without_a_current_adjusted_price_gets_no_guess(warehouse):
+    df = _synthetic_gold(n_sessions=360, seed=4)
+    df.loc[(df["ticker"] == "AAA.NS") & (df["date"] == df["date"].max()), "adj_close"] = np.nan
+    write_delta_table(df, warehouse["gold_stock_features"])
+    train.train_and_predict_all(persist_artifacts=False)
+    guesses = read_delta_table(warehouse["gold_prediction_guesses"])
+    assert set(guesses["ticker"]) == {"BBB.NS", "CCC.NS", "DDD.NS"}
+
+
+def test_past_tests_leave_out_rows_too_young_for_a_live_guess(warehouse):
+    df = _synthetic_gold(n_sessions=360, seed=5)
+    dates = sorted(df["date"].unique())
+    write_delta_table(df[~((df["ticker"] == "AAA.NS") & (df["date"] < dates[250]))], warehouse["gold_stock_features"])
+    train.train_and_predict_all(persist_artifacts=False)
+    backtests = read_delta_table(warehouse["gold_prediction_backtests"])
+    pooled_bt = backtests[backtests["model_id"] == "pooled-gb"].set_index("horizon")
+    # Three full stocks over sessions 180..358, and the new one only from its 80th session (329) on.
+    assert pooled_bt.loc["1D", "n"] == 3 * 179 + 30
+
+
 def test_failing_model_does_not_stop_other_models(warehouse):
     class BrokenModel(Forecaster):
         id = "broken-model"
@@ -169,14 +205,63 @@ def test_failing_model_does_not_stop_other_models(warehouse):
     df = _synthetic_gold(tickers=("AAA.NS", "BBB.NS"), n_sessions=140, seed=5)
     write_delta_table(df, warehouse["gold_stock_features"])
 
-    preds = train.train_and_predict_all(
+    preds, report = train.train_and_predict_with_report(
         run_id="r-fail",
         forecasters=(BrokenModel, PooledGBForecaster),
         persist_artifacts=False,
     )
     assert not preds.empty
+    assert report.failed == ["broken-model"]
+    assert report.succeeded == ["pooled-gb"]
+    assert not report.ok
     guesses = read_delta_table(warehouse["gold_prediction_guesses"])
     assert set(guesses["model_id"].unique()) == {"pooled-gb"}
+
+
+def test_all_three_models_run_and_sector_skips_without_profiles(warehouse, monkeypatch, tmp_path):
+    monkeypatch.setitem(warehouse, "silver_shareholding", str(tmp_path / "silver_shareholding"))
+    monkeypatch.setitem(warehouse, "silver_company_profile", str(tmp_path / "silver_company_profile"))
+    tickers = ("IT1.NS", "IT2.NS", "IT3.NS", "IT4.NS")
+    df = _synthetic_gold(tickers=tickers, n_sessions=360, seed=21)
+    write_delta_table(df, warehouse["gold_stock_features"])
+
+    # Without profiles: sector-gb is skipped cleanly (not failed); pooled-gb and stock-gb succeed.
+    preds_no_prof, rep_no_prof = train.train_and_predict_with_report(
+        run_id="r-noprof",
+        persist_artifacts=False,
+    )
+    assert not preds_no_prof.empty
+    assert rep_no_prof.ok
+    assert rep_no_prof.skipped == ["sector-gb"]
+    assert set(rep_no_prof.succeeded) == {"pooled-gb", "stock-gb"}
+
+    # With profiles and shareholding: all three succeed and gold_predictions stays default-only.
+    profiles = pd.DataFrame([
+        {"ticker": t, "as_of_date": "2024-01-01", "macro": "Tech", "sector": "IT", "basic_industry": "Software"}
+        for t in tickers
+    ])
+    sh = pd.DataFrame([
+        {
+            "ticker": t, "quarter_end": "2023-06-30", "published_at": "2023-07-15",
+            "filing_id": f"{t}-q1", "promoters_pct": 50.0, "dii_pct": 20.0, "fii_pct": 15.0,
+        }
+        for t in tickers
+    ])
+    write_delta_table(profiles, warehouse["silver_company_profile"])
+    write_delta_table(sh, warehouse["silver_shareholding"])
+
+    preds_all, rep_all = train.train_and_predict_with_report(
+        run_id="r-all3",
+        persist_artifacts=False,
+    )
+    assert rep_all.ok
+    assert set(rep_all.succeeded) == {"pooled-gb", "stock-gb", "sector-gb"}
+    assert rep_all.skipped == []
+    guesses = read_delta_table(warehouse["gold_prediction_guesses"])
+    guesses_all3 = guesses[guesses["run_id"] == "r-all3"]
+    assert set(guesses_all3["model_id"].unique()) == {"pooled-gb", "stock-gb", "sector-gb"}
+    assert set(preds_all["model_version"].unique()) == {"3.0"}
+    assert len(preds_all) == len(tickers)
 
 
 def test_scoring_rules_and_idempotence(warehouse):
@@ -312,9 +397,9 @@ def test_qa_flags_stale_horizon_even_when_one_horizon_is_fresh(warehouse):
     write_delta_table(gold, warehouse["gold_stock_features"])
     guesses = pd.DataFrame([
         {
-            "guess_id": f"g-{h}",
-            "model_id": "pooled-gb",
-            "model_version": "3.0",
+            "guess_id": f"g-{m.id}-{h}",
+            "model_id": m.id,
+            "model_version": m.version,
             "run_id": "r1",
             "ticker": "AAA.NS",
             "as_of_date": "2026-12-04" if h == "1D" else "2026-12-01",
@@ -328,13 +413,13 @@ def test_qa_flags_stale_horizon_even_when_one_horizon_is_fresh(warehouse):
             "train_end_date": "2026-11-01",
             "target_date_est": "2026-12-05",
         }
+        for m in (PooledGBForecaster,)
         for h in HORIZON_IDS
     ])
     write_delta_table(guesses, warehouse["gold_prediction_guesses"])
 
-    issues = [i for i in qa.run_qa() if i.startswith("gold_prediction_guesses")]
+    issues = [i for i in qa.run_qa() if i.startswith("gold_prediction_guesses: pooled-gb/")]
     assert len(issues) == 7
-    assert all("pooled-gb/" in i for i in issues)
 
 
 def test_realistic_size_runtime_benchmark(warehouse, capsys):
@@ -343,7 +428,11 @@ def test_realistic_size_runtime_benchmark(warehouse, capsys):
     write_delta_table(df, warehouse["gold_stock_features"])
 
     t0 = time.perf_counter()
-    preds = train.train_and_predict_all(run_id="r-bench", persist_artifacts=False)
+    preds = train.train_and_predict_all(
+        run_id="r-bench",
+        forecasters=(PooledGBForecaster,),
+        persist_artifacts=False,
+    )
     elapsed = time.perf_counter() - t0
     print(f"\n[benchmark] 75 stocks x 2460 sessions full train+backtest: {elapsed:.2f}s ({len(preds)} 1D rows)")
 
@@ -543,3 +632,24 @@ def test_scoring_accepts_a_guesses_table_without_issued_at(warehouse):
     }]), warehouse["gold_prediction_guesses"])
     out = score_predictions.score_predictions().set_index("guess_id")
     assert out.loc[gid, "reason"] == "late" and not bool(out.loc[gid, "counted"])
+
+
+def test_model_with_zero_guesses_is_skipped_and_models_only_fails(warehouse, monkeypatch):
+    df = _synthetic_gold(tickers=("A.NS",), n_sessions=10, seed=1)
+    write_delta_table(df, warehouse["gold_stock_features"])
+
+    _preds, report = train.train_and_predict_with_report(
+        run_id="r-shallow",
+        forecasters=(PooledGBForecaster,),
+        persist_artifacts=False,
+    )
+    assert report.succeeded == []
+    assert report.skipped == ["pooled-gb"]
+    assert report.per_model["pooled-gb"]["status"] == "skipped"
+    assert report.per_model["pooled-gb"]["reason"] == "insufficient_history"
+    assert not report.ok
+
+    monkeypatch.setattr(run_pipeline, "run_score_predictions", lambda **kw: None)
+    monkeypatch.setattr(run_pipeline, "run_qa", lambda **kw: [])
+    with pytest.raises(RuntimeError, match="no model produced any guesses"):
+        run_pipeline.run_model_pipeline(run_id="r-shallow-pipeline")

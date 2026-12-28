@@ -14,6 +14,7 @@ from jobrunner.config import Settings
 from jobrunner.db import Db
 from jobrunner.main import create_app
 from jobrunner.platform.market import build_market_overview
+from jobrunner.platform.predictions import _latest_backtest_map, _live_score, _with_results
 from jobrunner.platform.stock_rows import model_for
 from jobrunner.platform.universe import load_universe
 from jobrunner.platform.warehouse import Warehouse
@@ -176,6 +177,11 @@ def test_predictions_api_shapes_auth_and_validation(tmp_path, fake_queue, fake_s
     assert board["horizons"][0]["experimental"] is False
     by_id = {m["id"]: m for m in board["models"]}
     assert "pooled-gb" in by_id and by_id["pooled-gb"]["active"] is True
+    assert by_id["pooled-gb"]["label"] == "Market-wide"
+    assert "stock-gb" in by_id and by_id["stock-gb"]["active"] is True
+    assert by_id["stock-gb"]["label"] == "Stock-specific"
+    assert "sector-gb" in by_id and by_id["sector-gb"]["active"] is True
+    assert by_id["sector-gb"]["label"] == "Sector peers"
     assert "per-stock-gb" in by_id and by_id["per-stock-gb"]["active"] is False
     s_1d = next(s for s in by_id["pooled-gb"]["scores"] if s["horizon"] == "1D")
     assert s_1d["live"]["counted"] == 1 and s_1d["live"]["right"] == 1
@@ -303,3 +309,28 @@ def test_the_version_issued_last_wins_when_two_share_a_day(newest_first):
     frame = pd.DataFrame(rows if newest_first else rows[::-1])
     model = model_for(SimpleNamespace(predictions={"TCS.NS": frame}), "TCS.NS")
     assert model.model_version == "3.0" and model.predicted_return_pct == -1.0
+
+
+def test_latest_backtest_map_ignores_older_versions_for_active_models():
+    bt = pd.DataFrame([
+        {
+            "model_id": "pooled-gb", "model_version": "2.0", "run_id": "r-old", "horizon": "1D",
+            "created_at": "2026-12-10T00:00:00+00:00", "right_pct": 99.0,
+        },
+        {
+            "model_id": "stock-gb", "model_version": "1.0", "run_id": "r-cur", "horizon": "1D",
+            "created_at": "2026-12-09T00:00:00+00:00", "right_pct": 50.0,
+        },
+    ])
+    got = _latest_backtest_map(bt, active_versions={"pooled-gb": "3.0", "stock-gb": "1.0"})
+    assert ("pooled-gb", "1D") not in got
+    assert got[("stock-gb", "1D")]["model_version"] == "1.0"
+
+
+def test_a_second_run_on_the_same_day_waits_as_one_guess():
+    guesses = pd.DataFrame([
+        {"guess_id": f"{run}-{ticker}", "model_id": "pooled-gb", "ticker": ticker, "as_of_date": "2026-12-24",
+         "horizon": "1M", "direction": "UP", "predicted_return": 0.01}
+        for run in ("first", "second") for ticker in ("TCS.NS", "INFY.NS")
+    ])
+    assert _live_score(_with_results(guesses, pd.DataFrame())).pending == 2

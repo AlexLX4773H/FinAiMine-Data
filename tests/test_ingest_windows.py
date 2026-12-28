@@ -252,24 +252,104 @@ def test_the_pipeline_pages_list_what_run_pipeline_really_does(cfg, monkeypatch)
     functions = {"run_ingest_prices": "ingest_prices", "run_ingest_intraday": "ingest_intraday",
                  "run_ingest_bhavcopy": "ingest_bhavcopy",
                  "run_ingest_news": "ingest_news", "run_ingest_fundamentals": "ingest_fundamentals",
+                 "run_ingest_nse_filings": "ingest_nse_filings",
                  "run_ingest_mutual_funds": "ingest_mutual_funds", "run_ingest_instruments": "ingest_instruments",
                  "run_ingest_logos": "ingest_logos", "run_silver_pipeline": "transform_silver",
                  "run_gold_pipeline": "transform_gold", "run_score_predictions": "score_predictions",
                  "train_and_predict_all": "train_models", "run_qa": "qa_checks"}
     ran = []
+    score_first_flags = []
     for name, job_id in functions.items():
-        monkeypatch.setattr(run_pipeline, name, lambda job_id=job_id, **kw: ran.append(job_id))
+        if name == "train_and_predict_all":
+            monkeypatch.setattr(
+                run_pipeline,
+                name,
+                lambda job_id=job_id, **kw: (ran.append(job_id), score_first_flags.append(kw.get("score_first"))),
+            )
+        else:
+            monkeypatch.setattr(run_pipeline, name, lambda job_id=job_id, **kw: ran.append(job_id))
     for pipeline in ("pipeline_daily", "pipeline_train", "backfill_5y"):
         ran.clear()
+        score_first_flags.clear()
         run_pipeline.main(["--tickers", "TCS.NS", *JOBS[pipeline].argv[2:]])
         assert ran == [spec.id for spec in pipeline_steps(pipeline)]
+        if pipeline == "pipeline_train":
+            assert score_first_flags == [False]
+
+    # Model-only pipeline: no downloads, scores once, calls train_and_predict_with_report(score_first=False)
+    ran.clear()
+    model_flags = []
+    ok_report = run_pipeline.TrainingReport(run_id="r-ok", gold_usable=True, succeeded=["pooled-gb", "stock-gb"])
+    monkeypatch.setattr(
+        run_pipeline,
+        "train_and_predict_with_report",
+        lambda **kw: (ran.append("train_models"), model_flags.append(kw.get("score_first")), (pd.DataFrame(), ok_report))[2],
+    )
+    run_pipeline.main(["--models-only"])
+    assert ran == [spec.id for spec in pipeline_steps("pipeline_models")]
+    assert model_flags == [False]
+
+    # NSE filings failure must not stop the full pipeline.
+    ran.clear()
+    monkeypatch.setattr(run_pipeline, "run_ingest_nse_filings", lambda **kw: (_ for _ in ()).throw(RuntimeError("nse down")))
+    run_pipeline.main(["--tickers", "TCS.NS"])
+    assert "ingest_mutual_funds" in ran and "qa_checks" in ran
+
+
+def test_models_only_exits_nonzero_on_failed_model_or_missing_gold(cfg, monkeypatch):
+    monkeypatch.setattr(run_pipeline, "run_score_predictions", lambda **kw: None)
+    monkeypatch.setattr(run_pipeline, "run_qa", lambda **kw: [])
+    bad_report = run_pipeline.TrainingReport(run_id="r-bad", gold_usable=True, succeeded=["pooled-gb"], failed=["stock-gb"])
+    monkeypatch.setattr(run_pipeline, "train_and_predict_with_report", lambda **kw: (pd.DataFrame(), bad_report))
+    with pytest.raises(RuntimeError, match="stock-gb"):
+        run_pipeline.run_model_pipeline()
+
+    empty_report = run_pipeline.TrainingReport(run_id="r-empty", gold_usable=False)
+    monkeypatch.setattr(run_pipeline, "train_and_predict_with_report", lambda **kw: (pd.DataFrame(), empty_report))
+    with pytest.raises(RuntimeError, match="gold_stock_features"):
+        run_pipeline.run_model_pipeline()
+
+    with pytest.raises(SystemExit):
+        run_pipeline.main(["--models-only", "--tickers", "TCS.NS"])
+
+
+def test_score_predictions_failure_still_runs_train_and_qa_then_fails(cfg, monkeypatch):
+    def fail_score(**kw):
+        raise OSError("outcomes table write failed")
+
+    sequence = []
+    monkeypatch.setattr(run_pipeline, "run_score_predictions", fail_score)
+    ok_report = run_pipeline.TrainingReport(run_id="r-ok", gold_usable=True, succeeded=["pooled-gb"])
+    monkeypatch.setattr(
+        run_pipeline,
+        "train_and_predict_with_report",
+        lambda **kw: (sequence.append("train"), (pd.DataFrame(), ok_report))[1],
+    )
+    monkeypatch.setattr(run_pipeline, "run_qa", lambda **kw: sequence.append("qa"))
+
+    with pytest.raises(RuntimeError, match="score_predictions"):
+        run_pipeline.run_model_pipeline(run_id="r-score-fail")
+    assert sequence == ["train", "qa"]
+
+    # Same contract in run_full_pipeline: train and QA still run, then failure is raised.
+    sequence.clear()
+    for name in (
+        "run_ingest_prices", "run_ingest_intraday", "run_ingest_bhavcopy", "run_ingest_news",
+        "run_ingest_fundamentals", "run_ingest_nse_filings", "run_ingest_mutual_funds",
+        "run_ingest_instruments", "run_ingest_logos", "run_silver_pipeline", "run_gold_pipeline",
+    ):
+        monkeypatch.setattr(run_pipeline, name, lambda **kw: None)
+    monkeypatch.setattr(run_pipeline, "train_and_predict_all", lambda **kw: sequence.append("train"))
+    with pytest.raises(RuntimeError, match="score_predictions"):
+        run_pipeline.run_full_pipeline(tickers=["TCS.NS"], train=True)
+    assert sequence == ["train", "qa"]
 
 
 def test_pipeline_backfill_flag_reaches_prices_and_funds(cfg, monkeypatch):
     seen = {}
     monkeypatch.setattr(run_pipeline, "run_ingest_prices", lambda **kw: seen.setdefault("prices", kw))
     monkeypatch.setattr(run_pipeline, "run_ingest_mutual_funds", lambda **kw: seen.setdefault("funds", kw))
-    for name in ("run_ingest_intraday", "run_ingest_bhavcopy", "run_ingest_instruments", "run_ingest_logos", "run_ingest_news", "run_ingest_fundamentals", "run_silver_pipeline",
+    for name in ("run_ingest_intraday", "run_ingest_bhavcopy", "run_ingest_instruments", "run_ingest_logos", "run_ingest_news", "run_ingest_fundamentals", "run_ingest_nse_filings", "run_silver_pipeline",
                  "run_gold_pipeline", "run_score_predictions", "run_qa"):
         monkeypatch.setattr(run_pipeline, name, lambda **kw: None)
     run_pipeline.main(["--tickers", "TCS.NS", "--backfill", "--skip-news"])

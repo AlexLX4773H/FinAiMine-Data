@@ -25,6 +25,8 @@ from jobrunner.host_policy import is_dashboard_host
 from jobrunner.intraday_live import IntradayLiveService
 from jobrunner.pages import Web
 from jobrunner.ui_session import SCOPE_UI, SESSION_SCOPE_HEADER
+from jobrunner.platform.company_financials import build_financial_performance, build_shareholding
+from jobrunner.platform.fund_calculator_routes import register_fund_calculator
 from jobrunner.platform.funds import build_fund_detail, build_fund_nav, build_funds_response
 from jobrunner.platform.market import build_market_overview
 from jobrunner.platform.news import BadCursor, query_news
@@ -35,6 +37,7 @@ from jobrunner.platform.predictions import (
     get_stock_predictions,
 )
 from jobrunner.platform.schemas import (
+    FinancialPerformanceResponse,
     FundDetail,
     FundNav,
     FundsResponse,
@@ -46,6 +49,7 @@ from jobrunner.platform.schemas import (
     PredictionsLatest,
     SearchResponse,
     Sentiment,
+    ShareholdingResponse,
     StateOut,
     StatePutIn,
     StatePutOut,
@@ -76,7 +80,7 @@ PRIVATE_EXACT_PATHS = frozenset({
     "/users", "/partials/access-pending",
 })
 PRIVATE_PREFIXES = (
-    "/api/me/", "/api/market/", "/api/stocks/", "/api/tracking/", "/api/predictions/",
+    "/api/me/", "/api/market/", "/api/stocks/", "/api/funds/calculator/", "/api/tracking/", "/api/predictions/",
     "/ui/", "/account", "/users/",
 )
 MAX_BODY_BYTES = 512 * 1024
@@ -348,6 +352,33 @@ def register(app: FastAPI, web: Web) -> None:
             raise _not_tracked_stock(symbol)
         return await run_in_threadpool(live.get, stock.ticker, sessions, symbol=stock.symbol)
 
+    @app.get("/api/stocks/{symbol}/shareholding", response_model=ShareholdingResponse, dependencies=signed_in)
+    def stock_shareholding(
+        symbol: str,
+        limit: int = Query(20, ge=1, le=48),
+        wh: Warehouse = Depends(get_warehouse),
+        uni: Universe = Depends(get_universe),
+    ) -> ShareholdingResponse:
+        result = build_shareholding(wh, uni, symbol, limit=limit)
+        if result is None:
+            raise _not_tracked_stock(symbol)
+        return result
+
+    @app.get(
+        "/api/stocks/{symbol}/financial-performance",
+        response_model=FinancialPerformanceResponse,
+        dependencies=signed_in,
+    )
+    def stock_financial_performance(
+        symbol: str,
+        wh: Warehouse = Depends(get_warehouse),
+        uni: Universe = Depends(get_universe),
+    ) -> FinancialPerformanceResponse:
+        result = build_financial_performance(wh, uni, symbol)
+        if result is None:
+            raise _not_tracked_stock(symbol)
+        return result
+
     # ------------------------------------------------------------ /api/index
     @app.get("/api/index/nifty50/history", response_model=IndexHistory, dependencies=signed_in)
     def nifty_history(
@@ -387,6 +418,8 @@ def register(app: FastAPI, web: Web) -> None:
         uni: Universe = Depends(get_universe),
     ) -> FundsResponse:
         return build_funds_response(wh, uni)
+
+    register_fund_calculator(app, web)
 
     @app.get("/api/funds/{code}", response_model=FundDetail, dependencies=signed_in)
     def fund_detail(

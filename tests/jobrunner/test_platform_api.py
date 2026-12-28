@@ -620,6 +620,18 @@ def test_stocks_list_detail_and_history_contract(api_client, platform_settings, 
     assert detail["fundamentals"]["period"] == "FY2026"
     assert len(detail["sentiment_daily"]) == 7
 
+    # Shareholding and financial-performance routes (empty arrays when tables absent, 404 for unknown)
+    sh = api_client.get("/api/stocks/RELIANCE/shareholding")
+    assert sh.status_code == 200 and sh.json()["quarters"] == []
+    assert api_client.get("/api/stocks/XYZ/shareholding").status_code == 404
+    fp = api_client.get("/api/stocks/RELIANCE/financial-performance")
+    assert fp.status_code == 200 and fp.json()["quarters"] == [] and fp.json()["years"] == []
+    assert api_client.get("/api/stocks/XYZ/financial-performance").status_code == 404
+
+    # Calculator search route is registered before /api/funds/{code}
+    calc_search = api_client.get("/api/funds/calculator/search", params={"q": "nifty"})
+    assert calc_search.status_code == 200 and "schemes" in calc_search.json()
+
     # 404s for unknown, disabled, and Nifty index
     for sym in ("XYZ", "WIPRO", "%5ENSEI"):
         r = api_client.get(f"/api/stocks/{sym}")

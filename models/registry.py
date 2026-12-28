@@ -8,9 +8,13 @@ from dataclasses import dataclass
 from models.base import Forecaster
 from models.horizons import RETIRED_MODELS
 from models.pooled_gb import PooledGBForecaster
+from models.sector_gb import SectorGBForecaster
+from models.stock_gb import StockGBForecaster
 
 FORECASTERS: tuple[type[Forecaster], ...] = (
     PooledGBForecaster,
+    StockGBForecaster,
+    SectorGBForecaster,
 )
 
 DEFAULT_MODEL_CLS: type[Forecaster] = FORECASTERS[0]
