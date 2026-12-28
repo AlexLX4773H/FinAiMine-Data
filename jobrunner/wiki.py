@@ -27,8 +27,19 @@ KINDS = {
 TABLE_DOCS = {
     "bronze_prices": (
         "Daily OHLCV and corporate actions per ticker and session",
-        "Loads unadjusted bars, adjusted close, dividends and splits. The ingestion can fill missing Nifty 50 closes from the official NSE index archive.",
+        "Loads unadjusted bars, adjusted close, dividends and splits. Today's daily price is stored only after 15:45 IST. The ingestion can fill missing Nifty 50 closes from the official NSE index archive.",
         ("source:yahoo_finance", "source:nse_index"), "ingest_prices",
+    ),
+    "bronze_prices_intraday": (
+        "5-minute OHLCV bars per ticker, interval and bar start (partitioned by IST session_date)",
+        "Written only through etl/intraday_store.py (deltalake merge with an inter-process lock; newer _ingested_at wins per bar). "
+        "A finished session (ingested after 15:45 IST) is loaded once and not fetched again, except once when its first answer was "
+        "cut short (a same-evening answer whose last bar starts before 15:00 IST), and after a share split (that evening and once more the next day). "
+        "When the market is closed, opening a chart fetches only sessions the table lacks. "
+        "Finished live bars flush every 5 minutes even with no further viewer requests. "
+        "Index volume is stored as null. No silver copy: read directly with session_date and ticker filters. "
+        "Retention drops partitions older than sources.intraday.retention_days (default 365).",
+        ("source:yahoo_finance", "table:bronze_prices"), "ingest_intraday",
     ),
     "bronze_bhavcopy": (
         "Official NSE end-of-day trade and delivery figures per symbol, series and session",
@@ -57,7 +68,9 @@ TABLE_DOCS = {
     ),
     "silver_prices": (
         "Clean daily equity and index bars per ticker and session",
-        "Types prices, deduplicates ticker/date, computes daily return and price change, and joins NSE delivery statistics by symbol and date.",
+        "Types prices, deduplicates ticker/date, repairs unadjusted share-split breaks using listed splits "
+        "(recording the divisor in split_factor, 1.0 when untouched), computes daily return and price change, "
+        "and joins NSE delivery statistics by symbol and date.",
         ("table:bronze_prices", "table:bronze_bhavcopy"), "transform_silver",
     ),
     "silver_news": (
@@ -91,8 +104,29 @@ TABLE_DOCS = {
         ("table:silver_prices", "table:gold_sentiment_agg"), "transform_gold",
     ),
     "gold_predictions": (
-        "Next-session return model predictions and out-of-sample evaluation",
-        "Stores as-of dates, predicted return, implied close, direction, model version, and evaluation against a baseline.",
+        "Default model's 1D return predictions and per-ticker walk-forward evaluation",
+        "Projects the default active model's 1D guesses into the legacy schema: as-of dates, predicted return, "
+        "implied close, direction (BULLISH/BEARISH), model version, walk-forward MAE vs zero return, and "
+        "direction accuracy vs always-up.",
+        ("table:gold_stock_features",), "train_models",
+    ),
+    "gold_prediction_guesses": (
+        "Append-only multi-horizon prediction guesses from every registered model run",
+        "Stores guess_id, model_id, model_version, run_id, ticker, as_of_date, horizon (1D through 1Y), "
+        "horizon_sessions, issued_at, origin_close, predicted_return, implied_close, direction (UP/DOWN), "
+        "train_end_date and estimated target date. Legacy gold_predictions rows are imported once as per-stock-gb.",
+        ("table:gold_stock_features",), "train_models",
+    ),
+    "gold_prediction_outcomes": (
+        "Insert-only scored outcomes for matured prediction guesses",
+        "Records the true market-calendar target_date, realized_return from adj_close, right, always_up_right, "
+        "abs_error, counted flag and exclusion reason (late, repeat, no_price, price_break). Never modified once written.",
+        ("table:gold_prediction_guesses", "table:gold_stock_features"), "score_predictions",
+    ),
+    "gold_prediction_backtests": (
+        "Walk-forward backtest summaries per model, version, run and horizon",
+        "Stores tested date range, sample count n, right_pct, always_up_pct, UP/DOWN said and right counts, "
+        "MAE, zero-return baseline MAE, and non-overlapping period count.",
         ("table:gold_stock_features",), "train_models",
     ),
     "gold_portfolio_summary": (
@@ -121,9 +155,13 @@ API_READERS = {
     "silver_mutual_funds": "Fund snapshots, detail and NAV history.",
     "silver_company_logos": "Logos on stock rows and in portfolios.",
     "bronze_instruments": "Matching the holdings of an uploaded file.",
+    "bronze_prices_intraday": "Intraday 1/2/5-session charts with live refresh during market hours.",
     "gold_sentiment_agg": "Stock snapshots and stock detail.",
     "gold_stock_features": "Market overview, stock snapshots, stock history and index history.",
     "gold_predictions": "Stock snapshots and stock detail.",
+    "gold_prediction_guesses": "Predictions leaderboard, latest guesses, stock guess history and StockDetail forecasts.",
+    "gold_prediction_outcomes": "Predictions leaderboard and stock guess history.",
+    "gold_prediction_backtests": "Predictions leaderboard backtest comparisons.",
 }
 
 REPO_NOTEBOOKS = {
@@ -325,7 +363,7 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         link(_id("source", source), "Source checks", "job:check_sources")
     for source, (key, _, _) in BOOTSTRAP.items():
         access(_id("job", f"ingest_{source}"), [key])
-    access("job:qa_checks", ["silver_prices", "gold_stock_features", "gold_predictions"])
+    access("job:qa_checks", ["silver_prices", "gold_stock_features", "gold_predictions", "gold_prediction_guesses"])
     access("job:delta_maintenance", cfg.TABLE_PATHS, cfg.TABLE_PATHS)
     for key, (summary, _, sources, producer) in TABLE_DOCS.items():
         for source in sources:
@@ -359,8 +397,9 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
             open_url=f"/jobs/{spec.id}/notebook", open_label="View job notebook")
     for key in built_ins:
         steps = [
-            "ingest_prices", "ingest_bhavcopy", "ingest_news", "ingest_fundamentals", "ingest_mutual_funds",
-            "ingest_instruments", "ingest_logos", "transform_silver", "transform_gold", *(["train_models"] if key == "pipeline_train" else []),
+            "ingest_prices", "ingest_intraday", "ingest_bhavcopy", "ingest_news", "ingest_fundamentals", "ingest_mutual_funds",
+            "ingest_instruments", "ingest_logos", "transform_silver", "transform_gold", "score_predictions",
+            *(["train_models"] if key == "pipeline_train" else []),
             "qa_checks",
         ]
         workflow(_id("pipeline", key), [_id("job", step) for step in steps])

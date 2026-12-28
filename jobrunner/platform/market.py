@@ -31,6 +31,7 @@ from jobrunner.platform.stock_rows import (
     Snapshot,
     StockView,
     load_snapshot,
+    map_returns_for,
     model_for,
     nifty_quote,
     sentiment_day_rows,
@@ -165,7 +166,7 @@ def model_overview(t: Snapshot, uni: Universe) -> OverviewModel:
         TopEstimate(
             symbol=st.symbol, name=st.name, predicted_return_pct=m.predicted_return_pct, implied_close=m.implied_close
         )
-        for st, m in beating
+        for st, m in eligible
     ]
     return OverviewModel(
         as_of_date=max((m.as_of_date for _, m in eligible), default=None),
@@ -192,6 +193,7 @@ def build_market_overview(
     days = sentiment_day_rows(t, [st.ticker for st in uni.stocks])
     ranked = ranked_by_news(news_counts(days, t, uni))
     by_symbol = {r.symbol: r for r in rows}
+    returns_by_ticker = map_returns_for(wh, t, [r.ticker for r in rows])
     return MarketOverview(
         as_of=t.as_of,
         source=stock_source(include_predictions),
@@ -203,7 +205,16 @@ def build_market_overview(
             delivery_spikes=_delivery_spikes(views),
             most_news=[by_symbol[symbol] for symbol, _ in ranked[:MOVERS_LIMIT]],
         ),
-        map=[MapEntry(symbol=r.symbol, name=r.name, market_cap=r.market_cap, ret_1d_pct=r.ret_1d_pct) for r in rows],
+        map=[
+            MapEntry(
+                symbol=r.symbol,
+                name=r.name,
+                market_cap=r.market_cap,
+                ret_1d_pct=r.ret_1d_pct,
+                returns_pct=dict(returns_by_ticker[r.ticker]),
+            )
+            for r in rows
+        ],
         sentiment=sentiment_overview(days, t, ranked),
         model=model_overview(t, uni) if include_predictions else None,
     )

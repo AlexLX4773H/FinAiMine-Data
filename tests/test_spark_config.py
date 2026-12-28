@@ -119,3 +119,14 @@ def test_deltalake_overwrite_replaces_the_schema_like_spark(monkeypatch, tmp_pat
     out = spark_config.read_delta_table(path).sort_values("k")
     assert list(out.columns) == ["k", "n"]
     assert out["n"].iloc[0] == 1.5 and pd.isna(out["n"].iloc[1])
+
+
+def test_deltalake_upsert_adds_new_columns_and_keeps_old_rows(monkeypatch, tmp_path):
+    monkeypatch.setattr(spark_config, "DELTA_ENGINE", "deltalake")
+    path = str(tmp_path / "t")
+    spark_config.upsert_delta_table(pd.DataFrame({"k": ["a", "b"], "v": [1.0, 2.0]}), path, key_cols=["k"])
+    spark_config.upsert_delta_table(pd.DataFrame({"k": ["b", "c"], "v": [3.0, 4.0], "n": [7.0, 8.0]}), path,
+                                    key_cols=["k"])
+    out = spark_config.read_delta_table(path).set_index("k").sort_index()
+    assert out["v"].tolist() == [1.0, 3.0, 4.0]
+    assert pd.isna(out.loc["a", "n"]) and out.loc[["b", "c"], "n"].tolist() == [7.0, 8.0]

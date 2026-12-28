@@ -9,7 +9,7 @@ import datetime
 import io
 import math
 import logging
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import pandas as pd
 import requests
@@ -18,11 +18,16 @@ import yfinance as yf
 from config import store
 from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import upsert_delta_table
-from etl import run_state
+from etl import intraday_store, run_state
 from etl.meta import attach_meta
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
+
+
+def _now_utc() -> datetime.datetime:
+    """Single patchable UTC clock for daily price finality checks."""
+    return datetime.datetime.now(datetime.timezone.utc)
 
 
 def _to_date_str(value) -> str:
@@ -71,6 +76,7 @@ def fetch_yfinance_prices(
             interval="1d",
             group_by="ticker",
             auto_adjust=False,
+            actions=True,
             threads=True,
             progress=False,
         )
@@ -136,6 +142,7 @@ def run_ingest_prices(
     period: Optional[str] = None,
     run_id: Optional[str] = None,
     backfill: bool = False,
+    now_fn: Optional[Callable[[], datetime.datetime]] = None,
 ):
     """Fetch what each ticker still needs. period (e.g. 1mo) overrides the windows; backfill ignores last dates."""
     cfg = store.load("ingestion")
@@ -144,7 +151,14 @@ def run_ingest_prices(
         return pd.DataFrame()
     target_tickers = tickers or store.tracked_tickers()
     rid = run_id or new_run_id()
-    today = run_state.today_ist()
+    now_utc = (now_fn or _now_utc)()
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=datetime.timezone.utc)
+    else:
+        now_utc = now_utc.astimezone(datetime.timezone.utc)
+    today = now_utc.astimezone(intraday_store.IST).date()
+    today_str = today.isoformat()
+    today_is_open = not (now_utc > intraday_store.session_final_after(today))
     state = run_state.load_or_bootstrap("prices")
     logger.info("Starting bronze prices ingest (%d tickers).", len(target_tickers))
 
@@ -162,18 +176,37 @@ def run_ingest_prices(
             frames = [f for f in frames if not f.empty]
             df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
+        dropped_tickers: set[str] = set()
+        if today_is_open and not df.empty and "date" in df.columns:
+            is_today = df["date"].astype(str).str.slice(0, 10) == today_str
+            if is_today.any():
+                if "ticker" in df.columns:
+                    dropped_tickers = set(df.loc[is_today, "ticker"].astype(str).str.upper())
+                dropped_count = int(is_today.sum())
+                df = df.loc[~is_today].reset_index(drop=True)
+                logger.info(
+                    "Dropped %d unfinished row(s) for %s (session not final until after 15:45 IST).",
+                    dropped_count,
+                    today_str,
+                )
+
         loaded = run_state.loaded_ranges(df, "ticker", "date")
         if period:
             windows = run_state.period_windows(target_tickers, loaded, today)
         rec.keys, rec.no_data = run_state.apply_results(state.keys, windows, loaded)
+        if dropped_tickers:
+            rec.no_data = [t for t in rec.no_data if t not in dropped_tickers]
         if rec.no_data:
             logger.warning("No price rows for %d ticker(s): %s", len(rec.no_data), ", ".join(rec.no_data))
         if df.empty:
-            logger.warning("No price data ingested.")
+            if dropped_tickers:
+                logger.info("Only unfinished rows for %s were returned; nothing written.", today_str)
+            else:
+                logger.warning("No price data ingested.")
             rec.rows = 0
             return df
 
-        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        now_iso = now_utc.isoformat()
         df = attach_meta(df, source="yfinance", run_id=rid, ingested_at=now_iso)
         table_path = TABLE_PATHS["bronze_prices"]
         logger.info("Upserting %d price rows into %s", len(df), table_path)

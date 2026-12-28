@@ -43,6 +43,9 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
     JobSpec("ingest_prices", "Ingest", "Prices (yfinance)",
             "Daily OHLCV for the tracked tickers into bronze/prices.",
             ("python", "-m", "etl.ingest_prices"), (), 30),
+    JobSpec("ingest_intraday", "Ingest", "Intraday prices (5-minute)",
+            "5-minute OHLCV bars for the tracked tickers into bronze/prices_intraday (last 60 days, kept up to retention).",
+            ("python", "-m", "etl.ingest_intraday"), (), 30),
     JobSpec("ingest_bhavcopy", "Ingest", "Bhavcopy + delivery % (NSE)",
             "Official NSE end-of-day file with delivery % into bronze/bhavcopy.",
             ("python", "-m", "etl.ingest_bhavcopy"), (), 30),
@@ -69,8 +72,11 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
     JobSpec("transform_gold", "Transform", "Build Gold tables",
             "Technical features, sentiment aggregates and the portfolio summary.",
             ("python", "-m", "etl.transform_gold"), (), 30),
+    JobSpec("score_predictions", "Model", "Score past predictions",
+            "Score matured prediction guesses against current Gold prices (insert-only).",
+            ("python", "-m", "etl.score_predictions"), (), 15),
     JobSpec("train_models", "Model", "Train models + predictions",
-            "Fit per-ticker return models and append next-session predictions.",
+            "Fit registered multi-horizon return models, backtest, and append guesses.",
             ("python", "-m", "models.train"), (), 120),
     JobSpec("qa_checks", "Checks", "Data quality checks",
             "Duplicate keys, impossible prices, zero-filled values, prediction dates.",
@@ -121,8 +127,9 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
 
 # What run_pipeline.py does, in order, as the jobs that do the same work one at a time.
 # tests/test_ingest_windows.py runs run_pipeline.py against this list, so the two can't drift apart.
-_PIPELINE_STEPS = ("ingest_prices", "ingest_bhavcopy", "ingest_news", "ingest_fundamentals", "ingest_mutual_funds",
-                   "ingest_instruments", "ingest_logos", "transform_silver", "transform_gold", "train_models", "qa_checks")
+_PIPELINE_STEPS = ("ingest_prices", "ingest_intraday", "ingest_bhavcopy", "ingest_news", "ingest_fundamentals", "ingest_mutual_funds",
+                   "ingest_instruments", "ingest_logos", "transform_silver", "transform_gold", "score_predictions",
+                   "train_models", "qa_checks")
 
 
 def pipeline_steps(job_id: str) -> List[JobSpec]:

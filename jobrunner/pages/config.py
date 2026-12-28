@@ -83,6 +83,8 @@ def _ingestion_summary(i: store.Ingestion) -> List[Tuple[str, str]]:
         ("Backfill", f"{_plural(i.backfill_years, 'year', 'years')} (from {start})"),
         ("Overlap", f"{_plural(i.overlap_days, 'day', 'days')} fetched again before each key's last loaded date"),
         ("Prices", _on(s.prices.enabled)),
+        ("Intraday", f"{_on(s.intraday.enabled)} · live {_on(s.intraday.live)} · "
+                     f"keep {_plural(s.intraday.retention_days, 'day', 'days')}"),
         ("Bhavcopy", f"{_on(s.bhavcopy.enabled)} · first run {s.bhavcopy.backfill_sessions} sessions · "
                      f"at most {s.bhavcopy.max_sessions_per_run} per run"),
         ("News", f"{_on(s.news.enabled)} · Google News RSS {_on(s.news.google_news_rss)} · "

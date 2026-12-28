@@ -12,6 +12,7 @@ import pandas as pd
 from config.settings import TABLE_PATHS, new_run_id, ticker_to_nse_symbol
 from config.spark_config import read_delta_table, write_delta_table
 from etl import run_state
+from etl.splits import repair_splits
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -55,7 +56,7 @@ def transform_silver_prices():
     df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.strftime("%Y-%m-%d")
     df = df.dropna(subset=["ticker", "date"])
 
-    for col in ["open", "high", "low", "close", "adj_close", "volume"]:
+    for col in ["open", "high", "low", "close", "adj_close", "volume", "dividends", "stock_splits"]:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
@@ -101,6 +102,8 @@ def transform_silver_prices():
             df.loc[recover, "close_source"] = "nse_bhavcopy"
             logger.info("Recovered %d equity closes from NSE bhavcopy", recover.sum())
         df = df.drop(columns=["bhav_date"], errors="ignore")
+
+    df = repair_splits(df)
 
     px = df["adj_close"].where(df["adj_close"].notna(), df["close"])
     grouped = px.groupby(df["ticker"])

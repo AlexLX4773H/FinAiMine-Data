@@ -26,9 +26,9 @@ from config import settings
 logger = logging.getLogger(__name__)
 
 CONFIG_NAMES = ("universe", "ingestion", "scoring")
-STATE_SOURCES = ("prices", "bhavcopy", "mutual_funds", "news", "fundamentals", "instruments",
+STATE_SOURCES = ("prices", "intraday", "bhavcopy", "mutual_funds", "news", "fundamentals", "instruments",
                  "logos", "transform_silver", "transform_gold", "train", "qa")
-WINDOWED_SOURCES = ("prices", "bhavcopy", "mutual_funds")
+WINDOWED_SOURCES = ("prices", "intraday", "bhavcopy", "mutual_funds")
 HISTORY_KEEP = 20
 MAX_BYTES = 256 * 1024
 SCHEMA_VERSION = 1
@@ -189,8 +189,14 @@ class FundSource(SourceSwitch):
     backfill_history: bool = True
 
 
+class IntradaySource(SourceSwitch):
+    live: bool = True
+    retention_days: int = Field(365, ge=30, le=1100)
+
+
 class Sources(_Strict):
     prices: SourceSwitch = Field(default_factory=SourceSwitch)
+    intraday: IntradaySource = Field(default_factory=IntradaySource)
     bhavcopy: BhavcopySource = Field(default_factory=BhavcopySource)
     news: NewsSource = Field(default_factory=NewsSource)
     fundamentals: SourceSwitch = Field(default_factory=SourceSwitch)

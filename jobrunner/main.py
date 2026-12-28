@@ -41,6 +41,7 @@ from jobrunner.auth import (DASHBOARD_ONLY_MSG, DATA_HOST_ROLE_MSG, OUTCOME_FAIL
 from jobrunner.config import Settings, load_settings
 from jobrunner.host_policy import (HostPolicyMiddleware, InternalCORSMiddleware, is_dashboard_host, is_data_host,
                                    is_public_host)
+from jobrunner.intraday_live import IntradayLiveService
 from jobrunner import targets, tokens
 from jobrunner.db import ACTIVE_STATUSES, RUN_STATUSES, Db, RunRow
 from jobrunner.hardening import make_non_dumpable, pid1_owned_by_root
@@ -235,6 +236,7 @@ def _version(package: str) -> str:
 def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=None, db: Optional[Db] = None,
                sql_engine=None, warehouse: Optional[Warehouse] = None,
                state_store: Optional[StateStore] = None, config_store_path: Optional[Path] = None,
+               intraday_live: Optional[IntradayLiveService] = None,
                start_background: bool = True) -> FastAPI:
     settings = settings or load_settings()
     if db is None:
@@ -267,6 +269,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     if sql_engine is None:
         sql_engine = SqlEngine(db, settings)  # starts no kernel until the first query
     mirror_worker = AccountsMirrorWorker(db, settings.accounts_delta_path)
+    live_service = intraday_live if intraday_live is not None else IntradayLiveService()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -283,12 +286,14 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                                "/proc/1/environ. Fix: on CasaOS, re-import casaos-app.yml (Route A); in compose, "
                                'set user: "0:0" on finaimine-jobs.')
             mirror_worker.start()
+            live_service.start()
             await queue.start()
             scheduler.start()
             await sql_engine.start()
         try:
             yield
         finally:
+            await run_in_threadpool(live_service.shutdown)
             if start_background:
                 await sql_engine.stop()
                 scheduler.shutdown()
@@ -337,6 +342,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     app.state.warehouse = warehouse if warehouse is not None else Warehouse(Path(cfg.DELTA_WAREHOUSE_PATH))
     app.state.state_store = state_store if state_store is not None else StateStore(settings.user_state_db_path)
     app.state.config_store_path = Path(config_store_path) if config_store_path is not None else None
+    app.state.intraday_live = live_service
     need = make_need(users, lambda raw: tokens.resolve(db, raw))
     ui_need = make_ui_need(users)
 

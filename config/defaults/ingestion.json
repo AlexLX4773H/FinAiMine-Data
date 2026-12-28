@@ -6,6 +6,11 @@
     "prices": {
       "enabled": true
     },
+    "intraday": {
+      "enabled": true,
+      "live": true,
+      "retention_days": 365
+    },
     "bhavcopy": {
       "enabled": true,
       "backfill_sessions": 15,

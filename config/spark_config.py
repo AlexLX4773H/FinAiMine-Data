@@ -378,7 +378,7 @@ def upsert_delta_table(
         dt = DeltaTable(table_path)
         predicate = " AND ".join([f"t.{c} = s.{c}" for c in key_cols])
         (
-            dt.merge(df, predicate=predicate, source_alias="s", target_alias="t")
+            dt.merge(df, predicate=predicate, source_alias="s", target_alias="t", merge_schema=True)
             .when_matched_update_all()
             .when_not_matched_insert_all()
             .execute()

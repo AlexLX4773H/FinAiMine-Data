@@ -12,7 +12,7 @@ universe and spike ratio (``Warehouse.derived`` / ``Warehouse.memo``). Both are 
 requests: nothing here or in a caller may mutate them.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from types import MappingProxyType
@@ -28,17 +28,21 @@ from jobrunner.platform.calc import (
     num,
     pct,
     prev_value,
+    returns_by_range,
     round_price,
+    round_returns,
     round_value,
     spark_30,
     window_return_pct,
 )
 from jobrunner.platform.logos import logos_for
+from jobrunner.platform.predictions import forecasts_for
 from jobrunner.platform.schemas import (
     CloseBar,
     Fundamentals,
     HistoryBar,
     IndexHistory,
+    MapRange,
     ModelOut,
     Quote,
     RowModel,
@@ -289,7 +293,11 @@ def _latest_prediction(t: Snapshot, ticker: str) -> pd.Series | None:
     if frame is None:
         return None
     dated_rows = frame.dropna(subset=["as_of_date"])
-    return None if dated_rows.empty else dated_rows.sort_values("as_of_date").iloc[-1]
+    if dated_rows.empty:
+        return None
+    # Two model versions can hold a row for the same day: the one issued last is the current one.
+    order = [c for c in ("as_of_date", "_predicted_at") if c in dated_rows.columns]
+    return dated_rows.sort_values(order, na_position="first").iloc[-1]
 
 
 def model_for(t: Snapshot, ticker: str) -> ModelOut | None:
@@ -413,6 +421,24 @@ def rows_for(wh: Warehouse, t: Snapshot, uni: Universe, s: Settings) -> tuple[li
     return [v.row for v in views_for(wh, t, uni, s)], [round_price(v) for v in spark_30(t.nifty)]
 
 
+def _build_map_returns(t: Snapshot, tickers: tuple[str, ...]) -> Mapping[str, Mapping[MapRange, float | None]]:
+    out: dict[str, Mapping[MapRange, float | None]] = {}
+    for ticker in tickers:
+        frame = t.features.get(ticker, pd.DataFrame())
+        closes = _on_calendar(frame, "close", t.calendar)
+        ret_1d = window_return_pct(closes, days=1)
+        out[ticker] = MappingProxyType(round_returns(returns_by_range(closes, ret_1d=ret_1d)))
+    return MappingProxyType(out)
+
+
+def map_returns_for(
+    wh: Warehouse, t: Snapshot, tickers: Sequence[str]
+) -> Mapping[str, Mapping[MapRange, float | None]]:
+    """Per-ticker timeframe returns for ``t``, memoised once per snapshot. Shared: never mutate."""
+    key = tuple(sorted(set(tickers)))
+    return wh.memo("map_returns", (t, key), lambda: _build_map_returns(t, key))
+
+
 def strip_row_predictions(row: StockRow) -> StockRow:
     """Return a copy of `row` with model stripped (memoised rows must never be mutated)."""
     return row if row.model is None else row.model_copy(update={"model": None})
@@ -509,6 +535,7 @@ def build_detail(
             volatility_20d_pct=round_value(pct(row.get("volatility_20d"))),
         ),
         model=model_for(t, stock.ticker) if include_predictions else None,
+        forecasts=forecasts_for(wh, stock.ticker) if include_predictions else None,
         fundamentals=_fundamentals_out(_latest_fundamentals(t, stock.ticker)),
         sentiment_daily=[
             SentimentDay(

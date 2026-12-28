@@ -12,7 +12,16 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from jobrunner.platform.calc import dated, num, round_price, round_value, spark_30
+from jobrunner.platform.calc import (
+    dated,
+    empty_returns,
+    num,
+    returns_by_range,
+    round_price,
+    round_returns,
+    round_value,
+    spark_30,
+)
 from jobrunner.platform.funds import fund_series
 from jobrunner.platform.logos import logos_for
 from jobrunner.platform.market import model_overview, news_counts, ranked_by_news, sentiment_overview
@@ -39,6 +48,7 @@ PRICE_DP = 4
 class _Priced:
     holding: Holding
     prices: pd.Series  # known closes or NAVs by date, oldest first
+    raw_prices: pd.Series  # raw closes or NAVs with NaNs kept, for 2D session lookup
     price: float | None  # the latest one, when it is recent
     price_date: date | None
     previous: float | None  # the price before it, when that is recent too
@@ -58,31 +68,31 @@ class _Priced:
         return None if self.value is None or self.holding.cost is None else self.value - self.holding.cost
 
 
-def _prices(wh: Warehouse, t: Snapshot, holding: Holding) -> pd.Series:
+def _raw_prices(wh: Warehouse, t: Snapshot, holding: Holding) -> pd.Series:
     if holding.scheme_code is not None:
-        series = fund_series(wh, holding.scheme_code)
-    else:
-        frame = t.features.get(holding.ticker or "")
-        if frame is None or "close" not in frame.columns:
-            return pd.Series(dtype=float)
-        series = dated(frame.dropna(subset=["date"]), "close")
-        series = series[~series.index.duplicated(keep="last")]
-        if t.as_of is not None:
-            series = series[series.index <= date.fromisoformat(t.as_of)]
-    return series[series > 0].dropna()
+        return fund_series(wh, holding.scheme_code)
+    frame = t.features.get(holding.ticker or "")
+    if frame is None or "close" not in frame.columns:
+        return pd.Series(dtype=float)
+    series = dated(frame.dropna(subset=["date"]), "close")
+    series = series[~series.index.duplicated(keep="last")]
+    if t.as_of is not None:
+        series = series[series.index <= date.fromisoformat(t.as_of)]
+    return series
 
 
-def _priced(holding: Holding, prices: pd.Series, today: date | None, tracking: str) -> _Priced:
+def _priced(holding: Holding, raw_prices: pd.Series, today: date | None, tracking: str) -> _Priced:
+    prices = raw_prices[raw_prices > 0].dropna()
     if prices.empty:
         reason = "waiting" if tracking == "configured" else "not_tracked"
-        return _Priced(holding, prices, None, None, None, reason)
+        return _Priced(holding, prices, raw_prices, None, None, None, reason)
     last: date = prices.index[-1]
     if today is not None and (today - last).days > MAX_PRICE_AGE_DAYS:
-        return _Priced(holding, prices, None, last, None, "old_price")
+        return _Priced(holding, prices, raw_prices, None, last, None, "old_price")
     previous = None
     if len(prices) > 1 and (last - prices.index[-2]).days <= MAX_PRICE_AGE_DAYS:
         previous = num(prices.iloc[-2])
-    return _Priced(holding, prices, num(prices.iloc[-1]), last, previous, None)
+    return _Priced(holding, prices, raw_prices, num(prices.iloc[-1]), last, previous, None)
 
 
 def _total(values: Sequence[float | None]) -> float | None:
@@ -121,8 +131,20 @@ def _chart(priced: Sequence[_Priced], t: Snapshot) -> PortfolioChart:
     )
 
 
-def _row(p: _Priced, total: float | None, tracking: str, logos: Mapping[str, str]) -> HoldingRow:
+def _holding_returns(p: _Priced, t: Snapshot, day_pct: float | None) -> dict:
+    if p.price is None or p.price_date is None:
+        return empty_returns()
+    raw = p.raw_prices[p.raw_prices.index <= p.price_date]
+    if p.holding.scheme_code is None and len(t.calendar) and p.price_date in t.calendar:
+        session_series = raw.reindex(t.calendar[t.calendar <= p.price_date])
+    else:
+        session_series = raw
+    return round_returns(returns_by_range(p.prices, ret_1d=day_pct, session_series=session_series))
+
+
+def _row(p: _Priced, total: float | None, tracking: str, logos: Mapping[str, str], t: Snapshot) -> HoldingRow:
     h = p.holding
+    day_pct_raw = None if p.previous is None or p.price is None else (p.price / p.previous - 1) * 100
     return HoldingRow(
         key=h.key, type=h.kind, name=h.name, ticker=h.ticker,
         symbol=symbol_of(h.ticker) if h.ticker else None, scheme_code=h.scheme_code,
@@ -133,7 +155,8 @@ def _row(p: _Priced, total: float | None, tracking: str, logos: Mapping[str, str
         price_date=None if p.price_date is None else p.price_date.isoformat(),
         value=round_price(p.value), weight_pct=round_value(_share(p.value, total)),
         day_change=round_price(p.day_change),
-        day_pct=round_value(None if p.previous is None or p.price is None else (p.price / p.previous - 1) * 100),
+        day_pct=round_value(day_pct_raw),
+        returns_pct=_holding_returns(p, t, day_pct_raw),
         pnl=round_price(p.pnl), pnl_pct=round_value(_share(p.pnl, h.cost)),
         spark_30=[round_price(v) for v in spark_30(p.prices)],
         tracking=tracking, reason=p.reason,
@@ -145,10 +168,10 @@ def build_portfolio_overview(
 ) -> PortfolioOverview:
     """``tracking`` maps each holding's key to its state (see ``tracking.tracking_states``)."""
     t = load_snapshot(wh)
-    series = {h.key: _prices(wh, t, h) for h in holdings}
-    ends = [s.index[-1] for s in series.values() if len(s)]
+    raw_series = {h.key: _raw_prices(wh, t, h) for h in holdings}
+    ends = [clean.index[-1] for s in raw_series.values() if len(clean := s[s > 0].dropna())]
     today = date.fromisoformat(t.as_of) if t.as_of is not None else max(ends, default=None)
-    everything = [_priced(h, series[h.key], today, tracking[h.key]) for h in holdings]
+    everything = [_priced(h, raw_series[h.key], today, tracking[h.key]) for h in holdings]
     priced = [p for p in everything if p.price is not None]
     total = _total([p.value for p in priced])
 
@@ -165,7 +188,7 @@ def build_portfolio_overview(
     uni = Universe(stocks=sorted(stocks, key=lambda s: s.symbol), fund_codes=[])
     days = sentiment_day_rows(t, [s.ticker for s in uni.stocks])
     logos = logos_for(wh)
-    rows = [_row(p, total, tracking[p.holding.key], logos) for p in everything]
+    rows = [_row(p, total, tracking[p.holding.key], logos, t) for p in everything]
     rows.sort(key=lambda r: (r.value is None, -(r.value or 0), r.name.casefold()))
     return PortfolioOverview(
         as_of=t.as_of,

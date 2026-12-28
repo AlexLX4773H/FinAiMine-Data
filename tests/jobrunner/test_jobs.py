@@ -48,9 +48,9 @@ def test_available_jobs_hides_missing_modules(tmp_path):
 
 def test_catalog_matches_plan_order():
     assert list(JOBS) == [
-        "pipeline_daily", "pipeline_train", "backfill_5y", "ingest_prices", "ingest_bhavcopy",
+        "pipeline_daily", "pipeline_train", "backfill_5y", "ingest_prices", "ingest_intraday", "ingest_bhavcopy",
         "ingest_news", "ingest_fundamentals", "ingest_mutual_funds", "ingest_instruments", "ingest_logos", "transform_silver",
-        "transform_gold", "train_models", "qa_checks", "check_sources", "spark_smoke_test",
+        "transform_gold", "score_predictions", "train_models", "qa_checks", "check_sources", "spark_smoke_test",
         "delta_maintenance", "reset_state", "rebuild_state", "create_bronze_tables", "create_silver_tables", "create_gold_tables",
         "backup_bronze_tables", "backup_silver_tables", "backup_gold_tables",
         "restore_bronze_tables", "restore_silver_tables", "restore_gold_tables",

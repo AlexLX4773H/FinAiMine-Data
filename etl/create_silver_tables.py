@@ -35,6 +35,7 @@ SILVER_DDLS = (
             ("price_change", "DOUBLE"),
             ("delivery_qty", "DOUBLE"),
             ("delivery_pct", "DOUBLE"),
+            ("split_factor", "DOUBLE"),
             ("_transformed_at", "STRING"),
         ),
     ),

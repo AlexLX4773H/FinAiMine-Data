@@ -17,6 +17,10 @@ class _Contract(BaseModel):
 
 Spark = list[float | None]  # 30 closes or NAVs, oldest first, one per session
 Sentiment = Literal["bullish", "bearish", "neutral"]
+MapRange = Literal["1D", "2D", "1W", "2W", "1M", "2M", "3M", "6M", "YTD", "1Y", "2Y", "3Y", "5Y", "10Y", "All"]
+MAP_RANGES: tuple[MapRange, ...] = (
+    "1D", "2D", "1W", "2W", "1M", "2M", "3M", "6M", "YTD", "1Y", "2Y", "3Y", "5Y", "10Y", "All",
+)
 
 # ---- shared types ----------------------------------------------------------------------
 
@@ -187,6 +191,7 @@ class MapEntry(_Contract):
     name: str
     market_cap: float | None
     ret_1d_pct: float | None
+    returns_pct: dict[MapRange, float | None]
 
 
 class SentimentCounts(_Contract):
@@ -295,6 +300,17 @@ class Fundamentals(_Contract):
     net_income: float | None
 
 
+class StockForecast(_Contract):
+    horizon: str
+    sessions: int
+    experimental: bool
+    as_of_date: str
+    target_date: str
+    direction: Literal["UP", "DOWN"]
+    predicted_return_pct: float
+    implied_close: float | None
+
+
 class StockDetail(_Contract):
     as_of: str | None
     source: str
@@ -304,8 +320,113 @@ class StockDetail(_Contract):
     quote: Quote
     technicals: Technicals
     model: ModelOut | None
+    forecasts: list[StockForecast] | None
     fundamentals: Fundamentals | None
     sentiment_daily: list[SentimentDay]  # last 7 dates with data, oldest first
+
+
+# ---- predictions leaderboard and history -----------------------------------------------
+
+
+class HorizonInfo(_Contract):
+    id: str
+    sessions: int
+    experimental: bool
+
+
+class ScoreOut(_Contract):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    counted: int
+    right: int
+    right_pct: float | None
+    always_up_pct: float | None
+    up_said: int
+    up_right: int
+    down_said: int
+    down_right: int
+    mean_abs_error_pct: float | None
+    pending: int
+    days: int | None  # None for past-data tests, which record no such count
+    stocks: int | None
+    periods: int | None
+    from_: str | None = Field(alias="from")
+    to: str | None
+
+
+class HorizonScores(_Contract):
+    horizon: str
+    live: ScoreOut
+    backtest: ScoreOut | None
+
+
+class BoardModel(_Contract):
+    id: str
+    label: str
+    version: str
+    description: str
+    active: bool
+    scores: list[HorizonScores]
+
+
+class PredictionsBoard(_Contract):
+    as_of: str | None
+    source: str
+    default_model: str
+    horizons: list[HorizonInfo]
+    models: list[BoardModel]
+
+
+class PreviousGuess(_Contract):
+    as_of_date: str
+    direction: Literal["UP", "DOWN"]
+    predicted_return_pct: float
+
+
+class LatestGuessRow(_Contract):
+    symbol: str
+    name: str
+    logo_url: str | None
+    as_of_date: str
+    target_date: str
+    direction: Literal["UP", "DOWN"]
+    predicted_return_pct: float
+    close: float | None
+    implied_close: float | None
+    previous: PreviousGuess | None
+
+
+class PredictionsLatest(_Contract):
+    as_of: str | None
+    source: str
+    model: str
+    horizon: str
+    run_at: str | None
+    guesses: list[LatestGuessRow]
+
+
+class StockGuessItem(_Contract):
+    as_of_date: str
+    issued_at: str | None
+    target_date: str
+    target_final: bool
+    direction: Literal["UP", "DOWN"]
+    predicted_return_pct: float
+    close: float | None
+    implied_close: float | None
+    realized_return_pct: float | None
+    result: Literal["pending", "right", "wrong", "not_counted"]
+    reason: str | None
+
+
+class StockPredictionsResponse(_Contract):
+    symbol: str
+    name: str
+    model: str
+    horizon: str
+    source: str
+    score: ScoreOut
+    guesses: list[StockGuessItem]
 
 
 # ---- GET /api/stocks/{symbol}/history, GET /api/index/nifty50/history ------------------
@@ -335,6 +456,31 @@ class IndexHistory(_Contract):
     as_of: str | None
     source: str
     bars: list[CloseBar]
+
+
+# ---- GET /api/stocks/{symbol}/intraday -------------------------------------------------
+
+
+class IntradayBar(_Contract):
+    t: int
+    open: float | None
+    high: float | None
+    low: float | None
+    close: float | None
+    volume: float | None
+
+
+class StockIntraday(_Contract):
+    symbol: str
+    source: str
+    interval_min: int
+    sessions: list[str]
+    prev_close: float | None
+    bars: list[IntradayBar]
+    market: Literal["open", "closed"]
+    status: Literal["live", "final", "delayed", "none"]
+    updated_at: str | None
+    next_refresh_at: str | None
 
 
 # ---- funds -----------------------------------------------------------------------------
@@ -605,6 +751,7 @@ class HoldingRow(_Contract):
     weight_pct: float | None
     day_change: float | None
     day_pct: float | None
+    returns_pct: dict[MapRange, float | None]
     pnl: float | None
     pnl_pct: float | None
     spark_30: Spark

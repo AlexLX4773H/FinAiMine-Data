@@ -1,7 +1,7 @@
 """Ingests fetch only what each stock, fund or market still needs (NEW_PLAN_06 Task 3)."""
 
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 
 import numpy as np
 import pandas as pd
@@ -10,7 +10,7 @@ import pytest
 import run_pipeline
 from config import spark_config, store
 from config.store import KeyRange, SourceState
-from etl import ingest_bhavcopy, ingest_mutual_funds, ingest_news, ingest_prices, run_state
+from etl import ingest_bhavcopy, ingest_mutual_funds, ingest_news, ingest_prices, intraday_store, run_state
 from jobrunner.jobs import JOBS, pipeline_steps
 from scripts import check_sources
 
@@ -24,6 +24,11 @@ def cfg(load_settings, tmp_path, monkeypatch):
     monkeypatch.setattr(spark_config, "DELTA_ENGINE", "deltalake")
     s = load_settings({"CONFIG_STORE_PATH": str(tmp_path / "cfg")})
     monkeypatch.setattr(run_state, "today_ist", lambda: TODAY)
+    monkeypatch.setattr(
+        ingest_prices,
+        "_now_utc",
+        lambda: datetime.combine(TODAY, time(16, 0), tzinfo=intraday_store.IST).astimezone(timezone.utc),
+    )
     store.ensure_seeded(env={})
     return s
 
@@ -244,11 +249,13 @@ def test_check_sources_skips_google_news_when_switched_off(cfg):
 
 
 def test_the_pipeline_pages_list_what_run_pipeline_really_does(cfg, monkeypatch):
-    functions = {"run_ingest_prices": "ingest_prices", "run_ingest_bhavcopy": "ingest_bhavcopy",
+    functions = {"run_ingest_prices": "ingest_prices", "run_ingest_intraday": "ingest_intraday",
+                 "run_ingest_bhavcopy": "ingest_bhavcopy",
                  "run_ingest_news": "ingest_news", "run_ingest_fundamentals": "ingest_fundamentals",
                  "run_ingest_mutual_funds": "ingest_mutual_funds", "run_ingest_instruments": "ingest_instruments",
                  "run_ingest_logos": "ingest_logos", "run_silver_pipeline": "transform_silver",
-                 "run_gold_pipeline": "transform_gold", "train_and_predict_all": "train_models", "run_qa": "qa_checks"}
+                 "run_gold_pipeline": "transform_gold", "run_score_predictions": "score_predictions",
+                 "train_and_predict_all": "train_models", "run_qa": "qa_checks"}
     ran = []
     for name, job_id in functions.items():
         monkeypatch.setattr(run_pipeline, name, lambda job_id=job_id, **kw: ran.append(job_id))
@@ -262,9 +269,68 @@ def test_pipeline_backfill_flag_reaches_prices_and_funds(cfg, monkeypatch):
     seen = {}
     monkeypatch.setattr(run_pipeline, "run_ingest_prices", lambda **kw: seen.setdefault("prices", kw))
     monkeypatch.setattr(run_pipeline, "run_ingest_mutual_funds", lambda **kw: seen.setdefault("funds", kw))
-    for name in ("run_ingest_bhavcopy", "run_ingest_instruments", "run_ingest_logos", "run_ingest_news", "run_ingest_fundamentals", "run_silver_pipeline",
-                 "run_gold_pipeline", "run_qa"):
+    for name in ("run_ingest_intraday", "run_ingest_bhavcopy", "run_ingest_instruments", "run_ingest_logos", "run_ingest_news", "run_ingest_fundamentals", "run_silver_pipeline",
+                 "run_gold_pipeline", "run_score_predictions", "run_qa"):
         monkeypatch.setattr(run_pipeline, name, lambda **kw: None)
     run_pipeline.main(["--tickers", "TCS.NS", "--backfill", "--skip-news"])
     assert seen["prices"]["backfill"] is True and seen["prices"]["tickers"] == ["TCS.NS"]
     assert seen["funds"]["backfill"] is True
+
+
+def test_unfinished_today_rows_are_dropped_before_state_and_upsert(cfg, upserts, monkeypatch):
+    yesterday = TODAY - timedelta(days=1)
+    store.save_state("prices", SourceState(source="prices", keys={
+        "TCS.NS": KeyRange(covered_from=date(2016, 12, 9), last_date=yesterday),
+    }))
+
+    def fake_two_days(tickers, period=None, start=None, end=None, **kw):
+        days = [pd.Timestamp(yesterday), pd.Timestamp(TODAY)]
+        cols = pd.MultiIndex.from_product([tickers, FIELDS])
+        frame = pd.DataFrame(np.nan, index=pd.DatetimeIndex(days, name="Date"), columns=cols)
+        for t in tickers:
+            frame[(t, "Close")] = 100.0
+            frame[(t, "Adj Close")] = 100.0
+            frame[(t, "Volume")] = 1000.0
+        return frame
+
+    def fake_only_today(tickers, period=None, start=None, end=None, **kw):
+        days = [pd.Timestamp(TODAY)]
+        cols = pd.MultiIndex.from_product([tickers, FIELDS])
+        frame = pd.DataFrame(np.nan, index=pd.DatetimeIndex(days, name="Date"), columns=cols)
+        for t in tickers:
+            frame[(t, "Close")] = 105.0
+            frame[(t, "Adj Close")] = 105.0
+            frame[(t, "Volume")] = 1200.0
+        return frame
+
+    def at_ist(hh, mm, ss=0):
+        return lambda: datetime.combine(TODAY, time(hh, mm, ss), tzinfo=intraday_store.IST).astimezone(timezone.utc)
+
+    # Before 15:45 IST and exactly at 15:45:00 IST: today's row is dropped, yesterday is kept.
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_two_days)
+    for hh, mm, ss in ((14, 0, 0), (15, 45, 0)):
+        upserts.clear()
+        df = ingest_prices.run_ingest_prices(tickers=["TCS.NS"], run_id="r-open", now_fn=at_ist(hh, mm, ss))
+        assert set(df["date"]) == {yesterday.isoformat()}
+        assert set(upserts[0]["date"]) == {yesterday.isoformat()}
+        st = store.load_state("prices")
+        assert st.keys["TCS.NS"].last_date == yesterday
+        assert st.last_attempt.status == "succeeded"
+        assert st.last_attempt.no_data == []
+
+    # Window containing ONLY today's unfinished row: not failed, not no_data, not covered, nothing written.
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_only_today)
+    upserts.clear()
+    df_only = ingest_prices.run_ingest_prices(tickers=["TCS.NS"], run_id="r-only", now_fn=at_ist(15, 45, 0))
+    assert df_only.empty and upserts == []
+    st = store.load_state("prices")
+    assert st.keys["TCS.NS"].last_date == yesterday
+    assert st.last_attempt.status == "succeeded"
+    assert st.last_attempt.no_data == []
+
+    # Tonight (15:45:01 IST): today IS fetched and stored!
+    upserts.clear()
+    df_final = ingest_prices.run_ingest_prices(tickers=["TCS.NS"], run_id="r-final", now_fn=at_ist(15, 45, 1))
+    assert set(df_final["date"]) == {TODAY.isoformat()}
+    assert set(upserts[0]["date"]) == {TODAY.isoformat()}
+    assert store.load_state("prices").keys["TCS.NS"].last_date == TODAY

@@ -17,11 +17,13 @@ from config.settings import new_run_id
 from etl.ingest_bhavcopy import run_ingest_bhavcopy
 from etl.ingest_fundamentals import run_ingest_fundamentals
 from etl.ingest_instruments import run_ingest_instruments
+from etl.ingest_intraday import run_ingest_intraday
 from etl.ingest_logos import run_ingest_logos
 from etl.ingest_mutual_funds import run_ingest_mutual_funds
 from etl.ingest_news import run_ingest_news
 from etl.ingest_prices import run_ingest_prices
 from etl.qa import run_qa
+from etl.score_predictions import run_score_predictions
 from etl.transform_gold import run_gold_pipeline
 from etl.transform_silver import run_silver_pipeline
 from models.train import train_and_predict_all
@@ -52,6 +54,10 @@ def run_full_pipeline(
 
     logger.info(">>> STEP 1: BRONZE")
     run_ingest_prices(tickers=names, period=period, run_id=rid, backfill=backfill)
+    try:
+        run_ingest_intraday(tickers=names, run_id=rid)
+    except Exception:
+        logger.warning("Intraday ingest failed; continuing pipeline.", exc_info=True)
     run_ingest_bhavcopy(run_id=rid)
     if not skip_news:
         run_ingest_news(tickers=names, run_id=rid)
@@ -65,6 +71,12 @@ def run_full_pipeline(
 
     logger.info(">>> STEP 3: GOLD")
     run_gold_pipeline(run_id=rid)
+
+    logger.info(">>> STEP 3.5: SCORE PREDICTIONS")
+    try:
+        run_score_predictions(run_id=rid)
+    except Exception:
+        logger.warning("Scoring past predictions failed; continuing pipeline.", exc_info=True)
 
     if train:
         logger.info(">>> STEP 4: TRAIN / PREDICT")

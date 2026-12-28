@@ -80,6 +80,7 @@ DASHBOARD_ROUTES: FrozenSet[Tuple[str, str]] = frozenset({
     ("GET", "/api/stocks"),
     ("GET", "/api/stocks/{symbol}"),
     ("GET", "/api/stocks/{symbol}/history"),
+    ("GET", "/api/stocks/{symbol}/intraday"),
     ("GET", "/api/index/nifty50/history"),
     ("GET", "/api/news"),
     ("GET", "/api/funds"),
@@ -88,6 +89,9 @@ DASHBOARD_ROUTES: FrozenSet[Tuple[str, str]] = frozenset({
     ("GET", "/api/tracking/search"),
     ("GET", "/api/tracking/requests"),
     ("POST", "/api/tracking/requests"),
+    ("GET", "/api/predictions/board"),
+    ("GET", "/api/predictions/latest"),
+    ("GET", "/api/predictions/stocks/{symbol}"),
 })
 
 WORKSPACE_EXACT_ROUTES: FrozenSet[Tuple[str, str]] = frozenset({

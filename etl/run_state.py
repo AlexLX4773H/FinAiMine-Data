@@ -28,6 +28,7 @@ BHAVCOPY_KEY = "NSE"
 # source -> (TABLE_PATHS key, key column or None for the one market key, date column)
 BOOTSTRAP = {
     "prices": ("bronze_prices", "ticker", "date"),
+    "intraday": ("bronze_prices_intraday", "ticker", "session_date"),
     "mutual_funds": ("bronze_mutual_funds", "scheme_code", "date"),
     "bhavcopy": ("bronze_bhavcopy", None, "bhav_date"),
 }

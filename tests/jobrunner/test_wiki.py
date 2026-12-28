@@ -118,3 +118,15 @@ def test_wiki_derives_current_workflows_without_exposing_notebook_content(settin
     assert "PRIVATE_" not in client.get(notebook["href"]).text
     db.update_schedule(sid, enabled=False)
     assert not _payload(client)[f"schedule:{sid}"]["enabled"]
+
+
+def test_wiki_documents_daily_and_intraday_finality_rules(client_as):
+    entries = _payload(client_as("reader"))
+    daily = entries["table:bronze_prices"]["details"]
+    assert "15:45 IST" in daily
+    intraday = entries["table:bronze_prices_intraday"]["details"]
+    assert "loaded once and not fetched again" in intraday
+    assert "cut short" in intraday
+    assert "share split" in intraday
+    assert "when the market is closed" in intraday.lower()
+    assert "lacks" in intraday

@@ -34,6 +34,24 @@ BRONZE_DDLS = (
         ),
     ),
     TableDDL(
+        key="bronze_prices_intraday",
+        partition_by=("session_date",),
+        columns=(
+            ("ticker", "STRING"),
+            ("bar_start", "BIGINT"),
+            ("session_date", "STRING"),
+            ("interval_min", "BIGINT"),
+            ("open", "DOUBLE"),
+            ("high", "DOUBLE"),
+            ("low", "DOUBLE"),
+            ("close", "DOUBLE"),
+            ("volume", "DOUBLE"),
+            ("source", "STRING"),
+            ("_run_id", "STRING"),
+            ("_ingested_at", "STRING"),
+        ),
+    ),
+    TableDDL(
         key="bronze_bhavcopy",
         columns=(
             ("ticker", "STRING"),

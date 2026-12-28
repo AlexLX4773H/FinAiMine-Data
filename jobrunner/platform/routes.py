@@ -22,11 +22,18 @@ from config import store as config_store
 from jobrunner.auth import check_expected_user, make_platform_need, origin_allowed as _auth_origin_allowed
 from jobrunner.config import Settings
 from jobrunner.host_policy import is_dashboard_host
+from jobrunner.intraday_live import IntradayLiveService
 from jobrunner.pages import Web
 from jobrunner.ui_session import SCOPE_UI, SESSION_SCOPE_HEADER
 from jobrunner.platform.funds import build_fund_detail, build_fund_nav, build_funds_response
 from jobrunner.platform.market import build_market_overview
 from jobrunner.platform.news import BadCursor, query_news
+from jobrunner.platform.predictions import (
+    UnknownPredictionParam,
+    get_board,
+    get_latest,
+    get_stock_predictions,
+)
 from jobrunner.platform.schemas import (
     FundDetail,
     FundNav,
@@ -35,6 +42,8 @@ from jobrunner.platform.schemas import (
     MarketOverview,
     Me,
     NewsResponse,
+    PredictionsBoard,
+    PredictionsLatest,
     SearchResponse,
     Sentiment,
     StateOut,
@@ -42,6 +51,8 @@ from jobrunner.platform.schemas import (
     StatePutOut,
     StockDetail,
     StockHistory,
+    StockIntraday,
+    StockPredictionsResponse,
     StocksResponse,
 )
 from jobrunner.platform.search import search
@@ -64,7 +75,10 @@ PRIVATE_EXACT_PATHS = frozenset({
     "/api/whoami", "/api/market", "/api/stocks", "/login", "/switch-account", "/logout",
     "/users", "/partials/access-pending",
 })
-PRIVATE_PREFIXES = ("/api/me/", "/api/market/", "/api/stocks/", "/api/tracking/", "/ui/", "/account", "/users/")
+PRIVATE_PREFIXES = (
+    "/api/me/", "/api/market/", "/api/stocks/", "/api/tracking/", "/api/predictions/",
+    "/ui/", "/account", "/users/",
+)
 MAX_BODY_BYTES = 512 * 1024
 TOO_LARGE = "Saved state is too large."
 BAD_BODY = "Send {value, version} with an integer version."
@@ -107,6 +121,10 @@ def get_warehouse(request: Request) -> Warehouse:
 
 def get_state_store(request: Request) -> StateStore:
     return request.app.state.state_store
+
+
+def get_intraday_live(request: Request) -> IntradayLiveService:
+    return request.app.state.intraday_live
 
 
 def get_universe(request: Request) -> Universe:
@@ -315,6 +333,21 @@ def register(app: FastAPI, web: Web) -> None:
             raise _not_tracked_stock(symbol)
         return history
 
+    @app.get("/api/stocks/{symbol}/intraday", response_model=StockIntraday, dependencies=signed_in)
+    async def stock_intraday(
+        symbol: str,
+        sessions: int = Query(1),
+        uni: Universe = Depends(get_universe),
+        live: IntradayLiveService = Depends(get_intraday_live),
+    ) -> StockIntraday:
+        if sessions not in (1, 2, 5):
+            raise HTTPException(422, "sessions must be 1, 2, or 5")
+        wanted = normalise_symbol(symbol)
+        stock = next((x for x in uni.stocks if x.symbol == wanted), None)
+        if stock is None:
+            raise _not_tracked_stock(symbol)
+        return await run_in_threadpool(live.get, stock.ticker, sessions, symbol=stock.symbol)
+
     # ------------------------------------------------------------ /api/index
     @app.get("/api/index/nifty50/history", response_model=IndexHistory, dependencies=signed_in)
     def nifty_history(
@@ -378,3 +411,51 @@ def register(app: FastAPI, web: Web) -> None:
         if nav is None:
             raise _not_tracked_fund(code)
         return nav
+
+    # ------------------------------------------------------------ /api/predictions
+    def _require_predictions(request: Request, settings: Settings) -> None:
+        if not sees_predictions(request.state.user, settings):
+            raise HTTPException(403, "Predictions are not enabled for this account.")
+
+    @app.get("/api/predictions/board", response_model=PredictionsBoard, dependencies=signed_in)
+    def predictions_board(
+        request: Request,
+        wh: Warehouse = Depends(get_warehouse),
+        settings: Settings = Depends(get_settings),
+    ) -> PredictionsBoard:
+        _require_predictions(request, settings)
+        return get_board(wh)
+
+    @app.get("/api/predictions/latest", response_model=PredictionsLatest, dependencies=signed_in)
+    def predictions_latest(
+        request: Request,
+        model: str | None = None,
+        horizon: str | None = None,
+        wh: Warehouse = Depends(get_warehouse),
+        uni: Universe = Depends(get_universe),
+        settings: Settings = Depends(get_settings),
+    ) -> PredictionsLatest:
+        _require_predictions(request, settings)
+        try:
+            return get_latest(wh, uni, model=model, horizon=horizon)
+        except UnknownPredictionParam as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.get("/api/predictions/stocks/{symbol}", response_model=StockPredictionsResponse, dependencies=signed_in)
+    def predictions_stock(
+        symbol: str,
+        request: Request,
+        model: str | None = None,
+        horizon: str | None = None,
+        wh: Warehouse = Depends(get_warehouse),
+        uni: Universe = Depends(get_universe),
+        settings: Settings = Depends(get_settings),
+    ) -> StockPredictionsResponse:
+        _require_predictions(request, settings)
+        try:
+            result = get_stock_predictions(wh, uni, symbol, model=model, horizon=horizon)
+        except UnknownPredictionParam as exc:
+            raise HTTPException(422, str(exc)) from None
+        if result is None:
+            raise _not_tracked_stock(symbol)
+        return result

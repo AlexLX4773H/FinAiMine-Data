@@ -113,6 +113,7 @@ CONFIG_STORE_PATH = _env_path("CONFIG_STORE_PATH", "./config_store")
 
 TABLE_PATHS = {
     "bronze_prices": str(BRONZE_DIR / "prices"),
+    "bronze_prices_intraday": str(BRONZE_DIR / "prices_intraday"),
     "bronze_bhavcopy": str(BRONZE_DIR / "bhavcopy"),
     "bronze_news": str(BRONZE_DIR / "news"),
     "bronze_fundamentals": str(BRONZE_DIR / "fundamentals"),
@@ -126,6 +127,9 @@ TABLE_PATHS = {
     "gold_stock_features": str(GOLD_DIR / "stock_features"),
     "gold_sentiment_agg": str(GOLD_DIR / "sentiment_agg"),
     "gold_predictions": str(GOLD_DIR / "predictions"),
+    "gold_prediction_guesses": str(GOLD_DIR / "prediction_guesses"),
+    "gold_prediction_outcomes": str(GOLD_DIR / "prediction_outcomes"),
+    "gold_prediction_backtests": str(GOLD_DIR / "prediction_backtests"),
     "gold_portfolio_summary": str(GOLD_DIR / "portfolio_summary"),
 }
 

@@ -9,6 +9,8 @@ from config import store
 from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import read_delta_table
 from etl import run_state
+from models.horizons import HORIZON_IDS
+from models.registry import active_models
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +80,25 @@ def _run_qa() -> List[str]:
         mismatch = int((stale["as_of_date"] != stale["feat_date"]).sum())
         if mismatch:
             issues.append(f"gold_predictions: {mismatch} tickers' latest as_of_date != last feature date")
+
+    guesses = read_delta_table(TABLE_PATHS["gold_prediction_guesses"])
+    if not guesses.empty and not gold.empty and {"model_id", "horizon", "as_of_date"}.issubset(guesses.columns):
+        latest_feat = str(gold["date"].max())[:10]
+        norm_g = guesses.assign(
+            model_id=guesses["model_id"].astype(str),
+            horizon=guesses["horizon"].astype(str),
+            as_of_date=guesses["as_of_date"].astype(str).str.slice(0, 10),
+        )
+        max_by_mh = norm_g.groupby(["model_id", "horizon"])["as_of_date"].max().to_dict()
+        for m in active_models():
+            for h_id in HORIZON_IDS:
+                last_g = max_by_mh.get((m.id, h_id))
+                if last_g is None:
+                    issues.append(f"gold_prediction_guesses: missing guesses for {m.id}/{h_id}")
+                elif last_g != latest_feat:
+                    issues.append(
+                        f"gold_prediction_guesses: {m.id}/{h_id} latest as_of_date {last_g} != {latest_feat}"
+                    )
 
     if issues:
         for msg in issues:

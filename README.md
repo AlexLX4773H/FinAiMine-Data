@@ -90,9 +90,13 @@ Holdings that aren't tracked arrive on **Tracking requests** like any other requ
 
 Some choices worth knowing:
 
-- **Prices are end of day.** Nothing here is a live tick.
+- **Prices are end of day, plus optional 5-minute intraday bars.** Daily prices feed Silver, Gold and the models, and today's daily price is stored only after 15:45 IST. `bronze.prices_intraday` stores 5-minute bars (up to ~40 MB/year for 74 symbols, partitioned by IST `session_date`, kept up to `sources.intraday.retention_days`, default 365 days; Yahoo only serves the last 60 trading days, about 3 months, so the history grows to a year over time). A finished session (ingested after 15:45 IST) is loaded once and not fetched again, except once when its first answer was cut short (a same-evening answer whose last bar starts before 15:00 IST), and after a share split (that evening and once more the next day). A recent session that is missing for one stock is asked for again on the next few runs. When the market is closed, opening a chart fetches only sessions the table lacks. While a viewer watches a 1, 2 or 5-session chart during market hours (Mon–Fri 09:15–15:30 IST), the web API refreshes that stock about once a minute and flushes finished bars into Delta every 5 minutes (even when nobody asks again). Yahoo Finance is an unofficial source and bars may be delayed.
 - **Missing data stays missing.** Gaps are never filled with zeros, and a data quality job flags zero-filled values.
-- **The model is measured honestly.** It predicts the next session's return and is always stored next to a zero-return baseline, so you can see whether it beats doing nothing.
+- **Multi-horizon predictions are tracked and scored honestly.** Registered models predict forward returns across 1D, 2D, 1W, 2W, 1M, 3M, 6M and 1Y (6M and 1Y are experimental). Because stocks drift upward over time, the default model (`pooled-gb` v3.0) removes the training median return and centers its in-training predictions so both UP and DOWN guesses occur. Longer-horizon DOWN guesses have historically performed poorly in rising markets; the leaderboard shows UP and DOWN accuracy openly alongside an **always-up** direction baseline and a **zero-return** MAE baseline.
+  - **What is stored:** `gold.prediction_guesses` keeps every guess from every run (append-only). `gold.prediction_outcomes` records each matured guess once against current Gold `adj_close` prices (insert-only). Late guesses (issued at or after 09:15 IST of the next session), repeat runs for the same slot, missing prices after 10 sessions, and single-day price breaks beyond -35%/+50% are marked `not_counted` with a reason while still keeping realized return when known. `gold.prediction_backtests` stores purged expanding walk-forward summaries from the middle of history. `gold.predictions` remains the default model's 1D projection for legacy readers.
+  - **Retired model:** Existing `gold.predictions` rows are imported once as `per-stock-gb` (horizon 1D) and kept visible on the leaderboard without retraining.
+  - **Adding a model:** Subclass `models.base.Forecaster` (`id`, `label`, `version`, `description`, `fit(train_frame, horizon_sessions)`, `predict(frame)`) and add one entry to `FORECASTERS` in `models/registry.py`. Training runs every registered model; a failure in one model is logged and does not stop the others.
+  - **Honest limits:** No probabilities or confidence percentages are invented. Short histories (< 80 sessions) do not receive guesses. Walk-forward backtests purge training rows whose label window reaches into each test fold, and past performance does not guarantee future results.
 
 This is a research tool, not financial advice.
 
@@ -453,6 +457,8 @@ sudo docker compose -f /var/lib/casaos/apps/finaimine-data/docker-compose.yml up
 ```
 
 Back up the warehouse, config and state (`jobrunner.db`, `user_state.db`, and AI's `chat.db`) together, with the containers stopped (or using SQLite's backup API). The key that hides usernames in tracking requests lives in `jobrunner.db`, and `state_dir/accounts_delta` is a mirror only — never a replacement for backing up `jobrunner.db`.
+
+**Coming from a version without corporate-action ingestion (`actions=True`):** existing `bronze.prices` rows have no split or dividend values until they are downloaded again. Run **Backfill (configured years)** once from **Pipelines** after updating so `silver.prices` can detect and repair any unadjusted split breaks.
 
 **Coming from a version without portfolios:** run **Instrument lists (NSE, BSE, AMFI)** and **Company logos (Wikidata, Wikipedia, websites)** once from **Jobs** after updating. The daily pipeline keeps both current from then on. Don't run the "Create" table jobs for this, because they empty existing tables.
 
