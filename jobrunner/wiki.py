@@ -53,7 +53,10 @@ TABLE_DOCS = {
     ),
     "bronze_fundamentals": (
         "Raw company fundamentals per ticker, reporting period and provider",
-        "Includes revenue, net income, earnings per share, valuation multiples, market cap, leverage and dividend yield.",
+        "Includes revenue, net income, earnings per share, valuation multiples, market cap, leverage and dividend yield. "
+        "When a company reports its accounts in another currency (such as USD for INFY and HCLTECH), revenue and net income "
+        "(and EPS from FMP) are converted to INR using the 12-month average daily exchange rate from Yahoo Finance; "
+        "if the currency is unknown or the rate is unavailable or incomplete, those fields are stored as null.",
         ("source:fmp", "source:yahoo_finance"), "ingest_fundamentals",
     ),
     "bronze_mutual_funds": (
@@ -80,7 +83,8 @@ TABLE_DOCS = {
     ),
     "silver_fundamentals": (
         "Clean company financial metrics per ticker, reporting period and provider",
-        "Types financial metrics, deduplicates snapshots and derives profit margin from net income and revenue.",
+        "Types financial metrics, deduplicates snapshots and derives profit margin from net income and revenue. "
+        "Currency conversion to INR happens in bronze.fundamentals, and profit margin stays null when revenue or net income is missing or revenue is not positive.",
         ("table:bronze_fundamentals",), "transform_silver",
     ),
     "silver_mutual_funds": (
@@ -363,7 +367,7 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         link(_id("source", source), "Source checks", "job:check_sources")
     for source, (key, _, _) in BOOTSTRAP.items():
         access(_id("job", f"ingest_{source}"), [key])
-    access("job:qa_checks", ["silver_prices", "gold_stock_features", "gold_predictions", "gold_prediction_guesses"])
+    access("job:qa_checks", ["silver_prices", "silver_fundamentals", "gold_stock_features", "gold_predictions", "gold_prediction_guesses"])
     access("job:delta_maintenance", cfg.TABLE_PATHS, cfg.TABLE_PATHS)
     for key, (summary, _, sources, producer) in TABLE_DOCS.items():
         for source in sources:
