@@ -23,7 +23,7 @@
 .wiki-index ul { list-style: none; margin: 0 0 8px; padding: 0 7px; }
 .wiki-index a { display: block; padding: 6px 12px; border-radius: 5px; color: var(--platinum); }
 .wiki-index a[aria-current] { background: var(--surface-2); color: var(--gold-bright); }
-.wiki-document { min-width: 0; padding: clamp(14px, 2vw, 26px); overflow-wrap: anywhere; }
+.wiki-document { container-type: inline-size; min-width: 0; padding: clamp(14px, 2vw, 26px); overflow-wrap: anywhere; }
 .wiki-document-head { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 8px 18px; }
 .wiki-document-head h2 {
   margin: 0;
@@ -36,9 +36,8 @@
 .wiki-document h3 { margin: 0 0 8px; font-size: 14px; }
 .wiki-document section { margin-top: 18px; }
 .wiki-prose {
+  display: flow-root;
   min-width: 0;
-  max-width: 75ch;
-  width: 100%;
   margin-top: 18px;
   color: var(--platinum);
   font-size: 14.5px;
@@ -97,7 +96,7 @@
 }
 .wiki-prose blockquote > :last-child { margin-bottom: 0; }
 .wiki-prose .table-scroll {
-  width: 100%;
+  width: auto;
   max-width: 100%;
   overflow-x: auto;
   margin: 14px 0 18px;
@@ -144,6 +143,17 @@
   max-width: 560px;
   height: auto;
   margin: 0 auto;
+}
+/* Wide panels: text fills the width and diagrams sit beside it. Tables and code keep an automatic width to fit there. */
+@container (min-width: 960px) {
+  .wiki-prose { font-size: 15.5px; }
+  .wiki-prose .table-scroll table { font-size: 14.5px; }
+  .wiki-prose figure.wiki-figure {
+    float: right;
+    clear: right;
+    width: clamp(462px, 40%, 582px);
+    margin: 4px 0 18px 28px;
+  }
 }
 .wiki-links {
   display: grid;
