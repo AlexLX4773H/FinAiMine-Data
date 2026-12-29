@@ -64,7 +64,7 @@ Each question splits rows into two piles. When a row runs out of questions, it l
 
 ![Illustrative decision tree with invented thresholds showing two yes or no questions leading to three end-point adjustment values, and a note that missing inputs follow whichever branch worked best during training.](../../static/wiki/decision-tree.svg)
 
-In the teaching diagram above (thresholds are invented):
+In the decision tree diagram (thresholds are invented):
 
 - Question 1 asks whether the 5-session return is above `0%`. If `No`, the row stops at End point A (`-0.4%`).
 - If `Yes`, Question 2 asks whether RSI is above `70`. If `No`, it lands at End point B (`+0.6%`); if `Yes`, End point C (`-0.2%`).
@@ -74,6 +74,8 @@ Current models keep missing inputs blank (`NaN`) rather than filling them with z
 ### How many small corrections add up (boosting)
 
 One tiny tree cannot capture much. Gradient boosting builds trees one after another, where each new tree tries to fix the mistakes left by the earlier trees combined.
+
+![Gradient boosting loop starting at a 30-minute commute baseline, measuring a +10 minute error, fitting a small tree, adding 0.05 of the correction to reach 30.5 minutes, looping back to repeat, and stopping at 60 trees for stock-gb or 100 trees for pooled-gb and sector-gb.](../../static/wiki/boosting-loop.svg)
 
 Think of estimating a daily commute time (teaching example):
 
@@ -94,8 +96,6 @@ Teaching example:
 ```text
 30 + (0.05 * 10) = 30 + 0.5 = 30.5 minutes
 ```
-
-![Gradient boosting loop starting at a 30-minute commute baseline, measuring a +10 minute error, fitting a small tree, adding 0.05 of the correction to reach 30.5 minutes, looping back to repeat, and stopping at 60 trees for stock-gb or 100 trees for pooled-gb and sector-gb.](../../static/wiki/boosting-loop.svg)
 
 Taking tiny steps prevents a single tree from overreacting to noisy days.
 
