@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 726" width="560" height="726" role="img" aria-labelledby="t1 d1">
+  <title id="t1">Prediction pipeline flow</title>
+  <desc id="d1">Daily prices and optional NSE filings are cleaned and aligned, turned into inputs, passed to three models fitted per horizon, saved as guesses, held until the target day, and scored. New daily prices feed future training runs, while scores do not feed back into training.</desc>
+  <rect x="0" y="0" width="560" height="726" rx="12" fill="#0B0B0C"/>
+
+  <!-- Sources -->
+  <rect x="112" y="24" width="198" height="66" rx="10" fill="#141416" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="211" y="52" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Daily prices</text>
+  <text x="211" y="74" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Yahoo and NSE</text>
+
+  <rect x="330" y="24" width="206" height="66" rx="10" fill="#141416" stroke="#A8862B" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="433" y="52" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">NSE filings</text>
+  <text x="433" y="74" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">optional</text>
+
+  <!-- Arrows from sources to Clean and align -->
+  <line x1="211" y1="90" x2="211" y2="112" stroke="#C0C0C0" stroke-width="1.5"/>
+  <line x1="433" y1="90" x2="433" y2="112" stroke="#A8862B" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <line x1="211" y1="112" x2="433" y2="112" stroke="#C0C0C0" stroke-width="1.5"/>
+  <line x1="324" y1="112" x2="324" y2="128" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="324,134 318,124 330,124" fill="#C0C0C0"/>
+
+  <!-- New prices separate feedback path into training -->
+  <polyline points="112,57 54,57 54,218" fill="none" stroke="#6FBF73" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <polygon points="54,224 48,214 60,214" fill="#6FBF73"/>
+  <rect x="12" y="224" width="84" height="62" rx="8" fill="#1C1D20" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="54" y="250" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">New</text>
+  <text x="54" y="271" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">prices</text>
+  <polyline points="54,286 54,353 106,353" fill="none" stroke="#6FBF73" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <polygon points="112,353 102,347 102,359" fill="#6FBF73"/>
+
+  <!-- Main vertical steps -->
+  <rect x="112" y="134" width="424" height="62" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="324" y="160" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Clean and align</text>
+  <text x="324" y="182" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Silver and Gold tables</text>
+
+  <line x1="324" y1="196" x2="324" y2="222" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="324,228 318,218 330,218" fill="#C0C0C0"/>
+
+  <rect x="112" y="228" width="424" height="62" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="324" y="254" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Calculate inputs</text>
+  <text x="324" y="276" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Rebuilt from adjusted close</text>
+
+  <line x1="324" y1="290" x2="324" y2="316" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="324,322 318,312 330,312" fill="#C0C0C0"/>
+
+  <rect x="112" y="322" width="424" height="62" rx="10" fill="#1C1D20" stroke="#D4AF37" stroke-width="2"/>
+  <text x="324" y="348" text-anchor="middle" fill="#F1D27A" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Three models (refit from zero)</text>
+  <text x="324" y="370" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">One fit per horizon (8 horizons)</text>
+
+  <line x1="324" y1="384" x2="324" y2="410" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="324,416 318,406 330,406" fill="#C0C0C0"/>
+
+  <rect x="112" y="416" width="424" height="62" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="324" y="442" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Save guesses</text>
+  <text x="324" y="464" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Append-only ledger</text>
+
+  <line x1="324" y1="478" x2="324" y2="504" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="324,510 318,500 330,500" fill="#C0C0C0"/>
+
+  <rect x="112" y="510" width="424" height="62" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="324" y="536" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Wait for target day</text>
+  <text x="324" y="558" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">1 to 252 trading sessions</text>
+
+  <line x1="324" y1="572" x2="324" y2="598" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="324,604 318,594 330,594" fill="#C0C0C0"/>
+
+  <rect x="112" y="604" width="424" height="62" rx="10" fill="#141416" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="324" y="630" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Score outcomes</text>
+  <text x="324" y="652" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Saved once, never changed</text>
+
+  <!-- Explicit note: no feedback from scores -->
+  <text x="280" y="702" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Scores do not feed back into training.</text>
+</svg>

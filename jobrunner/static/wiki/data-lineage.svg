@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 572" width="560" height="572" role="img" aria-labelledby="t8 d8">
+  <title id="t8">Data lineage for prediction inputs</title>
+  <desc id="d8">Prices flow from bronze.prices to silver.prices to gold.stock_features and are rebuilt into 20 shared inputs used by all three models. Optional NSE filings flow into silver.shareholding for stock-gb at 3M and longer, and into silver.company_profile for sector-gb. Other tables such as news sentiment, delivery, fundamentals, intraday bars, and mutual funds are not used by current models.</desc>
+  <rect x="0" y="0" width="560" height="572" rx="12" fill="#0B0B0C"/>
+
+  <!-- Left column: prices -->
+  <rect x="20" y="24" width="248" height="66" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="144" y="52" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">bronze.prices</text>
+  <text x="144" y="74" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">raw daily bars</text>
+
+  <line x1="144" y1="90" x2="144" y2="118" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="144,124 138,114 150,114" fill="#C0C0C0"/>
+
+  <rect x="20" y="124" width="248" height="66" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="144" y="152" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">silver.prices</text>
+  <text x="144" y="174" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">clean and split-repaired</text>
+
+  <line x1="144" y1="190" x2="144" y2="218" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="144,224 138,214 150,214" fill="#C0C0C0"/>
+
+  <rect x="20" y="224" width="248" height="66" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="144" y="252" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">gold.stock_features</text>
+  <text x="144" y="274" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">adj_close, close, volume</text>
+
+  <line x1="144" y1="290" x2="144" y2="318" stroke="#D4AF37" stroke-width="1.5"/>
+  <polygon points="144,324 138,314 150,314" fill="#D4AF37"/>
+
+  <rect x="20" y="324" width="248" height="72" rx="10" fill="#1C1D20" stroke="#D4AF37" stroke-width="2"/>
+  <text x="144" y="354" text-anchor="middle" fill="#F1D27A" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">20 shared inputs</text>
+  <text x="144" y="378" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">rebuilt from adj_close</text>
+
+  <line x1="144" y1="396" x2="144" y2="418" stroke="#6FBF73" stroke-width="1.5"/>
+  <polygon points="144,424 138,414 150,414" fill="#6FBF73"/>
+
+  <rect x="20" y="424" width="248" height="58" rx="10" fill="#141416" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="144" y="459" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">All 3 active models</text>
+
+  <!-- Right column: optional NSE filings -->
+  <rect x="292" y="24" width="248" height="66" rx="10" fill="#141416" stroke="#A8862B" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="416" y="52" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">NSE filings</text>
+  <text x="416" y="74" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">optional source</text>
+
+  <line x1="416" y1="90" x2="416" y2="118" stroke="#A8862B" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <polygon points="416,124 410,114 422,114" fill="#A8862B"/>
+
+  <rect x="292" y="124" width="248" height="66" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="416" y="152" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">silver.shareholding</text>
+  <text x="416" y="174" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">9 inputs (first version)</text>
+
+  <line x1="416" y1="190" x2="416" y2="218" stroke="#6FBF73" stroke-width="1.5"/>
+  <polygon points="416,224 410,214 422,214" fill="#6FBF73"/>
+
+  <rect x="292" y="224" width="248" height="58" rx="10" fill="#141416" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="416" y="259" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">stock-gb (3M, 6M, 1Y)</text>
+
+  <!-- Branch down from NSE filings on far right edge -->
+  <polyline points="540,57 552,57 552,357 546,357" fill="none" stroke="#A8862B" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <polygon points="540,357 550,351 550,363" fill="#A8862B"/>
+
+  <rect x="292" y="324" width="248" height="66" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="416" y="352" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">silver.company_profile</text>
+  <text x="416" y="374" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">latest sector and macro</text>
+
+  <line x1="416" y1="390" x2="416" y2="418" stroke="#6FBF73" stroke-width="1.5"/>
+  <polygon points="416,424 410,414 422,414" fill="#6FBF73"/>
+
+  <rect x="292" y="424" width="248" height="58" rx="10" fill="#141416" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="416" y="459" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">sector-gb (14 peer inputs)</text>
+
+  <!-- Unused strip -->
+  <rect x="20" y="502" width="520" height="50" rx="10" fill="#141416" stroke="#E0605E" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="280" y="532" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Not used: news, delivery, P/E, intraday, funds</text>
+</svg>
