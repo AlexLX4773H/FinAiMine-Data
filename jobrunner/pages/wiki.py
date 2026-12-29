@@ -5,7 +5,7 @@ from fastapi.responses import JSONResponse
 
 from jobrunner.auth import check_expected_user, make_platform_need
 from jobrunner.pages import Web
-from jobrunner.wiki import KINDS, build_catalog, wiki_href
+from jobrunner.wiki import KINDS, build_catalog, render_model_page, wiki_href
 
 
 def register(app: FastAPI, web: Web) -> None:
@@ -23,12 +23,13 @@ def register(app: FastAPI, web: Web) -> None:
         selected = next((item for item in catalog if item["id"] == entry), None)
         if selected is None and results:
             selected = results[0]
+        body_html = render_model_page(selected["key"]) if selected and selected["kind"] == "model" else None
         groups = [
             (label, [dict(item, href=wiki_href(item["id"], q=q, kind=kind)) for item in results if item["kind"] == key])
             for key, label in KINDS.items()
         ]
         response = web.render(request, "wiki.html", active="/wiki", q=q, kind=kind, kinds=KINDS,
-                              groups=groups, result_count=len(results), selected=selected)
+                              groups=groups, result_count=len(results), selected=selected, body_html=body_html)
         response.headers["Cache-Control"] = "private, no-store"
         return response
 

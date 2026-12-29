@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 402" width="560" height="402" role="img" aria-labelledby="t9 d9">
+  <title id="t9">Walk-forward backtest timeline</title>
+  <desc id="d9">Three expanding walk-forward folds starting at the midpoint of history and stepping forward by 252 trading sessions. Between each training block and test block sits a gap equal to the horizon length so no training label reaches into the test period.</desc>
+  <rect x="0" y="0" width="560" height="402" rx="12" fill="#0B0B0C"/>
+
+  <text x="280" y="34" text-anchor="middle" fill="#F1D27A" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Expanding history (252-session steps)</text>
+
+  <!-- Axis labels -->
+  <text x="92" y="64" text-anchor="start" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Start</text>
+  <text x="292" y="64" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Midpoint</text>
+  <text x="536" y="64" text-anchor="end" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">End</text>
+  <line x1="292" y1="70" x2="292" y2="294" stroke="#2C2E33" stroke-width="1" stroke-dasharray="4 4"/>
+
+  <!-- Fold 1 -->
+  <text x="22" y="114" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Fold 1</text>
+  <rect x="92" y="84" width="170" height="48" rx="6" fill="#1C1D20" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="177" y="114" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Train</text>
+  <rect x="262" y="84" width="30" height="48" rx="4" fill="#2A1616" stroke="#E0605E" stroke-width="1.5"/>
+  <rect x="292" y="84" width="88" height="48" rx="6" fill="#1C1D20" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="336" y="114" text-anchor="middle" fill="#F1D27A" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Test</text>
+  <rect x="380" y="84" width="156" height="48" rx="6" fill="#141416" stroke="#2C2E33" stroke-width="1" stroke-dasharray="4 4"/>
+
+  <!-- Fold 2 -->
+  <text x="22" y="186" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Fold 2</text>
+  <rect x="92" y="156" width="258" height="48" rx="6" fill="#1C1D20" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="221" y="186" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Train (grows)</text>
+  <rect x="350" y="156" width="30" height="48" rx="4" fill="#2A1616" stroke="#E0605E" stroke-width="1.5"/>
+  <rect x="380" y="156" width="88" height="48" rx="6" fill="#1C1D20" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="424" y="186" text-anchor="middle" fill="#F1D27A" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Test</text>
+  <rect x="468" y="156" width="68" height="48" rx="6" fill="#141416" stroke="#2C2E33" stroke-width="1" stroke-dasharray="4 4"/>
+
+  <!-- Fold 3 -->
+  <text x="22" y="258" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Fold 3</text>
+  <rect x="92" y="228" width="346" height="48" rx="6" fill="#1C1D20" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="265" y="258" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Train (grows further)</text>
+  <rect x="438" y="228" width="30" height="48" rx="4" fill="#2A1616" stroke="#E0605E" stroke-width="1.5"/>
+  <rect x="468" y="228" width="68" height="48" rx="6" fill="#1C1D20" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="502" y="258" text-anchor="middle" fill="#F1D27A" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Test</text>
+
+  <!-- Legend -->
+  <rect x="24" y="312" width="18" height="18" rx="4" fill="#1C1D20" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="50" y="327" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Train</text>
+
+  <rect x="130" y="312" width="18" height="18" rx="4" fill="#2A1616" stroke="#E0605E" stroke-width="1.5"/>
+  <text x="156" y="327" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Gap (dropped)</text>
+
+  <rect x="304" y="312" width="18" height="18" rx="4" fill="#1C1D20" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="330" y="327" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Test (up to 252 days)</text>
+
+  <text x="280" y="372" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Gap stops any training answer from entering the test block.</text>
+</svg>

@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 476" width="560" height="476" role="img" aria-labelledby="t2 d2">
+  <title id="t2">Illustrative decision tree</title>
+  <desc id="d2">A small teaching decision tree with invented thresholds showing how yes or no questions route a stock row to an adjustment value, and explaining that missing values follow the branch learned in training.</desc>
+  <rect x="0" y="0" width="560" height="476" rx="12" fill="#0B0B0C"/>
+
+  <text x="280" y="34" text-anchor="middle" fill="#F1D27A" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Illustrative example (thresholds invented)</text>
+
+  <!-- Root -->
+  <rect x="120" y="54" width="320" height="64" rx="10" fill="#1C1D20" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="280" y="81" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">5-session return &gt; 0%?</text>
+  <text x="280" y="103" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Question 1</text>
+
+  <!-- Branches from root -->
+  <polyline points="200,118 122,118 122,162" fill="none" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="122,168 116,158 128,158" fill="#C0C0C0"/>
+  <rect x="86" y="128" width="44" height="24" rx="5" fill="#0B0B0C"/>
+  <text x="108" y="145" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">No</text>
+
+  <polyline points="360,118 408,118 408,162" fill="none" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="408,168 402,158 414,158" fill="#C0C0C0"/>
+  <rect x="372" y="128" width="46" height="24" rx="5" fill="#0B0B0C"/>
+  <text x="395" y="145" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Yes</text>
+
+  <!-- Left leaf -->
+  <rect x="22" y="168" width="200" height="72" rx="10" fill="#141416" stroke="#E0605E" stroke-width="1.5"/>
+  <text x="122" y="198" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">End point A</text>
+  <text x="122" y="222" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Value: -0.4%</text>
+
+  <!-- Right node -->
+  <rect x="278" y="168" width="260" height="64" rx="10" fill="#1C1D20" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="408" y="195" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">RSI above 70?</text>
+  <text x="408" y="217" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Question 2</text>
+
+  <!-- Branches from node 2 -->
+  <polyline points="342,232 292,232 292,294" fill="none" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="292,300 286,290 298,290" fill="#C0C0C0"/>
+  <rect x="252" y="252" width="44" height="24" rx="5" fill="#0B0B0C"/>
+  <text x="274" y="269" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">No</text>
+
+  <polyline points="454,232 470,232 470,294" fill="none" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="470,300 464,290 476,290" fill="#C0C0C0"/>
+  <rect x="444" y="252" width="46" height="24" rx="5" fill="#0B0B0C"/>
+  <text x="467" y="269" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Yes</text>
+
+  <!-- Right leaves -->
+  <rect x="212" y="300" width="160" height="72" rx="10" fill="#141416" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="292" y="330" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">End point B</text>
+  <text x="292" y="354" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Value: +0.6%</text>
+
+  <rect x="388" y="300" width="152" height="72" rx="10" fill="#141416" stroke="#E0605E" stroke-width="1.5"/>
+  <text x="464" y="330" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">End point C</text>
+  <text x="464" y="354" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Value: -0.2%</text>
+
+  <!-- Note box -->
+  <rect x="22" y="396" width="518" height="60" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="281" y="422" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Missing input? Each split learns which branch</text>
+  <text x="281" y="443" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">worked best for missing rows during training.</text>
+</svg>

@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 448" width="560" height="448" role="img" aria-labelledby="t4 d4">
+  <title id="t4">Market-wide pooled model fit</title>
+  <desc id="d4">Histories for Stock A, Stock B, and Stock C are pooled into one shared model fit per horizon using 20 inputs with no size weight, which then produces a guess for each stock.</desc>
+  <rect x="0" y="0" width="560" height="448" rx="12" fill="#0B0B0C"/>
+
+  <!-- Top row: 3 stock histories -->
+  <rect x="20" y="24" width="160" height="66" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="100" y="52" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Stock A</text>
+  <text x="100" y="74" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">past rows</text>
+
+  <rect x="200" y="24" width="160" height="66" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="280" y="52" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Stock B</text>
+  <text x="280" y="74" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">past rows</text>
+
+  <rect x="380" y="24" width="160" height="66" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="460" y="52" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Stock C</text>
+  <text x="460" y="74" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">past rows</text>
+
+  <!-- Converging arrows -->
+  <line x1="100" y1="90" x2="100" y2="118" stroke="#C0C0C0" stroke-width="1.5"/>
+  <line x1="280" y1="90" x2="280" y2="118" stroke="#C0C0C0" stroke-width="1.5"/>
+  <line x1="460" y1="90" x2="460" y2="118" stroke="#C0C0C0" stroke-width="1.5"/>
+  <line x1="100" y1="118" x2="460" y2="118" stroke="#C0C0C0" stroke-width="1.5"/>
+  <line x1="280" y1="118" x2="280" y2="146" stroke="#D4AF37" stroke-width="1.5"/>
+  <polygon points="280,152 274,142 286,142" fill="#D4AF37"/>
+
+  <!-- Shared fit -->
+  <rect x="52" y="152" width="456" height="98" rx="10" fill="#1C1D20" stroke="#D4AF37" stroke-width="2"/>
+  <text x="280" y="184" text-anchor="middle" fill="#F1D27A" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="17" font-weight="600">One shared fit per horizon</text>
+  <text x="280" y="210" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">pooled-gb v3.0 (all non-index stocks)</text>
+  <text x="280" y="233" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">20 inputs, no size weight</text>
+
+  <!-- Fan-out arrows -->
+  <line x1="280" y1="250" x2="280" y2="278" stroke="#D4AF37" stroke-width="1.5"/>
+  <line x1="100" y1="278" x2="460" y2="278" stroke="#C0C0C0" stroke-width="1.5"/>
+  <line x1="100" y1="278" x2="100" y2="306" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="100,312 94,302 106,302" fill="#C0C0C0"/>
+  <line x1="280" y1="278" x2="280" y2="306" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="280,312 274,302 286,302" fill="#C0C0C0"/>
+  <line x1="460" y1="278" x2="460" y2="306" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="460,312 454,302 466,302" fill="#C0C0C0"/>
+
+  <!-- Output guesses -->
+  <rect x="20" y="312" width="160" height="68" rx="10" fill="#141416" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="100" y="340" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Guess for A</text>
+  <text x="100" y="363" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">e.g. UP +0.8%</text>
+
+  <rect x="200" y="312" width="160" height="68" rx="10" fill="#141416" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="280" y="340" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Guess for B</text>
+  <text x="280" y="363" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">e.g. UP +0.5%</text>
+
+  <rect x="380" y="312" width="160" height="68" rx="10" fill="#141416" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="460" y="340" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Guess for C</text>
+  <text x="460" y="363" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">e.g. UP +0.3%</text>
+
+  <text x="280" y="418" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Teaching example: shared market inputs often</text>
+  <text x="280" y="438" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">point nearly every stock the same way.</text>
+</svg>

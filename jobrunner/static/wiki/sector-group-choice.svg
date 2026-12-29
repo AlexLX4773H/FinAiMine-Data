@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 478" width="560" height="478" role="img" aria-labelledby="t7 d7">
+  <title id="t7">Sector training group choice</title>
+  <desc id="d7">Each stock gets a sector and macro label from NSE profiles, with ETFs and missing profiles labelled Funds. Training uses the sector name if at least 4 tracked stocks share it, otherwise the macro name if at least 3 tracked stocks share it, otherwise Other. Each group needs at least 250 labelled rows to fit.</desc>
+  <rect x="0" y="0" width="560" height="478" rx="12" fill="#0B0B0C"/>
+
+  <!-- Start -->
+  <rect x="24" y="24" width="512" height="68" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="280" y="52" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Latest NSE sector and macro label</text>
+  <text x="280" y="75" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">ETFs and missing profiles become Funds</text>
+
+  <line x1="176" y1="92" x2="176" y2="122" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="176,128 170,118 182,118" fill="#C0C0C0"/>
+
+  <!-- Check 1 -->
+  <rect x="24" y="128" width="304" height="68" rx="10" fill="#1C1D20" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="176" y="156" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">4+ stocks in sector?</text>
+  <text x="176" y="179" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Across tracked stocks</text>
+
+  <line x1="328" y1="162" x2="368" y2="162" stroke="#6FBF73" stroke-width="1.5"/>
+  <polygon points="374,162 364,156 364,168" fill="#6FBF73"/>
+  <text x="350" y="150" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Yes</text>
+
+  <rect x="374" y="128" width="162" height="68" rx="10" fill="#141416" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="455" y="156" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Use sector</text>
+  <text x="455" y="178" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">training group</text>
+
+  <!-- No to Check 2 -->
+  <line x1="176" y1="196" x2="176" y2="234" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="176,240 170,230 182,230" fill="#C0C0C0"/>
+  <rect x="184" y="206" width="34" height="22" rx="4" fill="#0B0B0C"/>
+  <text x="201" y="222" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">No</text>
+
+  <!-- Check 2 -->
+  <rect x="24" y="240" width="304" height="68" rx="10" fill="#1C1D20" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="176" y="268" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">3+ stocks in macro?</text>
+  <text x="176" y="291" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Broader group (incl. Funds)</text>
+
+  <line x1="328" y1="274" x2="368" y2="274" stroke="#6FBF73" stroke-width="1.5"/>
+  <polygon points="374,274 364,268 364,280" fill="#6FBF73"/>
+  <text x="350" y="262" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Yes</text>
+
+  <rect x="374" y="240" width="162" height="68" rx="10" fill="#141416" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="455" y="268" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Use macro</text>
+  <text x="455" y="290" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">training group</text>
+
+  <!-- No to Other -->
+  <line x1="176" y1="308" x2="176" y2="346" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="176,352 170,342 182,342" fill="#C0C0C0"/>
+  <rect x="184" y="318" width="34" height="22" rx="4" fill="#0B0B0C"/>
+  <text x="201" y="334" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">No</text>
+
+  <rect x="24" y="352" width="304" height="58" rx="10" fill="#141416" stroke="#C0C0C0" stroke-width="1.5"/>
+  <text x="176" y="387" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Group = Other</text>
+
+  <text x="280" y="446" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Each group needs 250+ labelled rows to fit a model.</text>
+</svg>

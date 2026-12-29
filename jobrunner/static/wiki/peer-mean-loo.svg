@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 448" width="560" height="448" role="img" aria-labelledby="t6 d6">
+  <title id="t6">Leave-one-out peer mean</title>
+  <desc id="d6">Example Motors returned plus 6 percent and is left out of its own peer average. Only Peer 1 (+2%), Peer 2 (-1%), and Peer 3 (+5%) enter the peer mean of +2%. Relative to peers is +4 percentage points, and peer mean versus a +1% market median is +1 percentage point.</desc>
+  <rect x="0" y="0" width="560" height="448" rx="12" fill="#0B0B0C"/>
+
+  <text x="280" y="34" text-anchor="middle" fill="#F1D27A" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Teaching example: same date, same sector</text>
+
+  <!-- 4 stocks -->
+  <rect x="18" y="54" width="122" height="82" rx="10" fill="#141416" stroke="#E0605E" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="79" y="81" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Example</text>
+  <text x="79" y="102" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Motors: +6%</text>
+  <text x="79" y="124" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">left out</text>
+
+  <rect x="152" y="54" width="122" height="82" rx="10" fill="#141416" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="213" y="88" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Peer 1</text>
+  <text x="213" y="114" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">+2%</text>
+
+  <rect x="286" y="54" width="122" height="82" rx="10" fill="#141416" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="347" y="88" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Peer 2</text>
+  <text x="347" y="114" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">-1%</text>
+
+  <rect x="420" y="54" width="122" height="82" rx="10" fill="#141416" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="481" y="88" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Peer 3</text>
+  <text x="481" y="114" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">+5%</text>
+
+  <!-- Peer arrows only -->
+  <line x1="213" y1="136" x2="213" y2="164" stroke="#6FBF73" stroke-width="1.5"/>
+  <line x1="347" y1="136" x2="347" y2="164" stroke="#6FBF73" stroke-width="1.5"/>
+  <line x1="481" y1="136" x2="481" y2="164" stroke="#6FBF73" stroke-width="1.5"/>
+  <line x1="213" y1="164" x2="481" y2="164" stroke="#6FBF73" stroke-width="1.5"/>
+  <line x1="347" y1="164" x2="347" y2="188" stroke="#6FBF73" stroke-width="1.5"/>
+  <polygon points="347,194 341,184 353,184" fill="#6FBF73"/>
+
+  <!-- Peer mean -->
+  <rect x="152" y="194" width="390" height="72" rx="10" fill="#1C1D20" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="347" y="224" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Peer mean (sec_k)</text>
+  <text x="347" y="249" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">(+2 - 1 + 5) / 3 = +2%</text>
+
+  <!-- Arrows to derived comparisons -->
+  <polyline points="260,266 260,288 144,288 144,306" fill="none" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="144,312 138,302 150,302" fill="#C0C0C0"/>
+  <polyline points="424,266 424,288 416,288 416,306" fill="none" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="416,312 410,302 422,302" fill="#C0C0C0"/>
+
+  <!-- Own vs peer arrow -->
+  <polyline points="79,136 79,306" fill="none" stroke="#D4AF37" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <polygon points="79,312 73,302 85,302" fill="#D4AF37"/>
+
+  <!-- Bottom comparison boxes -->
+  <rect x="18" y="312" width="252" height="78" rx="10" fill="#141416" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="144" y="340" text-anchor="middle" fill="#F1D27A" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">vs peers (secrel_k)</text>
+  <text x="144" y="366" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">+6% - +2% = +4 pts</text>
+
+  <rect x="290" y="312" width="252" height="78" rx="10" fill="#141416" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="416" y="340" text-anchor="middle" fill="#F1D27A" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">vs market (secmkt_k)</text>
+  <text x="416" y="366" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">+2% - +1% = +1 pt</text>
+
+  <text x="280" y="424" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Needs at least 2 other valid peers; else uses macro group.</text>
+</svg>

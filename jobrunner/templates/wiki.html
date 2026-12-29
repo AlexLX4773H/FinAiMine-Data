@@ -51,6 +51,7 @@
     </div>
     {% if selected.path %}<p class="mono muted wiki-path">{{ selected.path }}</p>{% endif %}
     {% if selected.details %}<p>{{ selected.details }}</p>{% endif %}
+    {% if body_html %}<div class="wiki-prose">{{ body_html }}</div>{% endif %}
     {% if selected.sql_examples %}
     <section class="wiki-examples">
       <h3>SQL examples</h3>

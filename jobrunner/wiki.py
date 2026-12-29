@@ -4,8 +4,11 @@ import json
 import re
 from collections import defaultdict
 from dataclasses import asdict
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlencode
+
+from markupsafe import Markup
 
 from workspace.catalog import workspace_paths
 from config import settings as cfg
@@ -15,13 +18,84 @@ from jobrunner import notebooks
 from jobrunner.config import Settings
 from jobrunner.db import Db
 from jobrunner.jobs import PIPELINE_GROUP, available_jobs, pipeline_steps
+from jobrunner.nbrender import markdown_html
 from jobrunner.tables import Column, table_schema
 from workspace.catalog import LAYERS, layer_of, sql_name
 
 KINDS = {
-    "guide": "Guide", "table": "Tables", "source": "Sources", "notebook": "Notebooks",
-    "job": "Jobs", "pipeline": "Pipelines", "schedule": "Schedules",
+    "guide": "Guide", "model": "Prediction models", "table": "Tables", "source": "Sources",
+    "notebook": "Notebooks", "job": "Jobs", "pipeline": "Pipelines", "schedule": "Schedules",
 }
+
+MODEL_PAGES: tuple[tuple[str, str, str], ...] = (
+    ("overview", "How to read a prediction",
+     "What a prediction means, how to read one guess, the eight horizons, the three active models, and honest limits."),
+    ("learning", "How the models learn",
+     "Labels, capping extremes, removing usual drift, decision trees, boosting, tree settings, and why models refit from zero."),
+    ("pooled-gb", "Market-wide model (pooled-gb)",
+     "How pooled-gb v3.0 shares one fit across all non-index stocks, why guesses cluster on one day, and the retired per-stock model."),
+    ("stock-gb", "Stock-specific model (stock-gb)",
+     "How stock-gb v1.0 fits one small model per stock, adds nine shareholding inputs from 3M, and shrinks long-horizon guesses."),
+    ("sector-gb", "Sector peers model (sector-gb)",
+     "How sector-gb v1.0 uses leave-one-out peer returns, chooses training groups, and applies the latest sector labels."),
+    ("inputs", "Every data point the models use",
+     "Data lineage, close versus adjusted close, the market calendar, all 20 shared inputs, model matrix, and unused tables."),
+    ("backtesting", "How the models are tested on the past",
+     "Expanding walk-forward folds, the purge gap, direction and MAE baselines, overlapping periods, and published results."),
+    ("scoring", "How live guesses are scored",
+     "Target dates, realised returns, exclusion reasons, repeat runs, leaderboard rules, and where outcomes are stored."),
+)
+_MODEL_PAGE_SLUGS = frozenset(slug for slug, _, _ in MODEL_PAGES)
+_MODEL_PAGES_DIR = Path(__file__).resolve().parent / "wiki_pages" / "prediction_models"
+ALLOWED_WIKI_DIAGRAMS = frozenset({
+    "overview-flow.svg",
+    "decision-tree.svg",
+    "boosting-loop.svg",
+    "pooled-fit.svg",
+    "shareholding-timeline.svg",
+    "peer-mean-loo.svg",
+    "sector-group-choice.svg",
+    "data-lineage.svg",
+    "walk-forward-timeline.svg",
+    "scoring-flow.svg",
+})
+_MODEL_LINKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "overview": (
+        ("gold_prediction_guesses", "gold_prediction_outcomes", "gold_prediction_backtests", "gold_predictions"),
+        ("train_models", "score_predictions"),
+    ),
+    "learning": (
+        ("gold_stock_features", "gold_prediction_guesses", "gold_prediction_outcomes"),
+        ("train_models",),
+    ),
+    "pooled-gb": (
+        ("gold_stock_features", "gold_prediction_guesses", "gold_predictions"),
+        ("train_models",),
+    ),
+    "stock-gb": (
+        ("gold_stock_features", "silver_shareholding", "gold_prediction_guesses"),
+        ("train_models",),
+    ),
+    "sector-gb": (
+        ("gold_stock_features", "silver_company_profile", "gold_prediction_guesses"),
+        ("train_models",),
+    ),
+    "inputs": (
+        ("gold_stock_features", "silver_shareholding", "silver_company_profile"),
+        ("train_models",),
+    ),
+    "backtesting": (
+        ("gold_prediction_backtests", "gold_stock_features"),
+        ("train_models",),
+    ),
+    "scoring": (
+        ("gold_prediction_guesses", "gold_prediction_outcomes", "gold_prediction_backtests", "gold_predictions"),
+        ("score_predictions",),
+    ),
+}
+_DIAGRAM_LINE = re.compile(r"^!\[([^\]]*)\]\(\.\./\.\./static/wiki/([a-z0-9_-]+\.svg)\)$")
+_FENCE_LINE = re.compile(r"^\s*(`{3,}|~{3,})")
+_TABLE_BLOCK = re.compile(r"<table\b[^>]*>.*?</table>", re.S)
 
 # Each row documents the grain, processing, inputs and primary producer of a table.
 TABLE_DOCS = {
@@ -187,7 +261,8 @@ TABLE_DOCS = {
         "6M 45.2% / 56.8% / 46.5% (65.5%); 1Y 45.1% / 61.0% / 50.0% (72.2%) for pooled-gb / stock-gb / sector-gb. "
         "Only market-wide 1D beat always up, and by under one point; stock-specific and sector models tell stocks apart "
         "(mixed up and down on the same day) and shareholding helped stock-specific for 3M-1Y; long periods overlap so "
-        "they rest on few independent cases. Live numbers come from the app's own backtest table.",
+        "they rest on few independent cases. The leaderboard's live scores come from real saved guesses and "
+        "gold_prediction_outcomes, and its backtest figures come from this table.",
         ("table:gold_stock_features",), "train_models",
     ),
     "gold_portfolio_summary": (
@@ -316,6 +391,62 @@ def wiki_href(entry_id: str, **filters: str) -> str:
     return "/wiki?" + urlencode({"entry": entry_id, **{key: value for key, value in filters.items() if value}})
 
 
+@lru_cache(maxsize=None)
+def _read_model_markdown(slug: str) -> str:
+    if slug not in _MODEL_PAGE_SLUGS:
+        raise ValueError(f"Unknown model wiki page: {slug}")
+    return (_MODEL_PAGES_DIR / f"{slug}.md").read_text(encoding="utf-8")
+
+
+def _render_prose(text: str) -> Markup:
+    rendered = str(markdown_html(text))
+    wrapped = _TABLE_BLOCK.sub(lambda m: f'<div class="table-scroll">{m.group(0)}</div>', rendered)
+    return Markup(wrapped)
+
+
+def render_wiki_markdown(source: str) -> Markup:
+    """Render wiki markdown via nbrender, keeping only fixed local SVG diagram lines."""
+    parts: list[Markup] = []
+    prose_lines: list[str] = []
+    fence_marker: str | None = None
+
+    def flush_prose() -> None:
+        if prose_lines:
+            parts.append(_render_prose("\n".join(prose_lines)))
+            prose_lines.clear()
+
+    for line in source.splitlines():
+        fence = _FENCE_LINE.match(line)
+        if fence:
+            marker = fence.group(1)
+            if fence_marker is None:
+                fence_marker = marker[0] * len(marker)
+            elif marker[0] == fence_marker[0] and len(marker) >= len(fence_marker):
+                fence_marker = None
+            prose_lines.append(line)
+            continue
+        if fence_marker is None:
+            match = _DIAGRAM_LINE.match(line.strip())
+            if match and match.group(2) in ALLOWED_WIKI_DIAGRAMS:
+                flush_prose()
+                alt, filename = match.group(1), match.group(2)
+                parts.append(
+                    Markup('<figure class="wiki-figure"><img src="/static/wiki/{}" alt="{}" loading="lazy"></figure>')
+                    .format(filename, alt)
+                )
+                continue
+        prose_lines.append(line)
+    flush_prose()
+    return Markup("\n").join(parts)
+
+
+def render_model_page(slug: str) -> Markup | None:
+    """Return rendered HTML for a registered prediction-model wiki page, or None."""
+    if slug not in _MODEL_PAGE_SLUGS:
+        return None
+    return render_wiki_markdown(_read_model_markdown(slug))
+
+
 def build_catalog(settings: Settings, db: Db) -> list[dict]:
     entries: dict[str, dict] = {}
     edges: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
@@ -359,6 +490,21 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         "The Funds Calculator offers Past performance (SIP or lump sum, Direct/Regular sibling switch, stamp duty 0.005% from 1 Jul 2020, XIRR for SIP, CAGR for lump sum, exit loads/taxes/IDCW excluded; young funds start at their first NAV) and Expected return (no fund needed; monthly SIP rate = annual/12, start-of-month instalment). "
         "The Train models and predict pipeline (pipeline_models, run_pipeline.py --models-only) runs score_predictions, train_models and qa_checks on stored data with no downloads, and exits non-zero if Gold is unusable or any model that should have run fails. "
         "New tables are created on first write without running destructive create_*_tables jobs. Provider outages (NSE filings or mfapi.in) keep earlier stored data usable and do not stop the full pipeline.")
+    for slug, title, summary in MODEL_PAGES:
+        add(_id("model", slug), title, summary, "")
+    for idx, (slug, _, _) in enumerate(MODEL_PAGES):
+        entry_id = _id("model", slug)
+        if idx + 1 < len(MODEL_PAGES):
+            link(entry_id, "Read next", _id("model", MODEL_PAGES[idx + 1][0]))
+        table_keys, job_ids = _MODEL_LINKS[slug]
+        for key in table_keys:
+            table_id = _id("table", key)
+            link(entry_id, "Related tables", table_id)
+            link(table_id, "Explained in", entry_id)
+        for job_id in job_ids:
+            target_id = _id("job", job_id)
+            link(entry_id, "Related jobs", target_id)
+            link(target_id, "Explained in", entry_id)
     for key, (title, summary) in SOURCES.items():
         add(_id("source", key), title, summary)
         link("guide:warehouse", "External sources", _id("source", key))
@@ -559,6 +705,8 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         }
         entry["links"] = {label: destinations for label, destinations in links.items() if destinations}
         text = [entry["title"], entry["summary"], entry["details"]]
+        if entry["kind"] == "model":
+            text.append(_read_model_markdown(entry["key"]))
         text.extend(entry[key] for key in ("path", "schema_status", "cron") if key in entry)
         if entry.get("sql_examples"):
             text.extend(f"{title}\n{sql}" for title, sql in entry["sql_examples"])

@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 634" width="560" height="634" role="img" aria-labelledby="t10 d10">
+  <title id="t10">Live guess scoring flow</title>
+  <desc id="d10">Decision flow for scoring a saved guess: wait until the target session is final after 15:45 IST, flag guesses issued at or after 09:15 IST the next session as late, flag later on-time runs on the same slot as repeat, wait 10 sessions for missing prices before marking no_price, flag single-day moves below -35% or above +50% as price_break, and otherwise record a counted outcome.</desc>
+  <rect x="0" y="0" width="560" height="634" rx="12" fill="#0B0B0C"/>
+
+  <!-- Step 1 -->
+  <rect x="20" y="24" width="304" height="62" rx="10" fill="#1C1D20" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="172" y="50" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">1. Target day final?</text>
+  <text x="172" y="72" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">After 15:45 IST</text>
+  <line x1="324" y1="55" x2="366" y2="55" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="372,55 362,49 362,61" fill="#C0C0C0"/>
+  <rect x="328" y="27" width="38" height="22" rx="4" fill="#0B0B0C"/>
+  <text x="347" y="43" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">No</text>
+  <rect x="372" y="24" width="168" height="62" rx="10" fill="#141416" stroke="#C0C0C0" stroke-width="1.5"/>
+  <text x="456" y="61" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Pending</text>
+
+  <line x1="172" y1="86" x2="172" y2="112" stroke="#6FBF73" stroke-width="1.5"/>
+  <polygon points="172,118 166,108 178,108" fill="#6FBF73"/>
+
+  <!-- Step 2 -->
+  <rect x="20" y="118" width="304" height="62" rx="10" fill="#1C1D20" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="172" y="144" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">2. Issued before 09:15 IST</text>
+  <text x="172" y="166" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">on the next trading day?</text>
+  <line x1="324" y1="149" x2="366" y2="149" stroke="#E0605E" stroke-width="1.5"/>
+  <polygon points="372,149 362,143 362,155" fill="#E0605E"/>
+  <rect x="328" y="121" width="38" height="22" rx="4" fill="#0B0B0C"/>
+  <text x="347" y="137" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">No</text>
+  <rect x="372" y="118" width="168" height="62" rx="10" fill="#141416" stroke="#E0605E" stroke-width="1.5"/>
+  <text x="456" y="145" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">late</text>
+  <text x="456" y="167" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">not counted</text>
+
+  <line x1="172" y1="180" x2="172" y2="206" stroke="#6FBF73" stroke-width="1.5"/>
+  <polygon points="172,212 166,202 178,202" fill="#6FBF73"/>
+
+  <!-- Step 3 -->
+  <rect x="20" y="212" width="304" height="62" rx="10" fill="#1C1D20" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="172" y="238" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">3. First on-time guess</text>
+  <text x="172" y="260" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">for this slot?</text>
+  <line x1="324" y1="243" x2="366" y2="243" stroke="#E0605E" stroke-width="1.5"/>
+  <polygon points="372,243 362,237 362,249" fill="#E0605E"/>
+  <rect x="328" y="215" width="38" height="22" rx="4" fill="#0B0B0C"/>
+  <text x="347" y="231" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">No</text>
+  <rect x="372" y="212" width="168" height="62" rx="10" fill="#141416" stroke="#E0605E" stroke-width="1.5"/>
+  <text x="456" y="239" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">repeat</text>
+  <text x="456" y="261" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">not counted</text>
+
+  <line x1="172" y1="274" x2="172" y2="300" stroke="#6FBF73" stroke-width="1.5"/>
+  <polygon points="172,306 166,296 178,296" fill="#6FBF73"/>
+
+  <!-- Step 4 -->
+  <rect x="20" y="306" width="304" height="62" rx="10" fill="#1C1D20" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="172" y="332" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">4. Start and end adj_close</text>
+  <text x="172" y="354" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">both present (&gt; 0)?</text>
+  <line x1="324" y1="337" x2="366" y2="337" stroke="#E0605E" stroke-width="1.5"/>
+  <polygon points="372,337 362,331 362,343" fill="#E0605E"/>
+  <rect x="328" y="309" width="38" height="22" rx="4" fill="#0B0B0C"/>
+  <text x="347" y="325" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">No</text>
+  <rect x="372" y="306" width="168" height="62" rx="10" fill="#141416" stroke="#E0605E" stroke-width="1.5"/>
+  <text x="456" y="333" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">no_price</text>
+  <text x="456" y="355" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">after 10 sessions</text>
+
+  <line x1="172" y1="368" x2="172" y2="394" stroke="#6FBF73" stroke-width="1.5"/>
+  <polygon points="172,400 166,390 178,390" fill="#6FBF73"/>
+
+  <!-- Step 5 -->
+  <rect x="20" y="400" width="304" height="62" rx="10" fill="#1C1D20" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="172" y="426" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">5. Any single-day move</text>
+  <text x="172" y="448" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">&lt; -35% or &gt; +50%?</text>
+  <line x1="324" y1="431" x2="366" y2="431" stroke="#E0605E" stroke-width="1.5"/>
+  <polygon points="372,431 362,425 362,437" fill="#E0605E"/>
+  <rect x="326" y="403" width="42" height="22" rx="4" fill="#0B0B0C"/>
+  <text x="347" y="419" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Yes</text>
+  <rect x="372" y="400" width="168" height="62" rx="10" fill="#141416" stroke="#E0605E" stroke-width="1.5"/>
+  <text x="456" y="427" text-anchor="middle" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">price_break</text>
+  <text x="456" y="449" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">not counted</text>
+
+  <line x1="172" y1="462" x2="172" y2="494" stroke="#6FBF73" stroke-width="1.5"/>
+  <polygon points="172,500 166,490 178,490" fill="#6FBF73"/>
+
+  <!-- Counted outcome -->
+  <rect x="20" y="500" width="520" height="72" rx="10" fill="#141416" stroke="#6FBF73" stroke-width="2"/>
+  <text x="280" y="530" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Counted outcome (saved once)</text>
+  <text x="280" y="555" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Compare UP or DOWN with raw return vs 0 (0 = wrong)</text>
+
+  <text x="280" y="608" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">late, repeat, and price_break still store return when known.</text>
+</svg>

@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 492" width="560" height="492" role="img" aria-labelledby="t5 d5">
+  <title id="t5">Shareholding filing timeline</title>
+  <desc id="d5">A quarter ends on 31 March, the first filing is published on 15 April IST, it becomes usable on the first trading session strictly after 15 April, stays attached to later rows until a newer quarter is published, and later revisions for 31 March are ignored.</desc>
+  <rect x="0" y="0" width="560" height="492" rx="12" fill="#0B0B0C"/>
+
+  <!-- Vertical spine -->
+  <line x1="58" y1="56" x2="58" y2="360" stroke="#C0C0C0" stroke-width="2"/>
+  <line x1="58" y1="360" x2="58" y2="438" stroke="#E0605E" stroke-width="2" stroke-dasharray="5 5"/>
+
+  <!-- Step 1 -->
+  <circle cx="58" cy="56" r="10" fill="#141416" stroke="#C0C0C0" stroke-width="2"/>
+  <line x1="68" y1="56" x2="96" y2="56" stroke="#C0C0C0" stroke-width="1.5"/>
+  <rect x="96" y="24" width="440" height="64" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="118" y="51" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">1. Quarter ends (e.g. 31 March)</text>
+  <text x="118" y="74" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Not published yet, so not usable</text>
+
+  <!-- Step 2 -->
+  <circle cx="58" cy="152" r="10" fill="#1C1D20" stroke="#D4AF37" stroke-width="2"/>
+  <line x1="68" y1="152" x2="96" y2="152" stroke="#D4AF37" stroke-width="1.5"/>
+  <rect x="96" y="120" width="440" height="64" rx="10" fill="#1C1D20" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="118" y="147" fill="#F1D27A" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">2. Filing published (15 April IST)</text>
+  <text x="118" y="170" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">First version kept; still NOT usable on 15 Apr</text>
+
+  <!-- Step 3 -->
+  <circle cx="58" cy="248" r="10" fill="#141416" stroke="#6FBF73" stroke-width="2"/>
+  <line x1="68" y1="248" x2="96" y2="248" stroke="#6FBF73" stroke-width="1.5"/>
+  <rect x="96" y="216" width="440" height="64" rx="10" fill="#141416" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="118" y="243" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">3. First session after 15 April</text>
+  <text x="118" y="266" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">e.g. 16 April: now usable on rows</text>
+
+  <!-- Step 4 -->
+  <circle cx="58" cy="344" r="10" fill="#141416" stroke="#6FBF73" stroke-width="2"/>
+  <line x1="68" y1="344" x2="96" y2="344" stroke="#6FBF73" stroke-width="1.5"/>
+  <rect x="96" y="312" width="440" height="64" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="118" y="339" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">4. Attached to later sessions</text>
+  <text x="118" y="362" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Until a newer quarter is published</text>
+
+  <!-- Rejected revision -->
+  <circle cx="58" cy="438" r="10" fill="#141416" stroke="#E0605E" stroke-width="2"/>
+  <line x1="53" y1="433" x2="63" y2="443" stroke="#E0605E" stroke-width="2"/>
+  <line x1="63" y1="433" x2="53" y2="443" stroke="#E0605E" stroke-width="2"/>
+  <line x1="68" y1="438" x2="96" y2="438" stroke="#E0605E" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="96" y="406" width="440" height="64" rx="10" fill="#141416" stroke="#E0605E" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="118" y="433" fill="#E0605E" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Later revision for 31 March</text>
+  <text x="118" y="456" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Not used (never replaces first version)</text>
+</svg>

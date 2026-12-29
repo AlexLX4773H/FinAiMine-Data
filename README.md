@@ -112,7 +112,7 @@ Some choices worth knowing:
     | 6M | 45.2 | 56.8 | 46.5 | 65.5 |
     | 1Y | 45.1 | 61.0 | 50.0 | 72.2 |
 
-    Only market-wide 1D beat "always up", and by under one point; the stock-specific and sector models tell stocks apart (mixed up and down on the same day) and shareholding helped the stock-specific model for 3M–1Y. The two narrower models scale each guess toward zero by how many separate periods of history stand behind it (about ten for one year), so long-period sizes stay realistic; the direction never changes. Long periods overlap so they rest on few independent cases. Live numbers come from the app's own backtest table.
+    Only market-wide 1D beat "always up", and by under one point; the stock-specific and sector models tell stocks apart (mixed up and down on the same day) and shareholding helped the stock-specific model for 3M–1Y. The two narrower models scale each guess toward zero by how many separate periods of history stand behind it (about ten for one year), so long-period sizes stay realistic; the direction never changes. Long periods overlap so they rest on few independent cases. The leaderboard's live scores come from real saved guesses and `gold.prediction_outcomes`; its backtest figures come from `gold.prediction_backtests`.
   - **Train models and predict pipeline:** Job `pipeline_models` (`python run_pipeline.py --models-only`) runs `score_predictions`, `train_models`, and `qa_checks` using stored data only (no downloads), exits non-zero if scoring fails, Gold is unusable, any model that should have run fails, or no model produces any guess (models with zero guesses are skipped with a reason), and skips `sector-gb` cleanly if `silver.company_profile` is absent. Missing `silver.shareholding` runs `stock-gb` with those columns NaN; neither breaks `pooled-gb`.
   - **What is stored:** `gold.prediction_guesses` keeps every guess from every run (append-only). `gold.prediction_outcomes` records each matured guess once against current Gold `adj_close` prices (insert-only). Late guesses (issued at or after 09:15 IST of the next session), repeat runs for the same slot, missing prices after 10 sessions, and single-day price breaks beyond -35%/+50% are marked `not_counted` with a reason while still keeping realized return when known. `gold.prediction_backtests` stores purged expanding walk-forward summaries from the middle of history. `gold.predictions` remains the default model's 1D projection for legacy readers.
   - **Retired model:** Existing `gold.predictions` rows are imported once as `per-stock-gb` (horizon 1D) and kept visible on the leaderboard without retraining.
@@ -132,7 +132,7 @@ This is a research tool, not financial advice.
 | **Notebooks** | JupyterLab with Spark ready to use |
 | **Config** | Choose what to collect and how far back, with version history |
 | **Tracking requests** | Enable, hold or reject instruments people have asked for |
-| **Wiki** | Where each table comes from, and which jobs read or write it |
+| **Wiki** | Where each table comes from, which jobs read or write it, and plain-language guides to the prediction models |
 | **Assistant** | Ask questions about the Wiki (needs FinAiMine-AI) |
 | **Users** | Create accounts and set roles |
 

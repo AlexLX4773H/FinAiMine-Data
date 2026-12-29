@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 546" width="560" height="546" role="img" aria-labelledby="t3 d3">
+  <title id="t3">Gradient boosting loop</title>
+  <desc id="d3">Boosting starts from a baseline estimate, measures leftover error, fits a small tree to the error, adds a small fraction using learning rate 0.05, and repeats up to the tree cap of 60 for stock-gb or 100 for pooled-gb and sector-gb.</desc>
+  <rect x="0" y="0" width="560" height="546" rx="12" fill="#0B0B0C"/>
+
+  <!-- Step 1 -->
+  <rect x="24" y="24" width="388" height="68" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="218" y="52" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">1. Start at baseline</text>
+  <text x="218" y="75" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Commute example: 30 minutes</text>
+
+  <line x1="218" y1="92" x2="218" y2="118" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="218,124 212,114 224,114" fill="#C0C0C0"/>
+
+  <!-- Step 2 -->
+  <rect x="24" y="124" width="388" height="68" rx="10" fill="#141416" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="218" y="152" text-anchor="middle" fill="#F1D27A" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">2. Measure leftover error</text>
+  <text x="218" y="175" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Actual 40 - 30 = +10 minutes</text>
+
+  <line x1="218" y1="192" x2="218" y2="218" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="218,224 212,214 224,214" fill="#C0C0C0"/>
+
+  <!-- Step 3 -->
+  <rect x="24" y="224" width="388" height="68" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="218" y="252" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">3. Fit one small tree to error</text>
+  <text x="218" y="275" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">Groups similar trips (+10 min)</text>
+
+  <line x1="218" y1="292" x2="218" y2="318" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="218,324 212,314 224,314" fill="#C0C0C0"/>
+
+  <!-- Step 4 -->
+  <rect x="24" y="324" width="388" height="68" rx="10" fill="#1C1D20" stroke="#6FBF73" stroke-width="1.5"/>
+  <text x="218" y="352" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">4. Add 0.05 of the correction</text>
+  <text x="218" y="375" text-anchor="middle" fill="#6FBF73" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">30 + (0.05 x 10) = 30.5 min</text>
+
+  <!-- Loop rail on right -->
+  <polyline points="412,358 486,358 486,158 418,158" fill="none" stroke="#D4AF37" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <polygon points="412,158 422,152 422,164" fill="#D4AF37"/>
+  <rect x="434" y="224" width="108" height="68" rx="8" fill="#1C1D20" stroke="#D4AF37" stroke-width="1.5"/>
+  <text x="488" y="252" text-anchor="middle" fill="#F1D27A" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Repeat</text>
+  <text x="488" y="274" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">next tree</text>
+
+  <line x1="218" y1="392" x2="218" y2="432" stroke="#C0C0C0" stroke-width="1.5"/>
+  <polygon points="218,438 212,428 224,428" fill="#C0C0C0"/>
+
+  <!-- Step 5 -->
+  <rect x="24" y="438" width="516" height="82" rx="10" fill="#141416" stroke="#2C2E33" stroke-width="1.5"/>
+  <text x="282" y="468" text-anchor="middle" fill="#E5E4E2" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">5. Stop when tree cap is reached</text>
+  <text x="282" y="492" text-anchor="middle" fill="#C0C0C0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">stock-gb: up to 60 | pooled and sector: up to 100</text>
+  <text x="282" y="510" text-anchor="middle" fill="#8A8D91" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15">(May stop early only when rows exceed 10,000)</text>
+</svg>
