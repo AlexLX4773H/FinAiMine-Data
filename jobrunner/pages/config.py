@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
 
 from config import store
@@ -188,6 +189,18 @@ def _clean_text(text: str) -> str:
     return text.replace("\r\n", "\n")
 
 
+def reset_request(source: str, keys: List[str], market: Market) -> Tuple[str, Dict[str, str]]:
+    """The reset job of this country and its parameters. ValueError or OSError when it can't be queued."""
+    job_id = "us_reset_state" if market == US else "reset_state"
+    params = validate_params(job_id, {"source": source, "keys": ",".join(keys)})
+    if market == US:
+        loaded = store.load_state(source, market=US).keys
+        missing = [key for key in params["keys"].split(",") if key not in loaded]
+        if missing:
+            raise ValueError(f"not in US {source} run state: {', '.join(missing)}")
+    return job_id, params
+
+
 def register(app: FastAPI, web: Web) -> None:
     def page(c: Country, tab: str, status_code: int = 200, *, posted: Optional[Tuple[str, str]] = None,
              notice: Optional[str] = None, problem: Optional[str] = None, errors: Optional[Errors] = None,
@@ -292,18 +305,10 @@ def register(app: FastAPI, web: Web) -> None:
         keys = [str(k).strip() for k in form.getlist("keys") if str(k).strip()]
         if not keys:
             return page(c, "state", 400, problem=PICK_MSG)
-        job_id = "us_reset_state" if c.market == US else "reset_state"
         try:
-            params = validate_params(job_id, {"source": source, "keys": ",".join(keys)})
-        except ValueError as e:
+            job_id, params = reset_request(source, keys, c.market)
+        except (ValueError, OSError) as e:
             return page(c, "state", 400, problem=f"Not queued: {e}.")
-        if c.market == US:
-            try:
-                state_keys = store.load_state(source, market=US).keys
-            except (ConfigError, OSError) as e:
-                return page(c, "state", 400, problem=f"Not queued: {e}.")
-            missing = [k for k in params["keys"].split(",") if k not in state_keys]
-            if missing:
-                return page(c, "state", 400, problem=f"Not queued: not in US {source} run state: {', '.join(missing)}.")
+        await run_in_threadpool(c.check_access_again)  # the form may have arrived slowly
         run_id = web.queue.enqueue(job_id, params, "manual", started_by=request.state.user.name)
         return RedirectResponse(market_url("/config", c.market, tab="state", queued=run_id), status_code=303)

@@ -227,7 +227,7 @@ _US_ONLY = {
                 "does this; run it alone to fill only these tables.",
                 ("python", "-m", "etl.us_profile"), (), 60),
         JobSpec("us_ingest_sec_filings", "US Ingest", "US quarterly and yearly results (SEC)",
-                "Revenue, profit, equity and debt from the 10-K and 10-Q reports at the SEC. Fetches a company again when "
+                "Revenue and profit from the 10-K and 10-Q reports at the SEC. Fetches a company again when "
                 "it has filed a new report.",
                 ("python", "-m", "etl.ingest_sec_filings"), (), 90),
     ),

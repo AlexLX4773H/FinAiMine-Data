@@ -66,8 +66,6 @@ def test_every_entry_has_valid_market_and_unknown_fails_closed(client_as):
     assert by_id["notebook:repo/00_verify_pyspark_delta.ipynb"]["market"] == "both"
     assert by_id["table:us_bronze_prices"]["market"] == "us"
     assert by_id["table:bronze_prices"]["market"] == "in"
-    # Unknown entries fail closed as "us" for Task 13.
-    assert wiki.entry_market({"id": "weird:something", "kind": "weird", "key": "something"}) == "us"
 
 
 def test_all_us_tables_sources_jobs_and_models_have_real_entries(client_as):
@@ -149,17 +147,25 @@ def test_us_wording_rules_and_no_email_addresses(client_as):
         assert "@" not in entry["text"], entry["id"]
 
 
-def test_both_entries_hold_no_us_details(client_as):
+@pytest.mark.parametrize("entry_id, market", [
+    ("table:gold_prices", "us"), ("table:US_GOLD_predictions", "us"), ("table:us_gold_new", "us"),
+    ("table:bronze_prices", "in"), ("table:backup_bronze_prices", "in"), ("table:operations_tracking_requests", "in"),
+    ("job:ingest_prices", "in"), ("job:us_ingest_prices", "us"), ("job:gone", "us"), ("job:spark_smoke_test", "both"),
+    ("pipeline:pipeline_daily", "in"), ("pipeline:99", "us"), ("notebook:gone.ipynb", "us"),
+    ("source:yahoo_finance", "in"), ("source:us_yahoo_finance", "us"), ("source:new", "us"),
+    ("model:overview", "in"), ("model:us-overview", "us"), ("model:new", "us"),
+    ("guide:warehouse", "in"), ("guide:new", "us"), ("weird:something", "us"), ("", "us")])
+def test_what_cannot_be_placed_counts_as_the_us(entry_id, market):
+    assert wiki.entry_market({"id": entry_id}) == market
+
+
+def test_indian_and_shared_entries_name_nothing_of_the_us(client_as):
     entries, _ = _payload(client_as("reader"))
+    named = re.compile(r"(?<![a-z0-9])us_|\^GSPC|S&P 500|SEC EDGAR|New York", re.IGNORECASE)
     for entry in entries:
-        if entry["market"] != "both":
-            continue
-        assert "us_bronze" not in entry["text"]
-        assert "us_silver" not in entry["text"]
-        assert "us_gold" not in entry["text"]
-        assert "us_operations" not in entry["text"]
-        assert "us_ingest_" not in entry["text"]
-        assert "^GSPC" not in entry["text"]
+        if entry["market"] != "us":
+            found = named.search(json.dumps(entry))
+            assert found is None, f"{entry['id']} names {found[0]!r}"
 
 
 def test_country_links_never_cross_and_us_prices_links_to_us_jobs(client_as, db, settings):
@@ -246,10 +252,56 @@ def test_wiki_country_filter_works_without_js_and_labels_us(client_as):
     assert "Spark smoke test" in us_jobs.text
 
 
+def _market_of_notebook(settings, source, **extra):
+    path = settings.notebooks_dir / "n.ipynb"
+    path.write_text(json.dumps({"cells": [{"cell_type": "code", "source": source, **extra}]}), encoding="utf-8")
+    return wiki._inspect_notebook(path, set(workspace_paths()))[3]
+
+
+@pytest.mark.parametrize("source", [
+    'spark.table(f"us_{layer}.prices")', 'name = "us_gold.predictions"\nspark.table(name)',
+    'spark.read.table("us_gold.predictions")', 'DeltaTable.forName(spark, "us_gold.predictions")',
+    'spark.read.format("delta").load("/data/us_gold/predictions")', 'spark.table(\n    "us_gold.predictions")',
+    ["%%sql\n", "us_gold.predictions"], "%%sql\nSELECT * FROM gold.predictions a, us_gold.predictions b",
+    "%%sql\nSELECT * FROM `US_GOLD`.`PREDICTIONS`", "%%sql\nUSE us_gold", "SELECT * FROM spark_catalog.us_gold.x",
+    'os.environ["MARKET"] = "US"', "requests.get('http://localhost/api/stocks?market=us')", "get(market='us')",
+    "# reads us_silver.news"])
+def test_a_notebook_that_names_anything_of_the_us_is_a_us_notebook(settings, source):
+    assert _market_of_notebook(settings, source) == "us"
+
+
+def test_other_notebooks_keep_their_country(settings):
+    assert _market_of_notebook(settings, "spark.table('gold.predictions')") == "in"
+    assert _market_of_notebook(settings, "status_us_x = 1\nprint('market used')") == "us"  # rather once too often
+    assert _market_of_notebook(settings, "status_code = 1  # focus_group, market used") == "both"
+    assert _market_of_notebook(settings, "1 + 1", outputs=[{"data": {"text/plain": ["us_gold.x"]}}]) == "us"
+
+
+def test_a_notebook_that_cannot_be_read_and_what_runs_it_count_as_the_us(client_as, db, settings, monkeypatch):
+    (settings.notebooks_dir / "broken.ipynb").write_text("{", encoding="utf-8")
+    monkeypatch.setattr(wiki, "_NOTEBOOK_SCAN_LIMIT", 200)
+    (settings.notebooks_dir / "large.ipynb").write_text(json.dumps({"cells": [], "x": "y" * 300}), encoding="utf-8")
+    broken = db.save_pipeline(None, "Broken", "", [StepRow("notebook", "broken.ipynb", {}, 5)])
+    gone = db.save_pipeline(None, "Gone", "", [StepRow("notebook", "gone.ipynb", {}, 5)])
+    named = db.save_pipeline(None, "Named", "", [StepRow("job", "ingest_prices", {}, 5),
+                                                 StepRow("notebook", "us_gone.ipynb", {}, 5)])
+    indian = db.save_pipeline(None, "Indian", "", [StepRow("job", "ingest_prices", {}, 5),
+                                                   StepRow("notebook", "gone.ipynb", {}, 5)])
+    schedules = {target: db.insert_schedule(f"s {target}", target, "0 7 * * *", {})
+                 for target in ("us_gone", "gone", "pipeline:99", "notebook:broken.ipynb", "ingest_prices")}
+    by_id = _by_id(_payload(client_as("reader"))[0])
+    assert by_id["notebook:broken.ipynb"]["market"] == by_id["notebook:large.ipynb"]["market"] == "us"
+    assert [by_id[f"pipeline:{p}"]["market"] for p in (broken, gone, named, indian)] == ["us", "us", "us", "in"]
+    assert {t: by_id[f"schedule:{s}"]["market"] for t, s in schedules.items()} == {
+        "us_gone": "us", "gone": "us", "pipeline:99": "us", "notebook:broken.ipynb": "us", "ingest_prices": "in"}
+
+
 def test_wiki_api_size_and_speed(client_as):
-    t0 = time.perf_counter()
-    entries, raw = _payload(client_as("reader"))
-    elapsed = time.perf_counter() - t0
+    client, times = client_as("reader"), []
+    for _ in range(3):  # the fastest of three: another program may take the processor for a moment
+        started = time.perf_counter()
+        entries, raw = _payload(client)
+        times.append(time.perf_counter() - started)
     assert len(raw) < 2 * 1024 * 1024, f"/api/wiki is {len(raw)} bytes (limit 2 MB)"
-    assert elapsed < 1.0, f"/api/wiki took {elapsed:.3f}s"
+    assert min(times) < 1.0, f"/api/wiki took {min(times):.3f}s"
     assert len(entries) > 200

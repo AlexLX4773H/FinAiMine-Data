@@ -122,7 +122,7 @@ Some choices worth knowing:
 
 ### US stocks
 
-FinAiMine-Data also supports S&P 500 stocks in completely separate databases (`us_bronze`, `us_silver`, `us_gold`, `us_operations`, `us_backup`), config files (`config_store/us/`), run state, jobs (`us_*`), pipelines and schedules. Nothing is shared with India's data.
+FinAiMine-Data also supports S&P 500 stocks in completely separate databases (`us_bronze`, `us_silver`, `us_gold`, `us_operations`, `us_backup`), config files (`config_store/us/`), run state, jobs (`us_*`), pipelines and schedules. No table, setting or run state is shared with India; accounts, the rule that one job runs at a time, and the pace of requests to Yahoo are.
 
 - **Who can see it:** only **Writer**, **Contributor** and **Admin** accounts. Viewers and Readers see only India. That rule is fixed in code with no setting to change it.
 - **What is collected and from where (all free, no paid API key):**
@@ -130,12 +130,12 @@ FinAiMine-Data also supports S&P 500 stocks in completely separate databases (`u
   - Fundamentals, company profiles and dated ownership snapshots (insiders % and institutions %) from Yahoo Finance.
   - Quarterly and yearly financial results (10-K and 10-Q) from SEC EDGAR (`data.sec.gov` and `www.sec.gov`, paced at up to 5 requests/s).
   - Listed US equities and ETFs from Nasdaq Trader symbol files (`nasdaqlisted.txt`, `otherlisted.txt`).
-  - US news from Yahoo Finance, CNBC and MarketWatch RSS feeds, optional Google News US search, and yfinance news.
+  - US news from Yahoo Finance, CNBC and MarketWatch RSS feeds, Google News US search (can be switched off), and yfinance news.
   - Daily `USD/INR` exchange rates (`USDINR=X` from Yahoo Finance) in `us_bronze.fx_rates` / `us_silver.fx_rates` for cross-country conversion.
   - Company logo links from Wikidata (matched by SEC CIK), English Wikipedia and official company websites.
 - **Starting list:** 503 S&P 500 share classes plus `^GSPC`, checked in at `config/defaults/us/universe.json`. Add or remove stocks on **Config** (`United States` tab) or via **Tracking requests**.
 - **First load:** run the **US backfill (configured years)** pipeline (`us_backfill`, which takes hours for 503 stocks and 10 years of history), then **US train models and predict** (`us_pipeline_models`).
-- **Schedules:** three US schedules are added once, **switched off** until your first backfill succeeds: **US daily refresh** (`06:00` Tue–Sat IST), **US daily retrain** (`06:30` Tue–Sat IST) and **US weekly maintenance** (`08:30` Sun IST).
+- **Schedules:** three US schedules are added once, **switched off**; turn them on yourself on the Schedules page after the first load: **US daily refresh** (`06:00` Tue–Sat IST), **US daily retrain** (`06:30` Tue–Sat IST) and **US weekly maintenance** (`08:30` Sun IST).
 - **`SEC_CONTACT_EMAIL`:** optional setting in `.env`, sent only to `sec.gov` hosts in the `User-Agent` header and never logged. While it is empty, the 503 starting stocks (which already include CIKs) still download SEC results; newly added stocks without a `cik` in `us/universe.json` are skipped.
 
 This is a research tool, not financial advice.

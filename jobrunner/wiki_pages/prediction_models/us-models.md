@@ -22,7 +22,7 @@ The **20 shared inputs** are:
 - **Risk and range (`volatility_20d`, `dist_52w`):** 20-session annualised return volatility and position inside the 252-session range.
 - **Market context (`excess_return`, `mkt_med_ret_5`, `mkt_med_ret_21`, `mkt_med_ret_63`, `mkt_med_ret_252`):** stock 1-session return minus the S&P 500 1-session return, and the same-day cross-stock median returns across all tracked non-index US stocks.
 
-The **14 peer inputs** used only by `sector-gb` add leave-one-out average peer returns over 1, 5, 21, 63, 126 and 252 sessions (`sec_*`), stock return minus peer mean (`secrel_*` at 5, 21, 63, 252), and peer mean minus whole-market median (`secmkt_*` at 5, 21, 63, 252). Each peer mean excludes the stock itself and needs at least 2 other valid peers on that day. Sector groups use the company's sector when at least 4 tracked stocks share it, falling back to `macro` when at least 3 share it, and otherwise `Other`. Today's sector labels from `us_silver.company_profile` are applied across history.
+The **14 peer inputs** used only by `sector-gb` add leave-one-out average peer returns over 1, 5, 21, 63, 126 and 252 sessions (`sec_*`), stock return minus peer mean (`secrel_*` at 5, 21, 63, 252), and peer mean minus whole-market median (`secmkt_*` at 5, 21, 63, 252). Each peer mean excludes the stock itself and needs at least 2 other valid peers on that day. Sector groups use the company's sector when at least 4 tracked stocks share it, falling back to `macro` when at least 3 share it, and otherwise `Other`. Stocks without a sector or profile form the group `Funds`. Today's sector labels from `us_silver.company_profile` are applied across history.
 
 **What the US models do not use:**
 
@@ -38,7 +38,7 @@ For each horizon `h`, the target label is the forward return on `adj_close`: `ad
 3. **Shrink narrow models (`size_weight`):** because overlapping 1-year windows share most days, `stock-gb` and `sector-gb` multiply each guess by `periods / (periods + 30)`, where `periods = unique_dates / horizon_sessions`. This shrinks the size toward zero without changing the sign.
 4. **Apply the sign rule:** values `>= 0` become `UP`, and values strictly `< 0` become `DOWN`.
 
-Because `pooled-gb` subtracts its in-training median prediction and uses whole-market measures shared across stocks on the same day, many stocks can receive the exact same prediction — including **`0.0%`**, which means the model saw no difference from the usual move. Because `>= 0` maps to `UP`, those `0.0%` guesses still show as `UP`, even though they are **not** a forecast of a rise. In the first full US training (30 December 2026), `pooled-gb`'s `1D` guess was exactly `0.0%` for 454 of 502 stocks.
+Because `pooled-gb` subtracts its in-training median prediction and uses whole-market measures shared across stocks on the same day, many stocks can receive the exact same prediction — including **`0.0%`**, which means the model saw no difference from the usual move. Because `>= 0` maps to `UP`, those guesses are stored and scored as `UP`, but they are **not** a forecast of a rise, and the dashboard and the Assistant show them as "No change". In the first full US training (30 December 2026), `pooled-gb`'s `1D` guess was exactly `0.0%` for 454 of 502 stocks.
 
 Tree settings:
 

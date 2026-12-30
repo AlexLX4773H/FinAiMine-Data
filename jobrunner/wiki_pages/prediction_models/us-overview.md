@@ -14,13 +14,13 @@ That number is never a probability, a confidence score, a win chance or financia
 
 ### What `UP`, `DOWN` and `0.0%` mean
 
-A predicted return of `0%` or higher is always labelled `UP`. Only a value strictly below `0%` is labelled `DOWN`.
+A predicted return of `0%` or higher is stored and scored as `UP`. Only a value strictly below `0%` is `DOWN`.
 
-**A guess of exactly `0.0%` means the model found no difference from the usual move.** It is **not** a forecast that the price will rise, even though the rule still labels `0.0%` as `UP`. In the first full US training (30 December 2026), the Market-wide model's (`pooled-gb`) `1D` guess was exactly `0.0%` for 454 of 502 stocks.
+**A guess of exactly `0.0%` means the model found no difference from the usual move.** It is **not** a forecast that the price will rise. The dashboard and the Assistant therefore call a guess that rounds to `0.00%` **"No change"** and leave it out when they count or list stocks expected to rise or fall. In the stored tables and in the score it remains `UP`. In the first full US training (30 December 2026), the Market-wide model's (`pooled-gb`) `1D` guess was exactly `0.0%` for 454 of 502 stocks.
 
 ### The eight horizons
 
-A horizon is how many US market-calendar trading sessions ahead the model looks, using the S&P 500 (`^GSPC`) session calendar. Weekends and US market holidays are skipped. The two longest horizons are marked experimental because ten years of daily prices contain very few separate 6-month or 1-year stretches.
+A horizon is how many US market-calendar trading sessions ahead the model looks, using the S&P 500 (`^GSPC`) session calendar (plus any day the index lacks on which at least 10% of the tracked stocks traded). Weekends and US market holidays are skipped. The two longest horizons are marked experimental because ten years of daily prices contain very few separate 6-month or 1-year stretches.
 
 | Horizon | Trading sessions | Experimental |
 |---|---:|---|
@@ -54,6 +54,6 @@ If a stock has no price row for the newest S&P 500 session, it receives no new g
 
 The models subtract the usual historical move (the median return) during training and never add it back. Yet `implied_close` adds that drift-adjusted estimate onto today's ordinary close, and live scoring checks the `UP`/`DOWN` sign against the raw price move versus zero.
 
-The system never calculates or displays a confidence percentage or win probability. In the first full historical test on 502 S&P 500 stocks, **no model beat simply saying `UP` every time at any horizon**, and testing today's S&P 500 members over ten years flatters results because companies that dropped out are missing.
+The system never calculates or displays a confidence percentage or win probability. In the first full historical test on 502 S&P 500 stocks, **no model beat simply saying `UP` every time at any horizon**, and testing today's S&P 500 members on past years flatters results because companies that dropped out are missing.
 
 Continue with [How the US models work](/wiki?entry=model:us-models) and [How the US models are tested and scored](/wiki?entry=model:us-testing).

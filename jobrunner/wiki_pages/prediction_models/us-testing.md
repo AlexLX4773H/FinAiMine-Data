@@ -18,13 +18,13 @@ allow training row if: train_calendar_index + h < test_start_index
 
 ### Why testing today's S&P 500 flatters the result
 
-The starting US universe is **today's** S&P 500 membership (503 share classes). When you test today's index members over the past ten years, companies that dropped out of the index (because they failed, shrank, merged or were removed) are missing from the data.
+The starting US universe is **today's** S&P 500 membership (503 share classes). When you test today's index members on past years (ten years of prices, of which about the last five are scored), companies that dropped out of the index (because they failed, shrank, merged or were removed) are missing from the data.
 
 Testing only the survivors flatters historical returns and makes long-horizon "always up" and model accuracy look stronger than what someone choosing from the live index in real time would have seen. Read every historical result below with that limitation in mind.
 
 ### First full US training results (30 December 2026)
 
-502 US stocks, tested from **28 December 2021** to December 2026. "Right" is how often the direction (`UP` or `DOWN`) matched the real move; "Always up" is how often guessing `UP` every time was right. Numbers are rounded to one decimal.
+502 US stocks, tested from **28 December 2021**. The end depends on the horizon, because an answer must be known: the short horizons end in December 2026, `1M` in November 2026, `3M` in September 2026, `6M` in June 2026 and `1Y` in December 2025. "Right" is how often the direction (`UP` or `DOWN`) matched the real move; "Always up" is how often guessing `UP` every time was right. Numbers are rounded to one decimal.
 
 | Horizon | `pooled-gb` right % | `stock-gb` right % | `sector-gb` right % | Always up % | Separate periods |
 |---|---:|---:|---:|---:|---:|
@@ -43,7 +43,7 @@ Reading those numbers plainly:
 
 - **No model beats "always up" at any horizon.** Even at `1Y`, where `pooled-gb` reached `55.2%`, simply saying `UP` every time was right `67.0%` of the time.
 - **Average error (`MAE`) is also larger than guessing zero everywhere**, except for `pooled-gb`, `stock-gb` and `sector-gb` at `1Y`, which rests on only **3 separate periods** — far too few to trust.
-- In this first training, `pooled-gb`'s `1D` guess was exactly `0.0%` for 454 of 502 stocks, which the sign rule still labelled `UP`.
+- In this first training, `pooled-gb`'s `1D` guess was exactly `0.0%` for 454 of 502 stocks, which counts as `UP` in the score although it isn't a forecast of a rise (the dashboard shows "No change").
 
 ### How live US guesses are scored
 

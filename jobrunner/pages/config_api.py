@@ -11,14 +11,15 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from config import store
 from config.markets import US, Market
 from config.store import CONFIG_NAMES, MAX_BYTES, ConfigError, StaleError
 from jobrunner.country import Country, country
-from jobrunner.jobs import validate_params
 from jobrunner.pages import Web
+from jobrunner.pages.config import reset_request
 
 
 def _quoted(tag: str) -> str:
@@ -97,6 +98,7 @@ def register(app: FastAPI, web: Web) -> None:
             loc = f"line {e.lineno} column {e.colno}" if isinstance(e, json.JSONDecodeError) else ""
             return _problem(422, "the body isn't JSON", errors=[{"loc": loc, "msg": str(e)}])
         text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"  # the file stays easy to read and edit
+        await run_in_threadpool(c.check_access_again)  # the body may have arrived slowly
         try:
             tag = store.save_text(name, text, if_match=_unquoted(if_match), who=request.state.user.name, market=c.market)
         except ConfigError as e:
@@ -155,18 +157,10 @@ def register(app: FastAPI, web: Web) -> None:
         if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k.strip() for k in keys):
             msg = 'keys must be a non-empty list of tickers' if c.market == US else 'keys must be a non-empty list of tickers, scheme codes or "NSE"'
             return _problem(422, msg)
-        job_id = "us_reset_state" if c.market == US else "reset_state"
         try:
-            params = validate_params(job_id, {"source": source, "keys": ",".join(k.strip() for k in keys)})
-        except ValueError as e:
+            job_id, params = reset_request(source, [k.strip() for k in keys], c.market)
+        except (ValueError, OSError) as e:
             return _problem(422, str(e))
-        if c.market == US:
-            try:
-                state_keys = store.load_state(source, market=US).keys
-            except (ConfigError, OSError) as e:
-                return _problem(422, str(e))
-            missing = [k for k in params["keys"].split(",") if k not in state_keys]
-            if missing:
-                return _problem(422, f"not in US {source} run state: {', '.join(missing)}")
+        await run_in_threadpool(c.check_access_again)  # the body may have arrived slowly
         run_id = web.queue.enqueue(job_id, params, "manual", started_by=request.state.user.name)
         return JSONResponse({"run_id": run_id}, status_code=202)

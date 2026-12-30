@@ -3,6 +3,7 @@
 import json
 import re
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -383,8 +384,8 @@ US_TABLE_DOCS = {
     "us_bronze_news": (
         "Raw US market and company articles linked to tickers",
         "Stores headline, URL, publisher, summary text, publication time in UTC (published_at) and in New York time "
-        "(published_at_local, America/New_York, DST-aware) from Yahoo Finance, CNBC and MarketWatch RSS feeds, optional Google News US search "
-        "(when sources.news.google_news_rss is on), and yfinance news fetched with 4 threads (30 s throttle pause, stopping after 3 throttles). "
+        "(published_at_local, America/New_York, DST-aware) from Yahoo Finance, CNBC and MarketWatch RSS feeds, Google News US search "
+        "(while sources.news.google_news_rss is on, as it is by default), and yfinance news fetched with 4 threads (30 s throttle pause, stopping after 3 throttles). "
         "Undated items are dropped so they are not re-inserted on every run. Ambiguous ticker names require explicit ticker forms or the full "
         "legal name, and banks quoted only as analyst sources are skipped when another company is named. Rows key on (ticker, url) when a URL "
         "exists, else (ticker, headline, published_at). External news API keys are not used for US news.",
@@ -451,14 +452,14 @@ US_TABLE_DOCS = {
     ),
     "us_silver_news": (
         "Deduplicated US ticker headlines with VADER sentiment scores",
-        "Normalizes ticker and text, deduplicates per (ticker, headline) keeping latest, and scores combined headline and content with VADER "
+        "Normalizes ticker and text, keeps one row per (ticker, headline), and scores combined headline and content with VADER "
         "(Bullish >= 0.05, Bearish <= -0.05, else Neutral; etl/transform_silver.py). Reuses stored scores for unchanged articles on later runs. "
         "Keeps published_at_local in New York time.",
         ("table:us_bronze_news",), "us_transform_silver",
     ),
     "us_silver_fundamentals": (
         "Clean US company financial metrics per ticker, period and provider",
-        "Types numeric columns, deduplicates per (ticker, period) keeping latest, and derives profit_margin = net_income / revenue * 100 "
+        "Types numeric columns, keeps one row per (ticker, period), and derives profit_margin = net_income / revenue * 100 "
         "(null when revenue is missing or not positive; etl/transform_silver.py).",
         ("table:us_bronze_fundamentals",), "us_transform_silver",
     ),
@@ -520,7 +521,8 @@ US_TABLE_DOCS = {
         "Stores guess_id, model_id, model_version, run_id, ticker, as_of_date, horizon (1D through 1Y), horizon_sessions, issued_at, "
         "origin_close, predicted_return, implied_close, direction (UP/DOWN), train_end_date and target_date_est (models/train.py). "
         "Active models: pooled-gb v3.0 (20 shared inputs), stock-gb v1.0 (20 shared inputs only; no ownership, no delivery), and sector-gb v1.0 "
-        "(34 inputs using us_silver.company_profile). A guess of 0.0% means no difference from the usual move but is still labelled UP; "
+        "(34 inputs using us_silver.company_profile). A guess of 0.0% means no difference from the usual move it is stored and "
+        "scored as UP, while the dashboard and the Assistant call it \"No change\"; "
         "in the first training on 30 December 2026, pooled-gb's 1D guess was 0.0% for 454 of 502 stocks.",
         ("table:us_gold_stock_features", "table:us_silver_company_profile"), "us_train_models",
     ),
@@ -535,7 +537,7 @@ US_TABLE_DOCS = {
     "us_gold_prediction_backtests": (
         "Walk-forward backtest summaries for US models per version, run and horizon",
         "Stores tested_from, tested_to, sample count n, right_pct, always_up_pct, UP/DOWN said and right counts, MAE, zero-return baseline_mae, "
-        "and non-overlapping periods count (models/train.py). Testing today's S&P 500 members over ten years flatters results because companies "
+        "and non-overlapping periods count (models/train.py). Testing today's S&P 500 members on past years flatters results because companies "
         "that dropped out are missing. In the first full US training (30 December 2026, 502 stocks, from 28 December 2021), no model beat "
         "always-up at any horizon.",
         ("table:us_gold_stock_features", "table:us_silver_company_profile"), "us_train_models",
@@ -571,8 +573,8 @@ US_SOURCES = {
     ),
     "us_news_feeds": (
         "US news RSS feeds",
-        "Free Yahoo Finance S&P 500 RSS, CNBC (top news and finance) and MarketWatch top stories feeds, plus optional Google News US search "
-        "(hl=en-US&gl=US&ceid=US:en, controlled by sources.news.google_news_rss in us/ingestion.json; etl/ingest_news.py).",
+        "Free Yahoo Finance S&P 500 RSS, CNBC (top news and finance) and MarketWatch top stories feeds, plus Google News US search "
+        "(hl=en-US&gl=US&ceid=US:en, on unless switched off by sources.news.google_news_rss in us/ingestion.json; etl/ingest_news.py).",
     ),
     "us_wikimedia": (
         "Wikidata and Wikipedia (US logos)",
@@ -589,20 +591,20 @@ US_SOURCES = {
 }
 
 US_API_READERS = {
-    "us_silver_news": "US news feed and article sentiment.",
-    "us_silver_fundamentals": "US stock snapshots and stock detail.",
-    "us_silver_company_logos": "US logos on stock rows.",
-    "us_silver_company_profile": "US stock detail sector and issued shares.",
-    "us_silver_financial_results": "US stock financial performance and TTM fundamentals.",
-    "us_silver_shareholding": "US stock ownership snapshot card.",
-    "us_silver_fx_rates": "Cross-country currency conversion.",
-    "us_bronze_prices_intraday": "US intraday 1/2/5-session charts with live refresh during New York market hours.",
-    "us_gold_sentiment_agg": "US stock snapshots and stock detail.",
-    "us_gold_stock_features": "US market overview, stock snapshots, stock history and S&P 500 history.",
-    "us_gold_predictions": "US stock snapshots and stock detail.",
-    "us_gold_prediction_guesses": "US predictions leaderboard, latest guesses, stock guess history and StockDetail forecasts.",
-    "us_gold_prediction_outcomes": "US predictions leaderboard and stock guess history.",
-    "us_gold_prediction_backtests": "US predictions leaderboard backtest comparisons.",
+    "us_silver_news": "The dashboard shows these headlines and their sentiment in the US news feed.",
+    "us_silver_fundamentals": "The dashboard shows these figures in the US stock list and on a stock's page.",
+    "us_silver_company_logos": "The dashboard shows these logos beside US stocks.",
+    "us_silver_company_profile": "The dashboard shows the sector and works out per-share figures from the issued shares.",
+    "us_silver_financial_results": "The dashboard shows these results on a US stock's page and adds up its last four quarters from them.",
+    "us_silver_shareholding": "The dashboard shows the newest snapshot on a US stock's page.",
+    "us_silver_fx_rates": "The Assistant converts between dollars and rupees with these rates; the dashboard doesn't read them.",
+    "us_bronze_prices_intraday": "The dashboard draws its US 1, 2 and 5 session charts from these bars and adds live ones while the market is open.",
+    "us_gold_sentiment_agg": "The dashboard shows the sentiment in the US stock list and on a stock's page.",
+    "us_gold_stock_features": "The dashboard's US market overview, stock list, stock pages and S&P 500 chart read this table.",
+    "us_gold_predictions": "The dashboard shows these guesses in the US stock list and on a stock's page.",
+    "us_gold_prediction_guesses": "The dashboard's US Predictions page and stock pages read this table.",
+    "us_gold_prediction_outcomes": "The dashboard's US Predictions page and stock pages read this table.",
+    "us_gold_prediction_backtests": "The dashboard's US Predictions page compares the models with these results.",
 }
 
 _US_GUIDE_DETAILS = (
@@ -637,22 +639,39 @@ _PY_TABLE = re.compile(
     r"""\s*\([^\n]*?(?:TABLE_PATHS\s*\[\s*)?[fF]?['"](?P<table>(?:us_)?(?:bronze|silver|gold|backup|operations)[._][a-z_][a-z0-9_]*)['"]""",
     re.IGNORECASE,
 )
+# Anything of the US by name, in code, text or output, however it is read: us_gold, us_ingest_prices, market=us.
+_NAMES_US = re.compile(r"""(?<![a-z0-9])us_|\bmarket\b\W{0,6}us\b""", re.IGNORECASE)
 _NOTEBOOK_SCAN_LIMIT = 2 * 1024 * 1024
 
 
-def _inspect_notebook(path: Path, keys: set[str]) -> tuple[set[str], set[str], str]:
+def _strings(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _inspect_notebook(path: Path, keys: set[str]) -> tuple[set[str], set[str], str, str]:
+    """Tables read, tables written, a note, and the country: 'us' as soon as it names anything of the US."""
     reads: set[str] = set()
     writes: set[str] = set()
     try:
         with path.open("rb") as stream:
             raw = stream.read(_NOTEBOOK_SCAN_LIMIT + 1)
         if len(raw) > _NOTEBOOK_SCAN_LIMIT:
-            return reads, writes, "Static inspection unavailable for large notebooks."
-        cells = json.loads(raw)["cells"]
+            return reads, writes, "Static inspection unavailable for large notebooks.", "us"
+        notebook = json.loads(raw)
+        cells = notebook["cells"]
         if not isinstance(cells, list):
             raise ValueError("invalid cells")
+        names_us = any(_NAMES_US.search(text) for text in _strings(notebook))
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return reads, writes, "Static inspection unavailable for this notebook."
+        return reads, writes, "Static inspection unavailable for this notebook.", "us"
     for cell in cells:
         if not isinstance(cell, dict) or cell.get("cell_type") != "code":
             continue
@@ -669,7 +688,8 @@ def _inspect_notebook(path: Path, keys: set[str]) -> tuple[set[str], set[str], s
             key = match["table"].lower().replace(".", "_", 1)
             if key in keys:
                 (reads if match["reader"] else writes).add(key)
-    return reads, writes, "Inferred from explicit table references. Dynamic reads and writes may be absent."
+    market = "us" if names_us else ("in" if reads or writes else "both")
+    return reads, writes, "Inferred from explicit table references. Dynamic reads and writes may be absent.", market
 
 
 def _schema(path: str, spec) -> tuple[str, list[dict]]:
@@ -693,40 +713,24 @@ def _id(kind: str, key: str) -> str:
 
 
 def entry_market(entry: dict) -> str:
-    """Country of a wiki entry: 'in', 'us' or 'both'. Unknown entries fail closed as 'us'."""
+    """Country of a wiki entry: 'in', 'us' or 'both'. One that can't be placed counts as 'us', so it stays hidden."""
     if entry.get("market") in ("in", "us", "both"):
         return entry["market"]
-    kind = entry.get("kind") or ""
-    key = entry.get("key") or ""
-    if not kind and isinstance(entry.get("id"), str):
-        kind, _, key = entry["id"].partition(":")
-    if kind == "guide":
-        if key == "warehouse":
-            return "in"
-        if key == "us-warehouse":
-            return "us"
-        return "us"
-    if kind == "model":
-        if key in _MODEL_PAGE_SLUGS:
-            return "in"
-        if key in _US_MODEL_PAGE_SLUGS or key.startswith("us-"):
-            return "us"
-        return "us"
-    if kind == "source":
-        if key in US_SOURCES or key.startswith(US_PREFIX):
-            return "us"
-        if key in SOURCES:
-            return "in"
-        return "us"
-    if kind == "table":
-        return "us" if key.startswith(US_PREFIX) else "in"
+    kind, _, key = str(entry.get("id") or "").partition(":")
     if kind in ("job", "pipeline"):
+        if key == "spark_smoke_test":
+            return "both"
         spec = JOBS.get(key)
-        if spec is not None:
-            if spec.id == "spark_smoke_test":
-                return "both"
-            return "us" if spec.market == "US" else "in"
-    return "us"
+        indian = spec is not None and spec.market == IN.id
+    elif kind == "table":
+        indian = key in workspace_paths() and market_of(key) == IN
+    elif kind == "source":
+        indian = key in SOURCES
+    elif kind == "model":
+        indian = key in _MODEL_PAGE_SLUGS
+    else:
+        indian = entry.get("id") == "guide:warehouse"
+    return "in" if indian else "us"
 
 
 def wiki_href(entry_id: str, **filters: str) -> str:
@@ -931,7 +935,7 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         if key in API_READERS:
             details += " Platform uses this table for " + API_READERS[key].lower()
         elif key in US_API_READERS:
-            details += " Platform uses this table for " + US_API_READERS[key].lower()
+            details += " " + US_API_READERS[key]
         extra = {}
         if key == "bronze_instruments":
             extra["sql_examples"] = [
@@ -1005,7 +1009,8 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         "us_silver_prices", "us_silver_fundamentals", "us_gold_stock_features",
         "us_gold_predictions", "us_gold_prediction_guesses", "us_gold_prediction_outcomes",
     ])
-    access("job:us_delta_maintenance", us_tables_all, us_tables_all)
+    us_maintained = [*us_tables_all, "us_operations_tracking_requests"]
+    access("job:us_delta_maintenance", us_maintained, us_maintained)
     for key, (_, _, sources, producer) in US_TABLE_DOCS.items():
         for source in sources:
             if producer and source.startswith("source:"):
@@ -1034,9 +1039,8 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
             details = "Recreates the active schema. Reads active tables and writes mirrors with backup_before. Reads mirrors and restores active rows with restore_after."
         if script == "delta_maintenance":
             details = "Reads file metadata and compacts or removes physical files while retaining the current logical table contents."
-        job_market = "both" if spec.id == "spark_smoke_test" else ("us" if spec.market == "US" else "in")
         add(entry_id, spec.title, spec.description, details, group=spec.group, timeout_min=spec.timeout_min,
-            market=job_market, open_url=f"/jobs/{spec.id}/notebook", open_label="View job notebook")
+            market=entry_market({"id": entry_id}), open_url=f"/jobs/{spec.id}/notebook", open_label="View job notebook")
     for key in built_ins:
         steps = [spec.id for spec in pipeline_steps(key)]
         workflow(_id("pipeline", key), [_id("job", step) for step in steps])
@@ -1060,16 +1064,15 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         reads, writes, details = set(), set(), "Seeded workspace tutorial."
         if path is None or is_tutorial(rel, path):
             title, summary, reads = GETTING_STARTED
+            nb_market = "in"
         else:
-            reads, writes, details = _inspect_notebook(path, set(paths))
+            reads, writes, details, nb_market = _inspect_notebook(path, set(paths))
             if writes:
                 summary = "Notebook with detected warehouse table writes."
             elif reads:
                 summary = "Notebook with detected warehouse analysis or queries."
             else:
                 summary = "Workspace notebook. Its purpose has not been documented."
-        touched = set(reads) | set(writes)
-        nb_market = "us" if any(market_of(k) == US for k in touched) else ("in" if touched else "both")
         fields = {"path": rel, "market": nb_market}
         if path is not None:
             fields.update(open_url="/notebooks", open_label="Browse workspace notebooks")
@@ -1085,19 +1088,11 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         notebook_entry(notebooks.EXAMPLE_NOTEBOOK.name, None)
 
     def _combined_market(targets: list[str]) -> str:
-        markets = set()
-        for target in targets:
-            if target in entries:
-                markets.add(entry_market(entries[target]))
-            else:
-                _, _, tkey = target.partition(":")
-                if tkey.startswith(US_PREFIX):
-                    markets.add("us")
-        if "us" in markets:
+        """The country of what runs these. A target that is gone has only its name left to tell; if nothing tells, the US."""
+        known = [entry_market(entries[target]) for target in targets if target in entries]
+        if "us" in known or not known or any(_NAMES_US.search(t) for t in targets if t not in entries):
             return "us"
-        if "in" in markets:
-            return "in"
-        return "both"
+        return "in" if "in" in known else "both"
 
     custom_mixed: set[str] = set()
     for pipeline in db.list_pipelines():
@@ -1130,9 +1125,6 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
             f"Schedule in {settings.tz}.", cron=schedule.cron, enabled=schedule.enabled,
             market=s_market, open_url="/schedules", open_label="View schedules")
         workflow(entry_id, [target], label="Run target")
-
-    for entry_id, entry in entries.items():
-        entry["market"] = entry_market(entry)
 
     # Keep countries strictly separated in links. Only mixed custom pipelines and schedules keep
     # forward links to the Indian/both entries they touch; those entries never link back.

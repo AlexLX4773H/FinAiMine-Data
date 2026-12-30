@@ -188,11 +188,11 @@ def register(app: FastAPI, web: Web) -> None:
         countries = [
             {
                 "label": other.market.label,
-                "href": _url("/tracking-requests", other.market),
+                "href": market_url("/tracking-requests", other.market),
                 "active": other.market == market,
                 "pending": tracking_pending_count if other.market == market else _pending(other),
             }
-            for other in _countries_for(request, c.today)
+            for other in countries_for(request, c.today)
         ]
         sql_table = "operations.tracking_requests" if market == IN else "us_operations.tracking_requests"
         sql_url = (
@@ -209,9 +209,9 @@ def register(app: FastAPI, web: Web) -> None:
             fund_codes=fund_codes, universe_available=universe_available,
             problem=problem, notice=notice, sort_time=_sort_time,
             countries=countries if len(countries) > 1 else [], is_india=market == IN,
-            market_query=_url("", market), selected_symbols=selected_symbols or set(),
+            market_query=market_url("", market), selected_symbols=selected_symbols or set(),
             submitted_codes=submitted_codes or {},
-            config_universe_url=_url("/config", market, tab="universe"),
+            config_universe_url=market_url("/config", market, tab="universe"),
             sql_tracking_url=sql_url, sql_tracking_table=sql_table,
         )
         response.headers["Cache-Control"] = "private, no-store"
@@ -219,7 +219,7 @@ def register(app: FastAPI, web: Web) -> None:
 
     @app.get("/partials/tracking-pending", dependencies=web.need("reader"))
     def tracking_pending_partial(request: Request):
-        count = sum(_pending(c) for c in _countries_for(request, None))
+        count = sum(_pending(c) for c in countries_for(request, None))
         if count <= 0:
             response = HTMLResponse("")
         else:
@@ -331,7 +331,7 @@ def register(app: FastAPI, web: Web) -> None:
                     selected_symbols=seen, submitted_codes=submitted_codes,
                 )
             return RedirectResponse(
-                _url("/tracking-requests", c.market, bulk="enabled", count=changed, unchanged=total - changed),
+                market_url("/tracking-requests", c.market, bulk="enabled", count=changed, unchanged=total - changed),
                 status_code=303,
             )
 
@@ -364,7 +364,7 @@ def register(app: FastAPI, web: Web) -> None:
                 selected_symbols=seen, submitted_codes=submitted_codes,
             )
         return RedirectResponse(
-            _url("/tracking-requests", c.market, bulk=target_status, count=changed, unchanged=total - changed),
+            market_url("/tracking-requests", c.market, bulk=target_status, count=changed, unchanged=total - changed),
             status_code=303,
         )
 
@@ -392,4 +392,4 @@ def register(app: FastAPI, web: Web) -> None:
             return page(c, 503, problem="Could not update the universe. Review its current state and try again.")
         except ValueError as exc:
             return page(c, 400, problem=str(exc))
-        return RedirectResponse(_url("/tracking-requests", c.market, enabled=symbol), status_code=303)
+        return RedirectResponse(market_url("/tracking-requests", c.market, enabled=symbol), status_code=303)
