@@ -111,18 +111,18 @@ def market_from_query(value: str) -> Market   # "in" / "us"
 - [ ] **Step 4:** `python -m scripts.memory_check` builds a temporary 503 × 2,512-row feature table, serves overview, stocks and one detail, and prints added peak memory. **Pass: at most 600 MB**, on the first load, when a refreshed table replaces a loaded one, and when several first requests arrive together. If it can't be reached, stop and report to the orchestrator before Task 5.
 - [ ] **Step 5:** Full tests and `compare` pass. **Commit** `perf(warehouse): load only the columns the dashboard uses`.
 
-### Task 4b: Prediction history that doesn't grow in memory (added 30 Dec 2026)
+### Task 4b: Tables that grow every day stay out of memory (added 30 Dec 2026)
 
-India stores about 1,745 guesses a day, so 503 US stocks will store about 12,000, or 3 million a year. The dashboard loads every guess, and keeps every outcome as a dictionary.
+The dashboard loads every prediction guess, every outcome and every news article. All three grow daily, about seven times faster for the US than for India, so a check on day-one data would pass and the limit would break months later.
 
-**Files:** Modify `jobrunner/platform/predictions.py`, `jobrunner/platform/warehouse.py`, `scripts/memory_check.py`. Test: `tests/jobrunner/test_predictions_api.py`, `tests/jobrunner/test_warehouse_columns.py`
+**Files:** Modify `jobrunner/platform/predictions.py`, `jobrunner/platform/news.py`, `jobrunner/platform/warehouse.py`, `scripts/memory_check.py`. Test: `tests/jobrunner/test_predictions_api.py`, `tests/jobrunner/test_platform_api.py`, `tests/jobrunner/test_warehouse_columns.py`
 
-**Interfaces:** `Warehouse.rows(key, columns, filters) -> pd.DataFrame` reads matching rows from Delta without caching the table. The prediction routes' answers don't change.
+**Interfaces:** `Warehouse.rows(key, columns, filters) -> pd.DataFrame` reads matching rows of the pinned version without caching them. The answers of the prediction and news routes don't change.
 
-- [ ] **Step 1: Failing tests.** One stock's history reads only that stock's rows; live scores and the latest guesses equal those of today's code on the same data, including ties, missing outcomes and unknown models; the whole guess and outcome tables are never held in memory.
-- [ ] **Step 2:** They fail. **Step 3:** Implement. Keep only what the board and the latest list need, and read one stock's history on request.
-- [ ] **Step 4:** `python -m scripts.memory_check` with one year of guesses and outcomes for 503 stocks (3 million rows each) stays within 600 MB for everything together, and each prediction route answers in under 2 seconds once warm.
-- [ ] **Step 5:** Full tests and `compare` pass. **Commit** `perf(predictions): keep guess history out of memory`.
+- [ ] **Step 1: Failing tests.** One stock's guess history reads only that stock's rows; live scores and the latest guesses equal those of today's code on the same data, including ties, missing outcomes and unknown models; news pages, filters, counts and cursors equal today's, including articles that share a time; article text is read only for the page being shown; none of the three tables is ever held whole.
+- [ ] **Step 2:** They fail. **Step 3:** Implement.
+- [ ] **Step 4:** `python -m scripts.memory_check --one-year` uses one year of guesses, outcomes and news for **both** countries. **Pass, in the container image:** the whole process peaks at or below 1,520 MB, which is today's India-only 920 MB plus the 600 MB limit, on first load, refresh and eight first requests. Each prediction and news route answers in under 2 seconds once warm. The day-one check still passes.
+- [ ] **Step 5:** Full tests and `compare` pass. **Commit** `perf(platform): keep growing tables out of memory`.
 
 ### Task 5: Sessions, time zones and the index
 
