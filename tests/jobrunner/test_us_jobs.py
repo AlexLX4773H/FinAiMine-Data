@@ -24,7 +24,7 @@ from etl import ingest_fundamentals, ingest_logos, run_state, us_profile
 from jobrunner import jobs, pipelines, targets
 from jobrunner import db as db_module
 from jobrunner.db import Db, StepRow
-from jobrunner.jobs import JOBS, JobSpec, build_argv, group_jobs, groups_for_view, pipeline_steps, validate_params
+from jobrunner.jobs import JOBS, JobSpec, build_argv, available_jobs, group_jobs, pipeline_steps, validate_params
 from jobrunner.notebook_view import job_to_notebook
 from jobrunner.runner import RunQueue, child_environment
 from jobrunner.scheduler import DEFAULT_SCHEDULES, US_SCHEDULES, JobScheduler
@@ -142,7 +142,8 @@ def test_run_state_sources_are_those_of_the_jobs_country():
 
 
 def test_us_groups_on_the_pages(db, settings):
-    pages = {view: groups_for_view(view, REPO_ROOT, {}) for view in ("jobs", "pipelines")}
+    pages = {view: group_jobs([s for s in available_jobs(REPO_ROOT) if s.is_pipeline == (view == "pipelines")], {})
+             for view in ("jobs", "pipelines")}
     assert [g.name for g in pages["pipelines"]] == ["Pipelines", "US Pipelines"]
     names = ["Ingest", "Transform", "Model", "Checks", "Maintenance", "Schema", "Backup"]
     assert [g.name for g in pages["jobs"]] == names + [f"US {n}" for n in names]

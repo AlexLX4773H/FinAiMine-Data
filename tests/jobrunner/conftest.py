@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from jobrunner.config import Settings
 from jobrunner.db import Db
 from jobrunner.main import create_app
-from jobrunner.sql_engine import EngineBusy, QueryResult, check_read_only
+from jobrunner.sql_engine import EngineBusy, QueryResult, check_query
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEST_PASSWORD = "test-password-123"
@@ -114,14 +114,16 @@ class FakeSqlEngine:
         self.state = "stopped"
         self.results = {}
         self.submitted = []
+        self.allowed = []  # allow_us of each submitted query
         self.cancelled = []
         self.busy = False
 
-    async def submit(self, sql, limit, username=None):
-        check_read_only(sql)
+    async def submit(self, sql, limit, username, allow_us):
+        check_query(sql, allow_us)
         if self.busy:
             raise EngineBusy("A query is already running.")
         self.submitted.append((sql, limit))
+        self.allowed.append(allow_us)
         qid = f"q{len(self.submitted)}"
         self.results[qid] = QueryResult(id=qid, sql=sql, status="running", started_at="2026-12-06T10:00:00+00:00",
                                         username=username)

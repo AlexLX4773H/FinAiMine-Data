@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 
 from jobrunner import notebooks as nbs
-from jobrunner.jobs import JobSpec, available_jobs
+from jobrunner.jobs import JobSpec
 from jobrunner.nbrender import render_notebook
 from jobrunner.notebook_view import inspect_job, job_to_notebook
 from jobrunner.pages import Web
@@ -17,15 +17,15 @@ COPIES_FOLDER = "Jobs (copies)"
 def register(app: FastAPI, web: Web) -> None:
     repo = web.settings.repo_dir
 
-    def spec_or_404(job_id: str) -> JobSpec:
-        for spec in available_jobs(repo):
-            if spec.id == job_id:
-                return spec
-        raise HTTPException(status_code=404, detail="No such job")
+    def spec_or_404(request: Request, job_id: str) -> JobSpec:
+        spec = web.view(request).job(job_id)
+        if spec is None:
+            raise HTTPException(status_code=404, detail="No such job")
+        return spec
 
     @app.get("/jobs/{job_id}/notebook", dependencies=web.need("reader"))
     def job_notebook_page(request: Request, job_id: str):
-        spec = spec_or_404(job_id)
+        spec = spec_or_404(request, job_id)
         info = inspect_job(spec, repo)
         cells, source_text = None, None
         if info.convertible:
@@ -39,8 +39,8 @@ def register(app: FastAPI, web: Web) -> None:
                           back_label="Pipelines" if back == "/pipelines" else "Jobs")
 
     @app.get("/jobs/{job_id}/notebook.ipynb", dependencies=web.need("reader"))
-    def job_notebook_download(job_id: str):
-        spec = spec_or_404(job_id)
+    def job_notebook_download(request: Request, job_id: str):
+        spec = spec_or_404(request, job_id)
         try:
             nb = job_to_notebook(spec, repo)
         except ValueError as e:
@@ -49,8 +49,8 @@ def register(app: FastAPI, web: Web) -> None:
                         headers={"Content-Disposition": f'attachment; filename="{spec.id}.ipynb"'})
 
     @app.post("/jobs/{job_id}/notebook/copy", dependencies=web.need("contributor", csrf=True))
-    def job_notebook_copy(job_id: str):
-        spec = spec_or_404(job_id)
+    def job_notebook_copy(request: Request, job_id: str):
+        spec = spec_or_404(request, job_id)
         try:
             rel = nbs.copy_into(web.settings.notebooks_dir, COPIES_FOLDER, f"{spec.id}.ipynb",
                                 job_to_notebook(spec, repo))

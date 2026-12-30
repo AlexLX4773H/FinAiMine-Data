@@ -29,7 +29,7 @@ def test_tree_lists_nested_and_skips_checkpoints(tmp_path):
     deeper = root.folders[1].folders[0]
     assert (deeper.rel, [n.rel for n in deeper.notebooks]) == ("sub/deeper", ["sub/deeper/c.ipynb"])
     assert root.notebooks[0].size > 0 and root.notebooks[0].modified_utc.endswith("+00:00")
-    assert nbs.all_folders(tmp_path) == ["", "Empty", "sub", "sub/deeper"]
+    assert nbs.folder_names(nbs.tree(tmp_path)) == ["", "Empty", "sub", "sub/deeper"]
 
 
 def test_tree_of_a_missing_folder_is_empty(tmp_path):

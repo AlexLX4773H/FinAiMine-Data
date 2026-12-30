@@ -5,7 +5,7 @@ import pytest
 
 from jobrunner import db as db_module
 from jobrunner.config import load_settings
-from jobrunner.db import MIGRATIONS, SCHEMA, Db, RunRow, StepRow, UserRecord
+from jobrunner.db import MIGRATIONS, SCHEMA, Db, HiddenRuns, RunRow, StepRow, UserRecord
 
 
 def _run(rid, status="QUEUED", queued_at="2026-12-02T13:30:00+00:00", job_id="qa_checks"):
@@ -261,7 +261,7 @@ def test_v5_database_migrates_to_v6_preserving_users_and_api_token_rules(tmp_pat
     db = Db(path)
     db.init()
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 12
         actual_users = conn.execute(
             "SELECT username, role, password_hash, disabled, session_epoch, created_at, updated_at, last_login_at "
             "FROM users ORDER BY username"
@@ -283,7 +283,7 @@ def test_v5_database_migrates_to_v6_preserving_users_and_api_token_rules(tmp_pat
     assert db.get_user("v_user").role == "viewer"
     db.init()  # running init twice is harmless
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
         assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 4
 
 
@@ -420,8 +420,48 @@ def test_schedules_for_a_target(db):
 def test_query_history_keeps_the_newest(db, monkeypatch):
     monkeypatch.setattr(db_module, "QUERY_HISTORY_KEEP", 3)
     for i in range(5):
-        db.add_query(f"SELECT {i}", f"2026-12-02T13:3{i}:00+00:00", 10 * i, i, None)
-    db.add_query("SELEC", "2026-12-02T13:40:00+00:00", 5, None, "syntax error")
-    rows = db.list_queries()
+        db.add_query(f"SELECT {i}", f"2026-12-02T13:3{i}:00+00:00", 10 * i, i, None, uses_us=False)
+    db.add_query("SELEC", "2026-12-02T13:40:00+00:00", 5, None, "syntax error", uses_us=False)
+    rows = db.list_queries(50, include_us=True)
     assert [q.sql for q in rows] == ["SELEC", "SELECT 4", "SELECT 3"]
     assert (rows[0].row_count, rows[0].error, rows[1].duration_ms) == (None, "syntax error", 40)
+
+
+def test_v12_marks_old_queries_that_name_the_us(tmp_path):
+    path = tmp_path / "old.db"
+    Db(path).init()
+    with sqlite3.connect(path) as conn:
+        conn.execute("ALTER TABLE query_history DROP COLUMN uses_us")
+        conn.execute("DROP INDEX idx_runs_queued")
+        conn.execute("PRAGMA user_version = 11")
+        rows = [("SELECT * FROM us_gold.x", None), ("select * from `US_GOLD`.x", None), ("SELECT previous_close, status_us", None),
+                ("SELECT * FROM gold.x", "Did you mean [us_gold.x]?"), ("SELECT 1", "syntax error"), ("SELECT 1 -- us_a", None)]
+        conn.executemany("INSERT INTO query_history (sql, error, started_at, duration_ms) VALUES (?, ?, '2026-12-01', 1)", rows)
+    db = Db(path)
+    db.init()
+    db.init()  # a second start changes nothing
+    assert [q.uses_us for q in reversed(db.list_queries(50, include_us=True))] == [True, True, False, True, False, True]
+    assert [q.sql for q in db.list_queries(50, include_us=False)] == ["SELECT 1", "SELECT previous_close, status_us"]
+
+
+def test_runs_can_be_listed_without_some_of_them(db):
+    for number in range(20):
+        job = ("us_ingest_news", "ingest_news", "notebook:a.ipynb", "notebook:b.ipynb")[number % 4]
+        db.insert_run(_run(f"r{number:02d}", job_id=job, queued_at=f"2026-12-01T00:{number:02d}:00+00:00"))
+    hidden = HiddenRuns(jobs=("us_ingest_news",), run=lambda run: run.job_id == "notebook:b.ipynb")
+    kept = [r.id for r in db.list_runs(limit=100) if r.job_id in ("ingest_news", "notebook:a.ipynb")]
+    assert [r.id for r in db.list_runs(limit=100, hidden=hidden)] == kept
+    assert [r.id for r in db.list_runs(limit=3, offset=4, hidden=hidden)] == kept[4:7]
+    assert [r.id for r in db.list_runs(limit=3, offset=9, hidden=hidden)] == kept[9:]
+    assert db.list_runs(job_id="us_ingest_news", hidden=hidden) == []
+    assert db.last_run_per_job(hidden) == {j: r for j, r in db.last_run_per_job().items()
+                                           if j in ("ingest_news", "notebook:a.ipynb")}
+    assert db.run_targets() == {"us_ingest_news", "ingest_news", "notebook:a.ipynb", "notebook:b.ipynb"}
+
+
+def test_the_newest_runs_are_read_from_an_index(db):
+    with db._conn() as conn:
+        plan = " ".join(row[3] for row in conn.execute(
+            "EXPLAIN QUERY PLAN SELECT * FROM runs WHERE parent_run_id IS NULL AND job_id NOT IN ('a') "
+            "ORDER BY queued_at DESC, id DESC LIMIT 51"))
+    assert "idx_runs_queued" in plan and "TEMP B-TREE" not in plan

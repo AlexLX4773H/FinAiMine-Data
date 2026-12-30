@@ -1,9 +1,7 @@
 """Reader-facing documentation for the warehouse, workflows and notebooks."""
 
-import json
 import re
 from collections import defaultdict
-from collections.abc import Iterator
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -19,9 +17,10 @@ from etl.table_ddl import medallion_ddls
 from jobrunner import notebooks
 from jobrunner.config import Settings
 from jobrunner.db import Db
-from jobrunner.jobs import JOBS, US_PREFIX, available_jobs, pipeline_steps
+from jobrunner.jobs import US_PREFIX, available_jobs, pipeline_steps
 from jobrunner.nbrender import markdown_html
 from jobrunner.tables import Column, table_schema
+from jobrunner.us_access import UsRules, job_side
 from workspace.catalog import LAYERS, layer_of, market_of, sql_name
 
 KINDS = {
@@ -611,7 +610,9 @@ _US_GUIDE_DETAILS = (
     "US stocks live in separate databases (us_bronze, us_silver, us_gold, us_operations, us_backup), separate config files "
     "(us/universe.json, us/ingestion.json, us/scoring.json), separate run state (us/state/) and history (us/.history/), and separate "
     "us_* jobs, pipelines and schedules. Only Writer, Contributor and Admin accounts may see US data; Viewers and Readers see only India. "
-    "That rule is fixed in code with no setting to change it. "
+    "That rule is fixed in code with no setting to change it. In this workspace it covers tables, SQL, storage folders, jobs, "
+    "pipelines, runs and their logs, schedules, notebooks and the wiki: a Reader gets the same answer as for something that "
+    "doesn't exist. A pipeline, notebook or run counts as US as soon as one part of it does. "
     "The starting list holds 503 S&P 500 share classes (500 companies; three have two classes) plus the ^GSPC index, stored in a fixed "
     "repository file (config/defaults/us/universe.json) originally built once from Wikipedia (scripts/build_us_universe.py). It does not "
     "follow index changes automatically: add or remove stocks on the US Config page (/config?market=us&tab=universe) or by approving "
@@ -626,71 +627,6 @@ _US_GUIDE_DETAILS = (
     "(USDINR=X). The reverse rate (rupees to dollars) is one divided by the stored rate. A price is converted at the rate of its own date "
     "or the latest earlier date; if that rate is more than 7 days older than the price, nothing is converted and the original currency is shown."
 )
-
-# Match recognized operations and configured table names only. Never serialize code, prose or outputs.
-_SQL_TABLE = re.compile(
-    r"\b(?P<verb>from|join|(?:insert\s+(?:into|overwrite)|merge\s+into|update|"
-    r"delete\s+from|(?:create|replace|drop|alter|truncate)\s+table)(?:\s+if\s+(?:not\s+)?exists)?)"
-    r"\s+`?(?P<layer>(?:us_)?(?:bronze|silver|gold|backup|operations))`?\s*\.\s*`?(?P<table>[a-z_][a-z0-9_]*)`?",
-    re.IGNORECASE,
-)
-_PY_TABLE = re.compile(
-    r"""\b(?:(?P<reader>spark\.table|read_delta_table)|(?P<writer>upsert_delta_table|write_delta_table|saveAsTable))"""
-    r"""\s*\([^\n]*?(?:TABLE_PATHS\s*\[\s*)?[fF]?['"](?P<table>(?:us_)?(?:bronze|silver|gold|backup|operations)[._][a-z_][a-z0-9_]*)['"]""",
-    re.IGNORECASE,
-)
-# Anything of the US by name, in code, text or output, however it is read: us_gold, us_ingest_prices, market=us.
-_NAMES_US = re.compile(r"""(?<![a-z0-9])us_|\bmarket\b\W{0,6}us\b""", re.IGNORECASE)
-_NOTEBOOK_SCAN_LIMIT = 2 * 1024 * 1024
-
-
-def _strings(value: object) -> Iterator[str]:
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for key, item in value.items():
-            yield key
-            yield from _strings(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _strings(item)
-
-
-def _inspect_notebook(path: Path, keys: set[str]) -> tuple[set[str], set[str], str, str]:
-    """Tables read, tables written, a note, and the country: 'us' as soon as it names anything of the US."""
-    reads: set[str] = set()
-    writes: set[str] = set()
-    try:
-        with path.open("rb") as stream:
-            raw = stream.read(_NOTEBOOK_SCAN_LIMIT + 1)
-        if len(raw) > _NOTEBOOK_SCAN_LIMIT:
-            return reads, writes, "Static inspection unavailable for large notebooks.", "us"
-        notebook = json.loads(raw)
-        cells = notebook["cells"]
-        if not isinstance(cells, list):
-            raise ValueError("invalid cells")
-        names_us = any(_NAMES_US.search(text) for text in _strings(notebook))
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return reads, writes, "Static inspection unavailable for this notebook.", "us"
-    for cell in cells:
-        if not isinstance(cell, dict) or cell.get("cell_type") != "code":
-            continue
-        source = cell.get("source", "")
-        if isinstance(source, list):
-            source = "".join(line for line in source if isinstance(line, str))
-        if not isinstance(source, str):
-            continue
-        for match in _SQL_TABLE.finditer(source):
-            key = f"{match['layer']}_{match['table']}".lower()
-            if key in keys:
-                (reads if match["verb"].lower() in {"from", "join"} else writes).add(key)
-        for match in _PY_TABLE.finditer(source):
-            key = match["table"].lower().replace(".", "_", 1)
-            if key in keys:
-                (reads if match["reader"] else writes).add(key)
-    market = "us" if names_us else ("in" if reads or writes else "both")
-    return reads, writes, "Inferred from explicit table references. Dynamic reads and writes may be absent.", market
-
 
 def _schema(path: str, spec) -> tuple[str, list[dict]]:
     if (Path(path) / "_delta_log").is_dir():
@@ -718,10 +654,7 @@ def entry_market(entry: dict) -> str:
         return entry["market"]
     kind, _, key = str(entry.get("id") or "").partition(":")
     if kind in ("job", "pipeline"):
-        if key == "spark_smoke_test":
-            return "both"
-        spec = JOBS.get(key)
-        indian = spec is not None and spec.market == IN.id
+        return job_side(key) or "us"
     elif kind == "table":
         indian = key in workspace_paths() and market_of(key) == IN
     elif kind == "source":
@@ -795,6 +728,7 @@ def render_model_page(slug: str) -> Markup | None:
 
 def build_catalog(settings: Settings, db: Db) -> list[dict]:
     entries: dict[str, dict] = {}
+    rules = UsRules(db, settings)
     edges: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
 
     def add(entry_id: str, title: str, summary: str, details: str = "", **fields) -> None:
@@ -1066,7 +1000,9 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
             title, summary, reads = GETTING_STARTED
             nb_market = "in"
         else:
-            reads, writes, details, nb_market = _inspect_notebook(path, set(paths))
+            reads, writes, details, nb_market = rules.inspect(path)
+            if rules.notebook(rel) == "us":  # its name counts too
+                nb_market = "us"
             if writes:
                 summary = "Notebook with detected warehouse table writes."
             elif reads:
@@ -1087,19 +1023,12 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
     if _id("notebook", notebooks.EXAMPLE_NOTEBOOK.name) not in entries:
         notebook_entry(notebooks.EXAMPLE_NOTEBOOK.name, None)
 
-    def _combined_market(targets: list[str]) -> str:
-        """The country of what runs these. A target that is gone has only its name left to tell; if nothing tells, the US."""
-        known = [entry_market(entries[target]) for target in targets if target in entries]
-        if "us" in known or not known or any(_NAMES_US.search(t) for t in targets if t not in entries):
-            return "us"
-        return "in" if "in" in known else "both"
-
     custom_mixed: set[str] = set()
     for pipeline in db.list_pipelines():
         entry_id = _id("pipeline", str(pipeline.id))
         steps = [_id(step.kind, step.target) for step in db.get_steps(pipeline.id)]
         existing = [step if step in entries else step.replace("job:", "pipeline:", 1) for step in steps]
-        p_market = _combined_market(existing)
+        p_market = rules.only(f"pipeline:{pipeline.id}")
         if p_market == "us" and any(step in entries and entry_market(entries[step]) != "us" for step in existing):
             custom_mixed.add(entry_id)
         add(entry_id, pipeline.name, f"Custom pipeline with {len(steps)} configured steps.",
@@ -1118,7 +1047,7 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         target = schedule.job_id
         if ":" not in target:
             target = _id("pipeline" if target in built_ins else "job", target)
-        s_market = _combined_market([target])
+        s_market = rules.only(schedule.job_id, schedule.params)
         if s_market == "us" and target in entries and entry_market(entries[target]) != "us":
             custom_mixed.add(entry_id)
         add(entry_id, schedule.name, f"{state} schedule for a configured run target.",

@@ -164,16 +164,27 @@ def all_targets(db: Db, settings: Settings) -> List[Tuple[str, List[Tuple[str, s
     return [(name, items) for name, items in groups if items]
 
 
+def title_when_gone(target: str) -> str:
+    """The name of a target that no longer exists, from the target alone. Never raises."""
+    try:
+        kind, ref = parse(target)
+    except ValueError:
+        return target
+    if kind == "pipeline":
+        return f"Pipeline {ref} (deleted)"
+    return _notebook_title(ref) if kind == "notebook" else ref
+
+
 def title_of(target: str, db: Db, settings: Settings) -> str:
     """A readable name for any target string, including ones that no longer exist. Never raises."""
     try:
         kind, ref = parse(target)
         if kind == "job":
             spec = jobs.JOBS.get(ref)
-            return spec.title if spec else ref
+            return spec.title if spec else title_when_gone(target)
         if kind == "pipeline":
             pipeline = db.get_pipeline(int(ref))
-            return pipeline.name if pipeline else f"Pipeline {ref} (deleted)"
+            return pipeline.name if pipeline else title_when_gone(target)
         return _notebook_title(ref)
     except Exception:
         return target

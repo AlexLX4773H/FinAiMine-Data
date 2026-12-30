@@ -7,11 +7,13 @@ import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from jobrunner.portfolio_seal import PortfolioSealer
 from jobrunner.tracking_store import RequestedSymbol, TrackingDetachError, TrackingRequestRow, TrackingStore
+from workspace.catalog import US_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -325,8 +327,15 @@ CREATE TABLE schedule_sets (
 );
 """
 
+# v12: which queries were about US stocks (names_us is a function of this file), and the newest runs without a sort.
+_V12 = """
+ALTER TABLE query_history ADD COLUMN uses_us INTEGER NOT NULL DEFAULT 0;
+UPDATE query_history SET uses_us = 1 WHERE names_us(sql) OR names_us(error);
+CREATE INDEX idx_runs_queued ON runs(parent_run_id, queued_at DESC, id DESC);
+"""
+
 MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8, 9: _V9,
-              10: _V10, 11: _V11}
+              10: _V10, 11: _V11, 12: _V12}
 SCHEMA_VERSION = max(MIGRATIONS)
 QUERY_HISTORY_KEEP = 500
 
@@ -425,6 +434,7 @@ class QueryRow:
     row_count: Optional[int]
     error: Optional[str]
     username: Optional[str] = None  # who ran it; rows from before v2 have none
+    uses_us: bool = False  # it named or read something of the US
 
 
 @dataclass
@@ -494,6 +504,18 @@ def _assignments(fields: Mapping[str, object], allowed: tuple) -> tuple:
         raise ValueError(f"unknown fields: {sorted(unknown)}")
     sql = ", ".join(f"{_COLUMNS.get(f, f)} = ?" for f in fields)
     return sql, [_value(f, v) for f, v in fields.items()]
+
+
+@dataclass(frozen=True)
+class HiddenRuns:
+    """The runs a list leaves out."""
+
+    jobs: Sequence[str]  # every run of these jobs
+    run: Callable[[RunRow], bool]  # asked for each run of a pipeline or notebook: is it hidden?
+
+
+def _names_us(text: Optional[str]) -> bool:
+    return bool(text and US_NAME.search(text))
 
 
 def _run_from(row: sqlite3.Row) -> RunRow:
@@ -611,6 +633,7 @@ class Db(TrackingStore):
             conn.execute("PRAGMA secure_delete = ON")
             conn.execute("PRAGMA legacy_alter_table = ON")
             conn.execute("PRAGMA foreign_keys = OFF")
+            conn.create_function("names_us", 1, _names_us, deterministic=True)
             conn.execute("BEGIN IMMEDIATE")
             for stmt in _split_sql(SCHEMA):
                 if stmt.upper().startswith("PRAGMA JOURNAL_MODE"):
@@ -816,8 +839,12 @@ class Db(TrackingStore):
         return _run_from(row) if row else None
 
     def list_runs(self, job_id: Optional[str] = None, status: Optional[str] = None,
-                  limit: int = 50, offset: int = 0, include_steps: bool = False) -> List[RunRow]:
-        """Newest first. Pipeline steps are left out unless include_steps (they show on their pipeline's run)."""
+                  limit: int = 50, offset: int = 0, include_steps: bool = False,
+                  hidden: Optional[HiddenRuns] = None) -> List[RunRow]:
+        """Newest first. Pipeline steps are left out unless include_steps (they show on their pipeline's run).
+
+        `hidden` runs are left out before limit and offset count, so a page is full whatever was left out.
+        """
         where, values = [], []
         if not include_steps:
             where.append("parent_run_id IS NULL")
@@ -827,11 +854,28 @@ class Db(TrackingStore):
         if status:
             where.append("status = ?")
             values.append(status)
+        if hidden is not None and hidden.jobs:
+            where.append(f"job_id NOT IN ({', '.join('?' * len(hidden.jobs))})")
+            values.extend(hidden.jobs)
         clause = f"WHERE {' AND '.join(where)}" if where else ""
-        sql = f"SELECT * FROM runs {clause} ORDER BY queued_at DESC, id DESC LIMIT ? OFFSET ?"
+        sql = f"SELECT * FROM runs {clause} ORDER BY queued_at DESC, id DESC"
         with self._conn() as conn:
-            rows = conn.execute(sql, values + [limit, offset]).fetchall()
+            if hidden is None:
+                rows = conn.execute(f"{sql} LIMIT ? OFFSET ?", values + [limit, offset]).fetchall()
+            else:
+                rows = list(islice(self._visible(conn.execute(sql, values), hidden), offset, offset + limit))
         return [_run_from(r) for r in rows]
+
+    @staticmethod
+    def _visible(rows: Iterable[sqlite3.Row], hidden: HiddenRuns) -> Iterator[sqlite3.Row]:
+        for row in rows:
+            if ":" not in row["job_id"] or not hidden.run(_run_from(row)):
+                yield row
+
+    def run_targets(self) -> Set[str]:
+        """Every target that has runs: job ids, pipeline:<id>, notebook:<path>."""
+        with self._conn() as conn:
+            return {row[0] for row in conn.execute("SELECT DISTINCT job_id FROM runs")}
 
     def list_steps(self, parent_run_id: str) -> List[RunRow]:
         with self._conn() as conn:
@@ -839,14 +883,17 @@ class Db(TrackingStore):
                                 (parent_run_id,)).fetchall()
         return [_run_from(r) for r in rows]
 
-    def last_run_per_job(self) -> Dict[str, RunRow]:
+    def last_run_per_job(self, hidden: Optional[HiddenRuns] = None) -> Dict[str, RunRow]:
         """The newest run started on its own for each target (a job run as a pipeline step doesn't count)."""
-        with self._conn() as conn:
-            rows = conn.execute("SELECT * FROM runs WHERE parent_run_id IS NULL "
-                                "ORDER BY queued_at ASC, id ASC").fetchall()
+        wanted = self.run_targets() - set(hidden.jobs if hidden is not None else ())
         latest: Dict[str, RunRow] = {}
-        for row in rows:
-            latest[row["job_id"]] = _run_from(row)
+        with self._conn() as conn:
+            for target in wanted:
+                rows = conn.execute("SELECT * FROM runs WHERE job_id = ? AND parent_run_id IS NULL "
+                                    "ORDER BY queued_at DESC, id DESC", (target,))
+                row = next(self._visible(rows, hidden) if hidden is not None else rows, None)
+                if row is not None:
+                    latest[target] = _run_from(row)
         return latest
 
     def mark_interrupted(self) -> int:
@@ -961,20 +1008,22 @@ class Db(TrackingStore):
 
     # ---------------------------------------------------------------- SQL editor history
     def add_query(self, sql: str, started_at: str, duration_ms: int, row_count: Optional[int],
-                  error: Optional[str], username: Optional[str] = None) -> int:
+                  error: Optional[str], username: Optional[str] = None, *, uses_us: bool) -> int:
         """Record a query; only the newest QUERY_HISTORY_KEEP are kept."""
         with self._conn() as conn:
-            cur = conn.execute("INSERT INTO query_history (sql, started_at, duration_ms, row_count, error, username) "
-                               "VALUES (?, ?, ?, ?, ?, ?)",
-                               (sql, started_at, int(duration_ms), row_count, error, username))
+            cur = conn.execute("INSERT INTO query_history (sql, started_at, duration_ms, row_count, error, username, "
+                               "uses_us) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                               (sql, started_at, int(duration_ms), row_count, error, username, int(uses_us)))
             conn.execute("DELETE FROM query_history WHERE id NOT IN "
                          "(SELECT id FROM query_history ORDER BY id DESC LIMIT ?)", (QUERY_HISTORY_KEEP,))
             return int(cur.lastrowid)
 
-    def list_queries(self, limit: int = 50) -> List[QueryRow]:
+    def list_queries(self, limit: int, *, include_us: bool) -> List[QueryRow]:
+        """The newest queries; without include_us, the newest that have nothing to do with the US."""
+        where = "" if include_us else "WHERE uses_us = 0 "
         with self._conn() as conn:
-            rows = conn.execute("SELECT * FROM query_history ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-        return [QueryRow(**dict(r)) for r in rows]
+            rows = conn.execute(f"SELECT * FROM query_history {where}ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [QueryRow(**{**dict(r), "uses_us": bool(r["uses_us"])}) for r in rows]
 
     # ---------------------------------------------------------------- users
     def insert_user(

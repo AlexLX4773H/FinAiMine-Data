@@ -5,7 +5,7 @@ Read-only storage browser helpers for the shared Delta warehouse and notebooks f
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import List, Mapping, Optional
+from typing import Callable, List, Mapping, Optional
 
 from workspace import catalog
 
@@ -114,11 +114,17 @@ def list_directory(
     *,
     root_label: str = "root",
     table_paths: Optional[Mapping[str, str]] = None,
+    hidden: Optional[Callable[[Path, str], bool]] = None,
 ) -> DirectoryListing:
-    """List folders and files under `root / rel` (folders first, then files)."""
+    """List folders and files under `root / rel` (folders first, then files).
+
+    `hidden` gets a path and its name below root. What it hides isn't listed or counted, and can't be opened.
+    """
     target = resolve_storage_path(root, rel)
     root_real = Path(root).resolve()
     clean_rel = "" if target == root_real else target.relative_to(root_real).as_posix()
+    if hidden is not None and clean_rel and hidden(target, clean_rel):
+        raise StorageError(f"folder not found: {rel.strip('/')}")
 
     breadcrumbs = [Breadcrumb("", root_label)]
     if clean_rel:
@@ -141,6 +147,8 @@ def list_directory(
         if child.name.startswith(".") or child.is_symlink():
             continue
         child_rel = f"{clean_rel}/{child.name}" if clean_rel else child.name
+        if hidden is not None and hidden(child, child_rel):
+            continue
         try:
             stat = child.stat()
         except OSError:

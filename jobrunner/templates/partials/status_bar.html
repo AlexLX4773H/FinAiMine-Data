@@ -5,4 +5,4 @@
 {% endif %}
 {% include "partials/sql_status.html" %}
 <span class="pill">Queue {{ queue_length }}</span>
-{% if running %}<a class="pill pill-run" href="/runs/{{ running_id }}">⟳ {{ running }}</a>{% endif %}
+{% if running and running_id %}<a class="pill pill-run" href="/runs/{{ running_id }}">⟳ {{ running }}</a>{% elif running %}<span class="pill">⟳ {{ running }}</span>{% endif %}

@@ -11,7 +11,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import nbformat
 
@@ -47,6 +47,11 @@ def resolve_notebook(root: Path, rel: str, must_exist: bool = True) -> Path:
     The real path of `rel` (forward slashes, relative to root). It must end in .ipynb, have no "..",
     drive, hidden or absolute part, and its resolved path (symlinks followed) must stay inside root.
     """
+    return notebook_below(Path(root).resolve(), rel, must_exist)
+
+
+def notebook_below(root_real: Path, rel: str, must_exist: bool = True) -> Path:
+    """resolve_notebook for a root that is already resolved: faster for many notebooks."""
     rel = rel or ""
     if not rel or "\x00" in rel or "\\" in rel or ":" in rel:
         raise NotebookPathError(f"invalid notebook path: {rel!r}")
@@ -55,7 +60,6 @@ def resolve_notebook(root: Path, rel: str, must_exist: bool = True) -> Path:
         raise NotebookPathError(f"invalid notebook path: {rel!r}")
     if pure.suffix != ".ipynb":
         raise NotebookPathError(f"not a notebook (.ipynb): {rel!r}")
-    root_real = Path(root).resolve()
     path = root_real.joinpath(*pure.parts).resolve()
     if path == root_real or not path.is_relative_to(root_real):
         raise NotebookPathError(f"invalid notebook path: {rel!r}")
@@ -140,8 +144,8 @@ def tree(root: Path) -> Folder:
     return walk(root, "") if root.is_dir() else Folder(rel="", name="")
 
 
-def all_folders(root: Path) -> List[str]:
-    """"" and every visible folder below it, in tree order."""
+def folder_names(top: Folder) -> List[str]:
+    """"" and every folder below it, in tree order."""
     out: List[str] = []
 
     def walk(folder: Folder) -> None:
@@ -149,7 +153,7 @@ def all_folders(root: Path) -> List[str]:
         for child in folder.folders:
             walk(child)
 
-    walk(tree(root))
+    walk(top)
     return out
 
 
@@ -271,14 +275,16 @@ def save_imported_notebook(
     return rel
 
 
-def export_zip_bytes(root: Path, folder_rel: str = "") -> bytes:
-    """Create an in-memory .zip containing every visible .ipynb under folder_rel."""
+def export_zip_bytes(root: Path, folder_rel: str = "", keep: Optional[Callable[[Path], bool]] = None) -> bytes:
+    """Create an in-memory .zip containing every visible .ipynb under folder_rel that `keep` (if given) accepts."""
     folder = resolve_folder(root, folder_rel)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for rel in list_notebooks(folder):
             src = (folder / rel).resolve()
             if src.is_symlink() or not src.is_relative_to(folder):
+                continue
+            if keep is not None and not keep(src):
                 continue
             zf.write(src, arcname=rel)
     return buf.getvalue()

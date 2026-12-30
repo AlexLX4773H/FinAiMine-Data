@@ -426,7 +426,7 @@ def test_only_the_owner_or_the_admin_cancels_a_query(client_as, app, fake_sql, l
 
 
 def test_sql_history_shows_the_user(client_as, db):
-    db.add_query("SELECT 1", "2026-12-06T10:00:00+00:00", 5, 1, None, username="reader1<b>")
-    db.add_query("SELECT 2", "2026-12-06T10:01:00+00:00", 5, 1, None)
+    db.add_query("SELECT 1", "2026-12-06T10:00:00+00:00", 5, 1, None, username="reader1<b>", uses_us=False)
+    db.add_query("SELECT 2", "2026-12-06T10:01:00+00:00", 5, 1, None, uses_us=False)
     page = client_as("reader").get("/sql/history").text
     assert "reader1&lt;b&gt;" in page and "reader1<b>" not in page

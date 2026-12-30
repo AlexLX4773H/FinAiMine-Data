@@ -25,6 +25,8 @@ from jupyter_client.manager import AsyncKernelManager
 from jobrunner.config import Settings
 from jobrunner.db import Db
 from jobrunner.hardening import child_env
+from jobrunner.users import US_ACCESS_DENIED_MSG
+from workspace.catalog import US_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +34,8 @@ READ_ONLY_MESSAGE = ("Only queries that read data run here (SELECT, WITH, SHOW, 
                      "To change data, use a notebook.")
 BLOCKED_MESSAGE = "This SQL feature isn't allowed in the SQL editor. Use a notebook."
 DEAD_MESSAGE = "The SQL engine stopped unexpectedly. Run the query again to restart it."
+NOT_FOUND_MESSAGE = "This table or view wasn't found. Check its name and database."
+FAILED_MESSAGE = "The query failed."
 RESULT_MIME = "application/vnd.finaimine.result+json"
 MAX_STATEMENTS = 20
 RESULTS_KEPT = 20
@@ -76,6 +80,10 @@ class ReadOnlyError(ValueError):
 
 class BlockedFeatureError(ReadOnlyError):
     pass
+
+
+class UsNotAllowed(ValueError):
+    """The query names something of the US, for an account that may not see it."""
 
 
 class EngineBusy(Exception):
@@ -142,6 +150,58 @@ def _scan(sql: str) -> List[tuple]:
     return [p for p in pieces if p[0]]
 
 
+_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([01][0-7]{2})|(.))", re.DOTALL)
+_STRINGS_SIDE_BY_SIDE = re.compile("\x00\\s*\x00")
+
+
+def _unescape(match: re.Match) -> str:
+    short, long, octal, plain = match.groups()
+    if plain is not None:
+        if plain in "0bnrtZ":  # a control character: it ends a word like a space does
+            return " "
+        return "\\" + plain if plain in "%_" else plain  # Spark keeps the backslash before these two
+    code = int(octal, 8) if octal else int(short or long, 16)
+    return chr(code) if code <= 0x10FFFF else ""
+
+
+def _as_spark_reads(statement: str) -> str:
+    """A statement without comments, as Spark takes it: escapes in strings replaced, 'a' 'b' joined to 'ab'."""
+    out: List[str] = []
+    i, n = 0, len(statement)
+    while i < n:
+        c = statement[i]
+        if c not in "'\"":
+            end = i + 1
+            if c == "`":
+                end = statement.find("`", i + 1) + 1 or n
+            out.append(statement[i:end].replace("\x00", " "))
+            i = end
+            continue
+        raw = bool(out) and out[-1] in ("r", "R") and (len(out) < 2 or not _is_word_char(out[-2][-1:] or " "))
+        j = i + 1
+        while j < n and statement[j] != c:
+            j += 2 if statement[j] == "\\" and not raw else 1
+        content = statement[i + 1:j]
+        if raw:
+            out.pop()
+        out.append("\x00" + (content if raw else _ESCAPE.sub(_unescape, content)).replace("\x00", " ") + "\x00")
+        i = j + 1
+    return _STRINGS_SIDE_BY_SIDE.sub("", "".join(out))
+
+
+def names_us(sql: str) -> bool:
+    """Does the query name anything of the US (us_gold, us_backup …), outside comments, however it is written?"""
+    return any(US_NAME.search(text) or US_NAME.search(_as_spark_reads(text)) for text, _, _ in _scan(sql))
+
+
+def check_query(sql: str, allow_us: bool) -> List[str]:
+    """check_read_only, and UsNotAllowed for a query that names the US when the account may not see it."""
+    statements = check_read_only(sql)
+    if not allow_us and names_us(sql):
+        raise UsNotAllowed(US_ACCESS_DENIED_MSG)
+    return statements
+
+
 def split_statements(sql: str) -> List[str]:
     """The statements in `sql`, without comments, split on ; outside quotes; empty ones dropped."""
     return [text for text, _, _ in _scan(sql)]
@@ -188,6 +248,9 @@ class QueryResult:
     truncated: bool = False
     error: Optional[str] = None
     username: Optional[str] = None  # who submitted it
+    # It names or read something of the US. Set before the rows and the error are, and the last field: whoever copies a
+    # result while it is being filled in never gets US rows without it.
+    uses_us: bool = False
 
     @property
     def finished(self) -> bool:
@@ -249,7 +312,7 @@ class JupyterKernel:
                 payload = content["data"][RESULT_MIME]
             elif kind == "error":
                 evalue = content.get("evalue", "")
-                error = evalue if evalue == BLOCKED_MESSAGE else f"{content.get('ename', 'Error')}: {evalue}"
+                error = evalue if evalue in (BLOCKED_MESSAGE, US_ACCESS_DENIED_MSG) else f"{content.get('ename', 'Error')}: {evalue}"
             elif kind == "status" and content.get("execution_state") == "idle":
                 break
         await self._drain_reply(msg_id)
@@ -281,6 +344,13 @@ class JupyterKernel:
 
 
 # ---------------------------------------------------------------- the engine
+
+def _error_for(error: str, allow_us: bool) -> str:
+    """Spark's errors can name US tables ("Did you mean [us_gold.prices]"); without the right, a plain text instead."""
+    if allow_us or not US_NAME.search(error):
+        return error
+    return NOT_FOUND_MESSAGE if "NOT_FOUND" in error else FAILED_MESSAGE
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -315,22 +385,25 @@ class SqlEngine:
     def get(self, qid: str) -> Optional[QueryResult]:
         return self._results.get(qid)
 
-    async def submit(self, sql: str, limit: int, username: Optional[str] = None) -> str:
-        statements = check_read_only(sql)
+    async def submit(self, sql: str, limit: int, username: Optional[str], allow_us: bool) -> str:
+        """Start a query and return its id. `allow_us`: may this account see US stocks (users.sees_us)?"""
+        statements = check_query(sql, allow_us)
         if self._current is not None:
             raise EngineBusy("A query is already running.")
         limit = max(1, min(int(limit), self.settings.sql_max_rows))
         qid = uuid.uuid4().hex[:12]
         needs_start = self._kernel is None or not self._kernel.is_alive()
         result = QueryResult(id=qid, sql=sql.strip(), status="starting" if needs_start else "running",
-                             started_at=_now_iso(), username=username)
+                             started_at=_now_iso(), username=username,
+                             # Comments count here: the history shows them to everybody who may see the query.
+                             uses_us=allow_us and (names_us(sql) or bool(US_NAME.search(sql))))
         self._results[qid] = result
         while len(self._results) > RESULTS_KEPT:
             self._results.popitem(last=False)
         self._current = qid
         self._starting = needs_start
         self.last_used = time.monotonic()
-        self._task = asyncio.create_task(self._run(result, ";\n".join(statements), limit))
+        self._task = asyncio.create_task(self._run(result, ";\n".join(statements), limit, allow_us))
         return qid
 
     async def cancel(self, qid: str) -> bool:
@@ -387,7 +460,12 @@ class SqlEngine:
         await kernel.start()
         await kernel.execute("from workspace.sql_kernel import warm_up\nwarm_up()", WARM_UP_TIMEOUT_S)
 
-    async def _run(self, result: QueryResult, sql: str, limit: int) -> None:
+    @staticmethod
+    def _fail(result: QueryResult, error: str, allow_us: bool, status: str = "error") -> None:
+        result.uses_us = result.uses_us or (allow_us and bool(US_NAME.search(error)))
+        result.status, result.error = status, _error_for(error, allow_us)
+
+    async def _run(self, result: QueryResult, sql: str, limit: int, allow_us: bool) -> None:
         began = time.monotonic()
         try:
             if self._starting:
@@ -405,16 +483,16 @@ class SqlEngine:
                 return
             result.status = "running"
             began = time.monotonic()
-            code = f"from workspace.sql_kernel import run as _fm_run\n_fm_run({sql!r}, {limit}, {result.id!r})"
-            await self._execute(result, code)
+            code = f"from workspace.sql_kernel import run as _fm_run\n_fm_run({sql!r}, {limit}, {result.id!r}, {allow_us!r})"
+            await self._execute(result, code, allow_us)
         except KernelError as e:
-            result.status, result.error = "error", str(e)
+            self._fail(result, str(e), allow_us)
         except asyncio.CancelledError:
-            result.status, result.error = "cancelled", "The app stopped."
+            self._fail(result, "The app stopped.", allow_us, "cancelled")
             raise
         except Exception as e:  # never leave a query "running" forever
             logger.exception("SQL query %s failed", result.id)
-            result.status, result.error = "error", f"{type(e).__name__}: {e}"
+            self._fail(result, f"{type(e).__name__}: {e}", allow_us)
         finally:
             result.duration_ms = int((time.monotonic() - began) * 1000)
             self._cancel_requested.discard(result.id)
@@ -423,7 +501,7 @@ class SqlEngine:
             self.last_used = time.monotonic()
             self._record(result)
 
-    async def _execute(self, result: QueryResult, code: str) -> None:
+    async def _execute(self, result: QueryResult, code: str, allow_us: bool) -> None:
         kernel = self._kernel
         timeout = self.settings.sql_timeout_s
         try:
@@ -439,9 +517,10 @@ class SqlEngine:
             elif result.id in self._cancel_requested:
                 result.status, result.error = "cancelled", None
             else:
-                result.status, result.error = "error", str(e)
+                self._fail(result, str(e), allow_us)
             return
         payload = payload or {}
+        result.uses_us = result.uses_us or payload.get("uses_us") is not False  # an answer that doesn't say counts as US
         result.columns = [str(c) for c in payload.get("columns", [])]
         result.types = [str(t) for t in payload.get("types", [])]
         result.rows = [[None if v is None else str(v) for v in row] for row in payload.get("rows", [])]
@@ -452,6 +531,7 @@ class SqlEngine:
         error = "Cancelled." if result.status == "cancelled" else result.error
         rows = len(result.rows) if result.status == "done" else None
         try:
-            self.db.add_query(result.sql, result.started_at, result.duration_ms or 0, rows, error, result.username)
+            self.db.add_query(result.sql, result.started_at, result.duration_ms or 0, rows, error, result.username,
+                              uses_us=result.uses_us)
         except Exception:
             logger.warning("Could not record the query in the history", exc_info=True)

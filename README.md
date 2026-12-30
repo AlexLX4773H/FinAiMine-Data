@@ -159,7 +159,7 @@ Each role includes everything the one before it can do:
 | Role | Can do |
 |---|---|
 | **Viewer** | Use the dashboard, save preferences and watchlists, search and request tracking, and use the dashboard assistant (no workspace, JupyterLab or API tokens; predictions off by default) |
-| **Reader** | View every page except Users, run read-only SQL and see predictions |
+| **Reader** | View every page except Users, run read-only SQL and see predictions, for Indian stocks only: tables, jobs, runs, notebooks and wiki entries about US stocks stay hidden |
 | **Writer** | Run and cancel jobs, pipelines and notebooks |
 | **Contributor** | Edit config, schedules, pipelines and notebooks, open JupyterLab and review tracking requests (trusted role — can read and change container state files such as `jobrunner.db` and `accounts_delta`, for example an account's password hash, though it lacks the portfolio key) |
 | **Admin** | Manage users, access requests and API tokens |

@@ -5,6 +5,7 @@ The name comes from the TABLE_PATHS key, split at the first underscore. Nothing 
 pyspark at module level, so the web app can use the naming functions.
 """
 
+import re
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Set, Tuple
 
@@ -13,6 +14,9 @@ from config.markets import IN, MARKETS, US, Market
 LAYERS: Tuple[str, ...] = ("bronze", "silver", "gold")
 BACKUP_LAYER = "backup"
 TRACKING_KEY = "operations_tracking_requests"
+# A word that starts with us_: every database, table and job of the US has such a name. The one rule for it, also for
+# SQL (jobrunner/sql_engine.py) and notebooks (jobrunner/us_access.py). `previous_close` and `status_us` don't match.
+US_NAME = re.compile(rf"(?<![a-z0-9]){US.db_prefix}", re.IGNORECASE)
 
 
 def workspace_paths() -> Dict[str, str]:

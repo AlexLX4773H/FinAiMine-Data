@@ -7,15 +7,18 @@ import csv
 import io
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse, Response
 
 from jobrunner.pages import Web
 from jobrunner.sql_engine import EngineBusy, QueryResult
 from jobrunner.tables import table_schema
+from jobrunner.workspace_view import WorkspaceView
 from workspace import catalog
 
 HISTORY_SHOWN = 50
@@ -49,10 +52,10 @@ def _identifier(name: str) -> str:
     return name if _PLAIN_NAME.match(name) else "`" + name.replace("`", "``") + "`"
 
 
-def table_tree() -> list:
+def table_tree(tables: Mapping[str, str]) -> list:
     """Layers → tables that exist → columns, for the editor's side panel."""
     layers = {layer: [] for layer in (*catalog.LAYERS, catalog.BACKUP_LAYER, "operations")}
-    for key, path in catalog.workspace_paths().items():
+    for key, path in tables.items():
         try:
             layer, name = catalog.layer_of(key), catalog.sql_name(key)
         except ValueError:
@@ -77,10 +80,15 @@ def register(app: FastAPI, web: Web) -> None:
             response.headers["HX-Trigger"] = "sqlDone"  # the history list reloads
         return response
 
+    def submitted(request: Request, view: WorkspaceView, qid: str):
+        result = view.query_result(qid)
+        return PlainTextResponse(GONE, status_code=404) if result is None else result_response(request, result)
+
     @app.get("/sql", dependencies=web.need("reader"))
     def sql_page(request: Request, q: str = ""):
-        return web.render(request, "sql.html", active="/sql", layers=table_tree(), q=q,
-                          limit=web.settings.sql_max_rows, history=web.db.list_queries(HISTORY_SHOWN),
+        view = web.view(request)
+        return web.render(request, "sql.html", active="/sql", layers=table_tree(view.tables()), q=q,
+                          limit=web.settings.sql_max_rows, history=view.queries(HISTORY_SHOWN),
                           history_shown=HISTORY_SHOWN, sql_state=engine.state)
 
     @app.post("/sql/run", dependencies=web.need("reader", csrf=True))
@@ -91,17 +99,18 @@ def register(app: FastAPI, web: Web) -> None:
             limit = int(raw_limit) if raw_limit else web.settings.sql_max_rows
         except ValueError:
             return PlainTextResponse("Limit must be a whole number.", status_code=400)
+        view = await run_in_threadpool(web.view, request)
         try:
-            qid = await engine.submit(str(form.get("sql", "")), limit, request.state.user.name)
+            qid = await engine.submit(str(form.get("sql", "")), limit, request.state.user.name, view.sees_us)
         except EngineBusy as e:
             return PlainTextResponse(str(e), status_code=409)
         except ValueError as e:  # the read-only guard, "Nothing to run.", too many statements
             return PlainTextResponse(str(e), status_code=400)
-        return result_response(request, engine.get(qid))
+        return submitted(request, view, qid)
 
     @app.get("/sql/results/{qid}.csv", dependencies=web.need("reader"))
-    def sql_csv(qid: str):
-        result = engine.get(qid)
+    def sql_csv(request: Request, qid: str):
+        result = web.view(request).query_result(qid)
         if result is None:
             return PlainTextResponse(GONE, status_code=404)
         if not result.finished:
@@ -115,14 +124,12 @@ def register(app: FastAPI, web: Web) -> None:
 
     @app.get("/sql/results/{qid}", dependencies=web.need("reader"))
     def sql_result(request: Request, qid: str):
-        result = engine.get(qid)
-        if result is None:
-            return PlainTextResponse(GONE, status_code=404)
-        return result_response(request, result)
+        return submitted(request, web.view(request), qid)
 
     @app.post("/sql/cancel/{qid}", dependencies=web.need("reader", csrf=True))
     async def sql_cancel(request: Request, qid: str):
-        result = engine.get(qid)
+        view = await run_in_threadpool(web.view, request)
+        result = view.query_result(qid)
         if result is None:
             return PlainTextResponse(GONE, status_code=404)
         user = request.state.user
@@ -130,11 +137,11 @@ def register(app: FastAPI, web: Web) -> None:
             headers = {"HX-Trigger": json.dumps({"showToast": NOT_YOURS})} if request.headers.get("HX-Request") else {}
             return PlainTextResponse(NOT_YOURS, status_code=403, headers=headers)
         await engine.cancel(qid)
-        return result_response(request, engine.get(qid))
+        return submitted(request, view, qid)
 
     @app.get("/sql/history", dependencies=web.need("reader"))
     def sql_history(request: Request):
-        return web.render(request, "partials/sql_history.html", history=web.db.list_queries(HISTORY_SHOWN))
+        return web.render(request, "partials/sql_history.html", history=web.view(request).queries(HISTORY_SHOWN))
 
     @app.get("/partials/sql-status", dependencies=web.need("reader"))
     def sql_status(request: Request):

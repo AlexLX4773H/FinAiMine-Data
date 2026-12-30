@@ -8,11 +8,14 @@ inside create_app.
 from dataclasses import dataclass
 from typing import Any, Callable, List, Optional
 
+from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
 from jobrunner.config import Settings
+from jobrunner.country import account_now
 from jobrunner.db import Db
-from jobrunner.users import Users
+from jobrunner.users import CurrentUser, Users
+from jobrunner.workspace_view import WorkspaceView
 
 
 @dataclass
@@ -28,3 +31,14 @@ class Web:
     sql_engine: Optional[Any] = None
     login_limiter: Optional[Any] = None
     signup_limiter: Optional[Any] = None
+
+    def view(self, request: Request) -> WorkspaceView:
+        """What this request's account may see; every list and item of a page comes from here.
+
+        A write may have waited for its form, so its account is read again: call this after the form has arrived.
+        """
+        user = request.state.user if request.method in ("GET", "HEAD") else account_now(request)
+        return self.view_of(user)
+
+    def view_of(self, user: Optional[CurrentUser]) -> WorkspaceView:
+        return WorkspaceView(user, self.db, self.settings, self.queue, self.sql_engine)

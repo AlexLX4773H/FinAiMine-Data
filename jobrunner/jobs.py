@@ -334,13 +334,6 @@ def group_jobs(specs: Sequence[JobSpec], last: Mapping[str, Any]) -> List[JobGro
 VIEWS = ("jobs", "pipelines")
 
 
-def groups_for_view(view: str, repo_dir: Path, last: Mapping[str, Any]) -> List[JobGroup]:
-    """The Jobs page shows every group but the two of pipelines; the Pipelines tab shows only those."""
-    want_pipelines = view == "pipelines"
-    specs = [s for s in available_jobs(repo_dir) if s.is_pipeline == want_pipelines]
-    return group_jobs(specs, last)
-
-
 def validate_params(job_id: str, params: Mapping[str, str]) -> Dict[str, str]:
     """Normalised params for job_id. Raises ValueError for anything unexpected."""
     spec = JOBS.get(job_id)

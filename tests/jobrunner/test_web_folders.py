@@ -3,8 +3,8 @@
 import pandas as pd
 from deltalake import write_deltalake
 
+from jobrunner import workspace_view
 from jobrunner.db import RunRow
-from jobrunner.pages import catalog
 from jobrunner.tables import fmt_size, table_infos
 
 
@@ -57,7 +57,7 @@ def test_tables_page_groups_tables_by_layer(logged_in):
 def test_tables_page_shows_the_size_of_each_layer(logged_in, tmp_path, monkeypatch):
     path = str(tmp_path / "t")
     write_deltalake(path, pd.DataFrame({"a": range(50_000)}))
-    monkeypatch.setattr(catalog, "_all_table_paths",
+    monkeypatch.setattr(workspace_view, "workspace_paths",
                         lambda: {"bronze_prices": path, "bronze_news": path, "silver_prices": str(tmp_path / "no")})
     size = table_infos({"t": path})[0].size_mb
     page = logged_in.get("/tables").text

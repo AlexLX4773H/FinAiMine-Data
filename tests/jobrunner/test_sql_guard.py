@@ -4,8 +4,9 @@ import re
 
 import pytest
 
-from jobrunner.sql_engine import (BLOCKED_MESSAGE, READ_ONLY_MESSAGE, BlockedFeatureError, ReadOnlyError,
-                                  check_read_only, split_statements)
+from jobrunner.sql_engine import (BLOCKED_MESSAGE, READ_ONLY_MESSAGE, BlockedFeatureError, ReadOnlyError, UsNotAllowed,
+                                  check_query, check_read_only, split_statements)
+from jobrunner.users import US_ACCESS_DENIED_MSG
 
 
 @pytest.mark.parametrize("sql, n", [
@@ -132,3 +133,74 @@ def test_ordinary_queries_still_pass(sql):
 def test_blocked_message_is_the_w2_sentence_and_a_read_only_error():
     assert BLOCKED_MESSAGE == "This SQL feature isn't allowed in the SQL editor. Use a notebook."
     assert issubclass(BlockedFeatureError, ReadOnlyError)
+
+
+# ------------------------------------------------------------------ US stocks need their own right
+@pytest.mark.parametrize("sql", [
+    "SELECT * FROM us_gold.prices",
+    "SELECT * FROM US_Gold.prices",
+    "SELECT * FROM `us_gold`.`prices`",
+    "SELECT * FROM `us_gold`/* c */./* c */`prices`",
+    "SELECT * FROM us_gold /* the US */ . prices",
+    "SELECT * FROM us_gold--\n.prices",
+    "SELECT * FROM spark_catalog.us_gold.prices",
+    "WITH a AS (SELECT * FROM us_gold.prices) SELECT 1",
+    "SELECT * FROM gold.prices WHERE EXISTS (SELECT 1 FROM us_gold.prices)",
+    "SELECT * FROM gold.prices g JOIN us_gold.prices u ON g.date = u.date",
+    "SELECT * FROM table_changes('us_gold.prices', 0)",
+    'SELECT * FROM table_changes("us_gold.prices", 0)',
+    r"SELECT * FROM table_changes('\u0075s_gold.prices', 0)",
+    r"SELECT * FROM table_changes('\U00000075s_gold.prices', 0)",
+    r"SELECT * FROM table_changes('\165s_gold.prices', 0)",
+    r"SELECT * FROM table_changes('\us_gold.prices', 0)",
+    r"SELECT * FROM table_changes('\u\s_gold.prices', 0)",
+    r"SELECT * FROM table_changes('\nus_gold.prices', 0)",
+    "SELECT * FROM table_changes('u' 's_gold.prices', 0)",
+    "SELECT * FROM table_changes('us' /* c */ \"_gold.prices\", 0)",
+    "SELECT * FROM table_changes('us' r'_gold.prices', 0)",
+    "SELECT * FROM table_changes(R'us_gold.prices', 0)",
+    "DESCRIBE HISTORY us_gold.prices",
+    "DESCRIBE DATABASE us_gold",
+    "EXPLAIN SELECT * FROM us_gold.prices",
+    "SHOW TABLES IN us_gold",
+    "SHOW DATABASES LIKE 'us_*'",
+    "SELECT 1 AS us_x",
+    "SELECT 1; SELECT * FROM us_backup.bronze_prices",
+])
+def test_a_us_name_is_refused_without_the_right(sql):
+    with pytest.raises(UsNotAllowed, match=re.escape(US_ACCESS_DENIED_MSG)):
+        check_query(sql, allow_us=False)
+    assert check_query(sql, allow_us=True) == check_read_only(sql)
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT * FROM gold.prices",
+    "SELECT previous_close, status_us FROM gold.prices",
+    "SELECT * FROM gold.prices -- not us_gold.prices",
+    "SELECT /* us_gold.prices */ 1",
+    r"SELECT r'\u0075s_gold'",  # a raw string keeps its backslash
+    r"SELECT '\\u0075s_gold'",
+    "SELECT 'us', '_gold'",
+    "SELECT * FROM table_changes('gold.prices', 0)",
+    "SHOW DATABASES LIKE 'u*'",
+    "SELECT * FROM gold.prices VERSION AS OF 0",
+])
+def test_an_indian_query_passes_without_the_right(sql):
+    assert check_query(sql, allow_us=False) == check_read_only(sql)
+
+
+def test_a_comment_inside_a_name_does_not_hide_it():
+    with pytest.raises(UsNotAllowed):  # two words for Spark, but the first one still starts with us_
+        check_query("SELECT * FROM us_/**/gold.prices", allow_us=False)
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT * FROM IDENTIFIER('us' || '_gold.prices')",
+    "DESCRIBE IDENTIFIER('us' || '_gold.prices')",
+    "SHOW TABLES IN IDENTIFIER('us' || '_gold')",
+    "DESCRIBE HISTORY IDENTIFIER('us' || '_gold.prices')",
+])
+@pytest.mark.parametrize("allow_us", [True, False])
+def test_names_built_while_running_stay_refused_for_everyone(sql, allow_us):
+    with pytest.raises(BlockedFeatureError):
+        check_query(sql, allow_us=allow_us)

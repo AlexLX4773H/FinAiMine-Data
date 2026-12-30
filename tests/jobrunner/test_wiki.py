@@ -63,9 +63,11 @@ def test_ui_session_can_load_wiki_metadata_without_workspace_cookie(client, sett
 
 def test_wiki_has_explicit_flow_and_uses_live_schema(client_as):
     write_deltalake(cfg.TABLE_PATHS["gold_stock_features"], pa.table({"custom_beta": [1.0]}))
-    client = client_as("reader")
+    client = client_as("writer")
     entries = _payload(client)
     assert {entry["key"] for entry in entries.values() if entry["kind"] == "table"} == set(workspace_paths())
+    assert {entry["key"] for entry in _payload(client_as("reader")).values() if entry["kind"] == "table"} == {
+        key for key in workspace_paths() if not key.startswith("us_")}
     features = entries["table:gold_stock_features"]
     assert features["schema_status"] == "Live Delta schema"
     assert [(c["name"], c["type"]) for c in features["columns"]] == [("custom_beta", "DOUBLE")]

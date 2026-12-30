@@ -9,8 +9,9 @@ import pytest
 
 from config import settings as cfg
 from config.markets import US
-from jobrunner import wiki
+from jobrunner import us_access, wiki
 from jobrunner.db import StepRow
+from jobrunner.us_access import UsRules
 from workspace.catalog import workspace_paths
 
 FORBIDDEN_US_WORDS = re.compile(
@@ -56,7 +57,7 @@ def _all_us_table_keys():
 
 
 def test_every_entry_has_valid_market_and_unknown_fails_closed(client_as):
-    entries, _ = _payload(client_as("reader"))
+    entries, _ = _payload(client_as("writer"))
     for entry in entries:
         assert entry["market"] in ("in", "us", "both"), entry["id"]
     by_id = _by_id(entries)
@@ -69,7 +70,7 @@ def test_every_entry_has_valid_market_and_unknown_fails_closed(client_as):
 
 
 def test_all_us_tables_sources_jobs_and_models_have_real_entries(client_as):
-    entries, _ = _payload(client_as("reader"))
+    entries, _ = _payload(client_as("writer"))
     by_id = _by_id(entries)
 
     # All 25 active US tables + their 24 backup mirrors
@@ -122,7 +123,7 @@ def test_all_us_tables_sources_jobs_and_models_have_real_entries(client_as):
 
 
 def test_us_wording_rules_and_no_email_addresses(client_as):
-    entries, _ = _payload(client_as("reader"))
+    entries, _ = _payload(client_as("writer"))
     fx_entries = {
         "table:us_bronze_fx_rates", "table:us_silver_fx_rates",
         "table:us_backup_bronze_fx_rates", "table:us_backup_silver_fx_rates",
@@ -160,7 +161,7 @@ def test_what_cannot_be_placed_counts_as_the_us(entry_id, market):
 
 
 def test_indian_and_shared_entries_name_nothing_of_the_us(client_as):
-    entries, _ = _payload(client_as("reader"))
+    entries, _ = _payload(client_as("writer"))
     named = re.compile(r"(?<![a-z0-9])us_|\^GSPC|S&P 500|SEC EDGAR|New York", re.IGNORECASE)
     for entry in entries:
         if entry["market"] != "us":
@@ -176,7 +177,7 @@ def test_country_links_never_cross_and_us_prices_links_to_us_jobs(client_as, db,
     ])
     mixed_sid = db.insert_schedule("Mixed daily", f"pipeline:{mixed_pid}", "0 7 * * *", {})
 
-    entries, _ = _payload(client_as("reader"))
+    entries, _ = _payload(client_as("writer"))
     by_id = _by_id(entries)
 
     assert by_id[f"pipeline:{mixed_pid}"]["market"] == "us"
@@ -213,7 +214,7 @@ def test_notebook_scanner_recognizes_us_tables_without_confusing_india(settings,
         ],
     }), encoding="utf-8")
 
-    entries, _ = _payload(client_as("reader"))
+    entries, _ = _payload(client_as("writer"))
     nb = _by_id(entries)[f"notebook:{rel}"]
     assert nb["market"] == "us"
     reads = {l["id"] for l in nb["links"].get("Reads tables", [])}
@@ -224,7 +225,7 @@ def test_notebook_scanner_recognizes_us_tables_without_confusing_india(settings,
 
 
 def test_wiki_country_filter_works_without_js_and_labels_us(client_as):
-    c = client_as("reader")
+    c = client_as("writer")
     all_page = c.get("/wiki")
     assert all_page.status_code == 200
     assert 'name="country"' in all_page.text
@@ -252,10 +253,10 @@ def test_wiki_country_filter_works_without_js_and_labels_us(client_as):
     assert "Spark smoke test" in us_jobs.text
 
 
-def _market_of_notebook(settings, source, **extra):
+def _market_of_notebook(db, settings, source, **extra):
     path = settings.notebooks_dir / "n.ipynb"
     path.write_text(json.dumps({"cells": [{"cell_type": "code", "source": source, **extra}]}), encoding="utf-8")
-    return wiki._inspect_notebook(path, set(workspace_paths()))[3]
+    return UsRules(db, settings).notebook("n.ipynb")
 
 
 @pytest.mark.parametrize("source", [
@@ -266,20 +267,20 @@ def _market_of_notebook(settings, source, **extra):
     "%%sql\nSELECT * FROM `US_GOLD`.`PREDICTIONS`", "%%sql\nUSE us_gold", "SELECT * FROM spark_catalog.us_gold.x",
     'os.environ["MARKET"] = "US"', "requests.get('http://localhost/api/stocks?market=us')", "get(market='us')",
     "# reads us_silver.news"])
-def test_a_notebook_that_names_anything_of_the_us_is_a_us_notebook(settings, source):
-    assert _market_of_notebook(settings, source) == "us"
+def test_a_notebook_that_names_anything_of_the_us_is_a_us_notebook(db, settings, source):
+    assert _market_of_notebook(db, settings, source) == "us"
 
 
-def test_other_notebooks_keep_their_country(settings):
-    assert _market_of_notebook(settings, "spark.table('gold.predictions')") == "in"
-    assert _market_of_notebook(settings, "status_us_x = 1\nprint('market used')") == "us"  # rather once too often
-    assert _market_of_notebook(settings, "status_code = 1  # focus_group, market used") == "both"
-    assert _market_of_notebook(settings, "1 + 1", outputs=[{"data": {"text/plain": ["us_gold.x"]}}]) == "us"
+def test_other_notebooks_keep_their_country(db, settings):
+    assert _market_of_notebook(db, settings, "spark.table('gold.predictions')") == "in"
+    assert _market_of_notebook(db, settings, "status_us_x = 1\nprint('market used')") == "us"  # rather once too often
+    assert _market_of_notebook(db, settings, "status_code = 1  # focus_group, market used") == "both"
+    assert _market_of_notebook(db, settings, "1 + 1", outputs=[{"data": {"text/plain": ["us_gold.x"]}}]) == "us"
 
 
 def test_a_notebook_that_cannot_be_read_and_what_runs_it_count_as_the_us(client_as, db, settings, monkeypatch):
     (settings.notebooks_dir / "broken.ipynb").write_text("{", encoding="utf-8")
-    monkeypatch.setattr(wiki, "_NOTEBOOK_SCAN_LIMIT", 200)
+    monkeypatch.setattr(us_access, "NOTEBOOK_SCAN_LIMIT", 200)
     (settings.notebooks_dir / "large.ipynb").write_text(json.dumps({"cells": [], "x": "y" * 300}), encoding="utf-8")
     broken = db.save_pipeline(None, "Broken", "", [StepRow("notebook", "broken.ipynb", {}, 5)])
     gone = db.save_pipeline(None, "Gone", "", [StepRow("notebook", "gone.ipynb", {}, 5)])
@@ -289,7 +290,7 @@ def test_a_notebook_that_cannot_be_read_and_what_runs_it_count_as_the_us(client_
                                                    StepRow("notebook", "gone.ipynb", {}, 5)])
     schedules = {target: db.insert_schedule(f"s {target}", target, "0 7 * * *", {})
                  for target in ("us_gone", "gone", "pipeline:99", "notebook:broken.ipynb", "ingest_prices")}
-    by_id = _by_id(_payload(client_as("reader"))[0])
+    by_id = _by_id(_payload(client_as("writer"))[0])
     assert by_id["notebook:broken.ipynb"]["market"] == by_id["notebook:large.ipynb"]["market"] == "us"
     assert [by_id[f"pipeline:{p}"]["market"] for p in (broken, gone, named, indian)] == ["us", "us", "us", "in"]
     assert {t: by_id[f"schedule:{s}"]["market"] for t, s in schedules.items()} == {
@@ -297,7 +298,7 @@ def test_a_notebook_that_cannot_be_read_and_what_runs_it_count_as_the_us(client_
 
 
 def test_wiki_api_size_and_speed(client_as):
-    client, times = client_as("reader"), []
+    client, times = client_as("writer"), []
     for _ in range(3):  # the fastest of three: another program may take the processor for a moment
         started = time.perf_counter()
         entries, raw = _payload(client)

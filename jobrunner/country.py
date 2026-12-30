@@ -139,19 +139,21 @@ def countries_for(request: Request, today: Any) -> list[Country]:
 
 
 # ------------------------------------------------------------------ the check on the way out
-def _refusal(request: Request) -> tuple[int, str] | None:
-    """Why this request's account may not have a US answer now, read afresh; None when it still may."""
+def account_now(request: Request) -> CurrentUser | None:
+    """The account of this request's sign-in or token, read afresh; None when that no longer counts."""
     if getattr(request.state, "auth", None) == "token":
         raw = bearer_token(request)
         db = getattr(request.app.state, "db", None)
-        user = tokens.resolve(db, raw) if (raw and db is not None) else None
-        if user is None:
-            return 401, "invalid token"
-        return None if sees_us(user) else (403, US_ACCESS_DENIED_MSG)
+        return tokens.resolve(db, raw) if (raw and db is not None) else None
     scope = getattr(request.state, "session_scope", SCOPE_WORKSPACE)
-    user: CurrentUser | None = request.app.state.users.resolve_readonly(session_for_scope(request, scope), scope=scope)
+    return request.app.state.users.resolve_readonly(session_for_scope(request, scope), scope=scope)
+
+
+def _refusal(request: Request) -> tuple[int, str] | None:
+    """Why this request's account may not have a US answer now, read afresh; None when it still may."""
+    user = account_now(request)
     if user is None:
-        return 401, "login required"
+        return 401, "invalid token" if getattr(request.state, "auth", None) == "token" else "login required"
     return None if sees_us(user) else (403, US_ACCESS_DENIED_MSG)
 
 

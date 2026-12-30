@@ -30,7 +30,7 @@ def post(client, url, data=None, **headers):
 
 
 def test_sql_page_has_tree_editor_and_history(logged_in, db, one_table):
-    db.add_query("SELECT '<old>'", "2026-12-06T09:00:00+00:00", 12, 1, None)
+    db.add_query("SELECT '<old>'", "2026-12-06T09:00:00+00:00", 12, 1, None, uses_us=False)
     page = logged_in.get("/sql", params={"q": "SELECT 2 <x>"}).text
     assert 'id="sql-editor"' in page and "SELECT 2 &lt;x&gt;</textarea>" in page
     assert 'data-folder="sql:bronze"' in page and 'data-insert="bronze.t"' in page
@@ -123,7 +123,7 @@ def test_cancel(logged_in, fake_sql):
 
 
 def test_history_partial(logged_in, db):
-    db.add_query("SELECT * FROM gold.x", "2026-12-06T09:00:00+00:00", 1500, None, "AnalysisException: no x")
+    db.add_query("SELECT * FROM gold.x", "2026-12-06T09:00:00+00:00", 1500, None, "AnalysisException: no x", uses_us=False)
     page = logged_in.get("/sql/history").text
     assert "SELECT * FROM gold.x" in page and "AnalysisException: no x" in page
     assert 'data-load-sql="SELECT * FROM gold.x"' in page

@@ -4,10 +4,9 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 
-from workspace.catalog import workspace_paths
 from config import settings as cfg
 from jobrunner.pages import Web
-from jobrunner.storage import StorageError, format_size, list_directory
+from jobrunner.storage import StorageError, format_size
 
 
 def register(app: FastAPI, web: Web) -> None:
@@ -20,9 +19,8 @@ def register(app: FastAPI, web: Web) -> None:
     @app.get("/storage/warehouse", dependencies=web.need("reader"))
     def storage_warehouse(request: Request, path: str = ""):
         root = Path(cfg.DELTA_WAREHOUSE_PATH)
-        all_tables = workspace_paths()
         try:
-            listing = list_directory(root, path, root_label="delta_warehouse", table_paths=all_tables)
+            listing = web.view(request).warehouse_folder(path)
         except StorageError as e:
             raise HTTPException(status_code=404, detail=str(e)) from None
         host_path = web.settings.host_warehouse_dir or str(root)
@@ -47,7 +45,7 @@ def register(app: FastAPI, web: Web) -> None:
     def storage_notebooks(request: Request, path: str = ""):
         root = web.settings.notebooks_dir
         try:
-            listing = list_directory(root, path, root_label="notebooks")
+            listing = web.view(request).notebooks_folder(path)
         except StorageError as e:
             raise HTTPException(status_code=404, detail=str(e)) from None
         host_path = web.settings.host_notebooks_dir or str(root)

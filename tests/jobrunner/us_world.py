@@ -1,10 +1,15 @@
 """An app with both countries' data, for the tests of US stocks in the web app (``world`` is a pytest fixture)."""
 
+import html
+import io
+import itertools
 import json
 import re
+import zipfile
 from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import unquote
 
 import pandas as pd
 import pyarrow as pa
@@ -12,14 +17,17 @@ import pytest
 from deltalake import write_deltalake
 from fastapi.testclient import TestClient
 
+from config import settings as cfg
 from config.markets import IN, US
-from jobrunner import tracking
+from jobrunner import main, tracking
 from jobrunner.config import Settings
 from jobrunner.country import today_ist, today_new_york
-from jobrunner.db import Db
+from jobrunner.db import Db, RunRow, StepRow
 from jobrunner.intraday_live import IntradayLiveService
 from jobrunner.main import create_app
 from jobrunner.platform.warehouse import TABLES, Warehouse
+from jobrunner.spark_status import ClusterStatus
+from jobrunner.sql_engine import QueryResult
 from tests.jobrunner.platform_factories import (
     FUNDAMENTALS_SCHEMA,
     NEWS_SCHEMA,
@@ -144,11 +152,13 @@ def world(tmp_path, monkeypatch, fake_queue, fake_scheduler, fake_sql):
     make_config_store(config)
     make_us_config(config)
     monkeypatch.setattr(tracking, "yf", SimpleNamespace(Search=no_network))
+    (tmp_path / "notebooks").mkdir()
     settings = Settings(
         password=PASSWORD, secret_key="s" * 40, state_dir=tmp_path / "state",
         repo_dir=Path(__file__).resolve().parents[2], log_retention_days=90, lock_wait_s=600, spark_master_ui_url="",
         server_host="localhost", username="admin", dashboard_hosts=(DASH_HOST,),
-        return_origins=(f"https://{DASH_HOST}",), viewer_predictions=True)
+        return_origins=(f"https://{DASH_HOST}",), viewer_predictions=True,
+        notebooks_dir=tmp_path / "notebooks")
     database = Db(settings.db_path)
     database.init()
     quiet = datetime(2026, 12, 13, 12, tzinfo=timezone.utc)  # a Sunday
@@ -169,7 +179,8 @@ def world(tmp_path, monkeypatch, fake_queue, fake_scheduler, fake_sql):
             clients[role, public] = login(app, "admin" if role == "admin" else f"{role}1", public)
         return clients[role, public]
 
-    return SimpleNamespace(app=app, db=database, root=root, config=config, client=client, settings=settings)
+    return SimpleNamespace(app=app, db=database, root=root, config=config, client=client, settings=settings,
+                           queue=fake_queue, sql=fake_sql)
 
 
 def login(app, username: str, public: bool = False) -> TestClient:
@@ -189,3 +200,140 @@ def workspace_login(world, username: str) -> TestClient:
                   follow_redirects=False).status_code == 303
     c.csrf = CSRF_RE.search(c.get("/").text)[1]
     return c
+
+
+# ------------------------------------------------------------------ the Data workspace
+# What no answer for a Reader may contain. "US" alone counts in capitals only: every US job's title starts with it.
+US_WORDS = re.compile(r"us_|aapl|apple|s&p 500|new york|nasdaq|mixed pipeline|wall street|yankee|(?-i:\bUS\b(?! dollar))", re.I)
+SECRET = "AAPL Apple us_gold S&P 500"
+
+
+def notebook_json(*sources: str, output: str | None = None, **metadata) -> str:
+    outputs = [] if output is None else [{"output_type": "stream", "name": "stdout", "text": [output]}]
+    return json.dumps({
+        "nbformat": 4, "nbformat_minor": 5, "metadata": metadata,
+        "cells": [{"cell_type": "code", "id": f"c{i}", "metadata": {}, "execution_count": None, "source": source,
+                   "outputs": outputs} for i, source in enumerate(sources)]})
+
+
+NOTEBOOKS = {  # path: (its text, whether it is about the US)
+    "india.ipynb": (notebook_json("spark.table('gold.stock_features')"), False),
+    "plain.ipynb": (notebook_json("1 + 1", output="2"), False),
+    "Research/nifty.ipynb": (notebook_json("%%sql\nSELECT * FROM gold.predictions"), False),
+    "Yankee.ipynb": (notebook_json("spark.table('us_gold.stock_features')", output=SECRET), True),
+    "Research/Yankee output.ipynb": (notebook_json("show()", output=SECRET), True),
+    "Research/Yankee runner.ipynb": (notebook_json("%run ../Yankee.ipynb"), True),
+    "Wall Street/Yankee prices.ipynb": (notebook_json("spark.table('us_silver.prices')"), True),
+    "Yankee broken.ipynb": ("{ not json", True),
+}
+
+
+@pytest.fixture
+def workspace(world, monkeypatch, tmp_path):
+    """``world`` with everything the Data workspace shows, for both countries. ``ids`` names each item."""
+    for name, value in {
+        "DELTA_WAREHOUSE_PATH": world.root, "BACKUP_WAREHOUSE_PATH": world.root / "_backup",
+        "TABLE_PATHS": {key: str(world.root / key.replace("_", "/", 1)) for key in cfg.TABLE_PATHS},
+        "BACKUP_TABLE_PATHS": {key: str(world.root / "_backup" / key.removeprefix("backup_").replace("_", "/", 1))
+                               for key in cfg.BACKUP_TABLE_PATHS},
+    }.items():
+        monkeypatch.setattr(cfg, name, value)
+    write_deltalake(str(world.root / "_backup" / "us_bronze" / "prices"), pa.table({"ticker": ["AAPL"]}))
+    write_deltalake(str(world.root / "_backup" / "bronze" / "prices"), pa.table({"ticker": ["TCS.NS"]}))
+    monkeypatch.setattr(main, "fetch_cluster_status", lambda url: ClusterStatus(online=False))
+
+    notebooks = world.settings.notebooks_dir
+    for rel, (text, _) in NOTEBOOKS.items():
+        path = notebooks / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    db, ids = world.db, SimpleNamespace()
+    ids.indian_pipeline = db.save_pipeline(None, "Morning", "", [
+        StepRow("job", "ingest_prices", {}, 5), StepRow("notebook", "india.ipynb", {}, 5)])
+    ids.us_pipeline = db.save_pipeline(None, "Wall Street daily", "Apple first", [
+        StepRow("job", "us_ingest_prices", {}, 5)])
+    ids.mixed_pipeline = db.save_pipeline(None, "Mixed pipeline", "", [
+        StepRow("job", "ingest_news", {}, 5), StepRow("job", "us_ingest_news", {}, 5)])
+    ids.indian_schedule = db.insert_schedule("Morning run", "ingest_prices", "0 7 * * *", {})
+    ids.us_schedule = db.insert_schedule("Wall Street close", "us_pipeline_daily", "0 5 * * *", {})
+    ids.mixed_schedule = db.insert_schedule("Yankee mix", f"pipeline:{ids.mixed_pipeline}", "0 6 * * *", {})
+    ids.notebook_schedule = db.insert_schedule("Yankee notebook", "notebook:Yankee.ipynb", "0 8 * * *", {})
+
+    clock = itertools.count()
+
+    def run(job_id: str, status="SUCCEEDED", log="fetching Indian prices", output=None, **fields) -> str:
+        number = next(clock)
+        run_id = f"run{number:09d}"
+        folder = world.settings.logs_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{run_id}.log").write_text(log + "\n", encoding="utf-8")
+        if job_id.startswith("notebook:"):
+            fields["output_path"] = str(world.settings.notebook_runs_dir / f"{run_id}.ipynb")
+            if output is not None:
+                world.settings.notebook_runs_dir.mkdir(parents=True, exist_ok=True)
+                Path(fields["output_path"]).write_text(output, encoding="utf-8")
+        when = f"2026-12-09T{number // 60:02d}:{number % 60:02d}:00+00:00"
+        db.insert_run(RunRow(id=run_id, params=fields.pop("params", {}), job_id=job_id, status=status,
+                             trigger="manual", queued_at=when, started_at=when, finished_at=when,
+                             log_path=str(folder / f"{run_id}.log"), **fields))
+        return run_id
+
+    def spec(name: str, *steps: tuple[str, str]) -> dict:
+        return {"pipeline_id": 1, "name": name, "steps": [
+            {"kind": kind, "target": target, "params": {}, "timeout_min": 5.0, "title": f"title of {target}"}
+            for kind, target in steps]}
+
+    ids.indian_run = run("ingest_prices")
+    ids.us_run = run("us_ingest_prices", log=SECRET)
+    ids.failed_us_run = run("us_ingest_news", status="FAILED", log=SECRET, message="AAPL failed")
+    ids.indian_notebook_run = run("notebook:india.ipynb", output=NOTEBOOKS["india.ipynb"][0])
+    ids.us_notebook_run = run("notebook:Yankee.ipynb", log=SECRET, output=NOTEBOOKS["Yankee.ipynb"][0])
+    ids.us_output_run = run("notebook:plain.ipynb", log=SECRET, output=notebook_json("x", output=SECRET))
+    ids.us_params_run = run("notebook:plain.ipynb", params={"market": "us"}, log=SECRET)
+    ids.indian_pipeline_run = run(f"pipeline:{ids.indian_pipeline}",
+                                  spec=spec("Morning", ("job", "ingest_prices"), ("notebook", "india.ipynb")))
+    ids.us_pipeline_run = run(f"pipeline:{ids.us_pipeline}", log=SECRET,
+                              spec=spec("Wall Street daily", ("job", "us_ingest_prices")))
+    ids.mixed_run = run(f"pipeline:{ids.mixed_pipeline}", log=SECRET, status="FAILED", spec=spec(
+        "Mixed pipeline", ("job", "ingest_news"), ("job", "us_ingest_news"), ("job", "transform_gold")))
+    ids.mixed_indian_step = run("ingest_news", parent_run_id=ids.mixed_run, step_index=0)
+    ids.mixed_us_step = run("us_ingest_news", log=SECRET, parent_run_id=ids.mixed_run, step_index=1, status="FAILED")
+    ids.mixed_skipped_step = run("transform_gold", parent_run_id=ids.mixed_run, step_index=2, status="SKIPPED",
+                                 message="skipped: an earlier step didn't succeed")
+
+    db.add_query("SELECT * FROM gold.stock_features", "2026-12-09T09:00:00+00:00", 5, 1, None, "writer1", uses_us=False)
+    db.add_query("SELECT * FROM us_gold.prices", "2026-12-09T09:01:00+00:00", 5, 1, None, "writer1", uses_us=True)
+    results = world.sql.results
+    for qid, uses_us in (("indianresult", False), ("usresult", True)):
+        results[qid] = QueryResult(id=qid, sql="SELECT 1", status="done", started_at="2026-12-09T09:00:00+00:00",
+                                   duration_ms=5, columns=["ticker"], types=["string"],
+                                   rows=[["AAPL" if uses_us else "TCS.NS"]], username="writer1", uses_us=uses_us)
+    results["usrunning"] = QueryResult(id="usrunning", sql="SELECT 1", status="running", username="reader1",
+                                       started_at="2026-12-09T09:00:00+00:00", uses_us=True)
+    for market, symbol, name in ((IN, "WIPRO.NS", "Wipro"), (US, "AAPL", "Apple Inc.")):
+        db.tracking(market).upsert_tracking_request(
+            "writer1", symbol, name, "NMS", "EQUITY", "2026-12-08T10:00:00+00:00", False, None, None)
+
+    async def follow_log(run_id, *args, **kwargs):
+        for line in Path(db.get_run(run_id).log_path).read_text(encoding="utf-8").splitlines():
+            yield line
+
+    world.queue.follow_log = follow_log
+    world.ids, world.run, world.spec = ids, run, spec
+    world.notebooks = notebooks
+    return world
+
+
+def words_in(response, typed: str = "") -> set[str]:
+    """The US words anywhere in an answer: its body as a person reads it, a zip's files, and its headers.
+
+    `typed`: the address that was asked for. A page repeats it in its "Switch account" link.
+    """
+    text = re.sub(r"/switch-account[^\"]*", "", response.text) if typed else response.text
+    text = html.unescape(text)
+    if response.headers.get("content-type", "").startswith("application/zip"):
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            text = "\n".join(name + archive.read(name).decode() for name in archive.namelist())
+    text += "\n".join(f"{k}: {unquote(v)}" for k, v in response.headers.items() if k.lower() != "set-cookie")
+    return set(US_WORDS.findall(text))

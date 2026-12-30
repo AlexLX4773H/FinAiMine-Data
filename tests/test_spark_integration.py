@@ -55,7 +55,7 @@ def test_sql_kernel_reads_a_registered_table(spark_engine, shared_tmp_dir, monke
     monkeypatch.setattr(cfg, "TABLE_PATHS", {"bronze_t": str(path)})
     monkeypatch.setattr(catalog, "_REGISTERED", {})
     monkeypatch.setattr(notebook_helpers, "_SESSION", None)
-    out = sql_kernel.run_payload("SHOW TABLES IN bronze; SELECT count(*) AS n FROM bronze.t", 10, "g")
+    out = sql_kernel.run_payload("SHOW TABLES IN bronze; SELECT count(*) AS n FROM bronze.t", 10, "g", True)
     assert out["rows"] == [["3"]] and out["columns"] == ["n"] and out["truncated"] is False
 
 
@@ -103,7 +103,7 @@ def test_spark_sql_ddl_backup_recreate_and_restore(spark_engine, shared_tmp_dir,
     restore_medallion_tables("bronze", BRONZE_DDLS, table_paths=table_paths, backup_paths=backup_paths)
     restored = read_delta_table(table_paths["bronze_prices"])
     assert len(restored) == 1 and restored["ticker"].iloc[0] == "TCS.NS"
-    out = sql_kernel.run_payload("SELECT ticker FROM bronze.prices UNION ALL SELECT ticker FROM backup.bronze_prices", 10, "g2")
+    out = sql_kernel.run_payload("SELECT ticker FROM bronze.prices UNION ALL SELECT ticker FROM backup.bronze_prices", 10, "g2", True)
     assert out["rows"] == [["TCS.NS"], ["TCS.NS"]]
 
 
