@@ -63,7 +63,7 @@ def table_tree() -> list:
             columns = [{"name": c.name, "insert": _identifier(c.name), "type": c.type} for c in table_schema(path)]
         except Exception:
             columns = []
-        layers[layer].append({"name": name.split(".", 1)[1], "sql_name": name, "columns": columns})
+        layers.setdefault(layer, []).append({"name": name.split(".", 1)[1], "sql_name": name, "columns": columns})
     return [{"name": layer, "tables": tables} for layer, tables in layers.items()]
 
 

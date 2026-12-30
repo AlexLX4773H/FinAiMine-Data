@@ -9,6 +9,8 @@ import uuid
 from pathlib import Path
 from dotenv import load_dotenv
 
+from config.markets import Market, get_market
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
@@ -54,8 +56,9 @@ def _env_path(name: str, default: str) -> Path:
 
 DELTA_WAREHOUSE_PATH = _env_path("DELTA_WAREHOUSE_PATH", "./delta_warehouse")
 
-MARKET = os.getenv("MARKET", "IN").upper()
-CURRENCY = "INR" if MARKET == "IN" else "USD"
+MARKET_PROFILE: Market = get_market(os.getenv("MARKET", "").strip() or "IN")
+MARKET = MARKET_PROFILE.id
+CURRENCY = MARKET_PROFILE.currency
 
 # The stocks, indices and mutual funds to track live in the config store (universe.json; NEW_PLAN_06),
 # not here: see config/store.py and config/defaults/.
@@ -100,50 +103,71 @@ _DEFAULT_SQL_WAREHOUSE = (str(Path(tempfile.gettempdir()) / "finaimine-spark-war
                           if FINAIMINE_SPARK_ROLE == "interactive" else str(DELTA_WAREHOUSE_PATH))
 SPARK_SQL_WAREHOUSE_DIR = os.getenv("SPARK_SQL_WAREHOUSE_DIR", "").strip() or _DEFAULT_SQL_WAREHOUSE
 
-# Operational data is independent of the rebuildable market layers and their backup jobs.
-TRACKING_REQUESTS_PATH = DELTA_WAREHOUSE_PATH / "operations" / "tracking_requests"
-BRONZE_DIR = DELTA_WAREHOUSE_PATH / "bronze"
-SILVER_DIR = DELTA_WAREHOUSE_PATH / "silver"
-GOLD_DIR = DELTA_WAREHOUSE_PATH / "gold"
 BACKUP_WAREHOUSE_PATH = _env_path("BACKUP_WAREHOUSE_PATH", str(DELTA_WAREHOUSE_PATH / "_backup"))
 ARTIFACTS_DIR = _env_path("ARTIFACTS_DIR", str(Path("artifacts") / "models"))
 # The config store (NEW_PLAN_06): stocks, funds, backfill years, scoring weights and run state as JSON files.
 # /data/config in Docker; the folder is created by config.store on its first write.
 CONFIG_STORE_PATH = _env_path("CONFIG_STORE_PATH", "./config_store")
 
-TABLE_PATHS = {
-    "bronze_prices": str(BRONZE_DIR / "prices"),
-    "bronze_prices_intraday": str(BRONZE_DIR / "prices_intraday"),
-    "bronze_bhavcopy": str(BRONZE_DIR / "bhavcopy"),
-    "bronze_news": str(BRONZE_DIR / "news"),
-    "bronze_fundamentals": str(BRONZE_DIR / "fundamentals"),
-    "bronze_mutual_funds": str(BRONZE_DIR / "mutual_funds"),
-    "bronze_instruments": str(BRONZE_DIR / "instruments"),
-    "bronze_shareholding": str(BRONZE_DIR / "shareholding"),
-    "bronze_financial_results": str(BRONZE_DIR / "financial_results"),
-    "bronze_company_profile": str(BRONZE_DIR / "company_profile"),
-    "silver_prices": str(SILVER_DIR / "prices"),
-    "silver_news": str(SILVER_DIR / "news"),
-    "silver_fundamentals": str(SILVER_DIR / "fundamentals"),
-    "silver_mutual_funds": str(SILVER_DIR / "mutual_funds"),
-    "silver_company_logos": str(SILVER_DIR / "company_logos"),
-    "silver_shareholding": str(SILVER_DIR / "shareholding"),
-    "silver_financial_results": str(SILVER_DIR / "financial_results"),
-    "silver_company_profile": str(SILVER_DIR / "company_profile"),
-    "silver_fund_nav_cache": str(SILVER_DIR / "fund_nav_cache"),
-    "gold_stock_features": str(GOLD_DIR / "stock_features"),
-    "gold_sentiment_agg": str(GOLD_DIR / "sentiment_agg"),
-    "gold_predictions": str(GOLD_DIR / "predictions"),
-    "gold_prediction_guesses": str(GOLD_DIR / "prediction_guesses"),
-    "gold_prediction_outcomes": str(GOLD_DIR / "prediction_outcomes"),
-    "gold_prediction_backtests": str(GOLD_DIR / "prediction_backtests"),
-    "gold_portfolio_summary": str(GOLD_DIR / "portfolio_summary"),
-}
+_TABLE_KEYS = (
+    "bronze_prices",
+    "bronze_prices_intraday",
+    "bronze_bhavcopy",
+    "bronze_news",
+    "bronze_fundamentals",
+    "bronze_mutual_funds",
+    "bronze_instruments",
+    "bronze_shareholding",
+    "bronze_financial_results",
+    "bronze_company_profile",
+    "silver_prices",
+    "silver_news",
+    "silver_fundamentals",
+    "silver_mutual_funds",
+    "silver_company_logos",
+    "silver_shareholding",
+    "silver_financial_results",
+    "silver_company_profile",
+    "silver_fund_nav_cache",
+    "gold_stock_features",
+    "gold_sentiment_agg",
+    "gold_predictions",
+    "gold_prediction_guesses",
+    "gold_prediction_outcomes",
+    "gold_prediction_backtests",
+    "gold_portfolio_summary",
+)
+_INDIA_ONLY = {"bronze_bhavcopy", "bronze_mutual_funds", "silver_mutual_funds", "silver_fund_nav_cache"}
 
-BACKUP_TABLE_PATHS = {
-    f"backup_{key}": str(BACKUP_WAREHOUSE_PATH / key.split("_", 1)[0] / key.split("_", 1)[1])
-    for key in TABLE_PATHS
-}
+
+def _paths_for(market: Market, root: Path, key_prefix: str) -> dict[str, str]:
+    paths = {}
+    for key in _TABLE_KEYS:
+        if market.id != "IN" and key in _INDIA_ONLY:
+            continue
+        layer, table = key.split("_", 1)
+        paths[key_prefix + key] = str(root / (market.db_prefix + layer) / table)
+    return paths
+
+
+def table_paths_for(market: Market) -> dict[str, str]:
+    return _paths_for(market, DELTA_WAREHOUSE_PATH, "")
+
+
+def backup_table_paths_for(market: Market) -> dict[str, str]:
+    return _paths_for(market, BACKUP_WAREHOUSE_PATH, "backup_")
+
+
+def tracking_requests_path(market: Market) -> Path:
+    return DELTA_WAREHOUSE_PATH / (market.db_prefix + "operations") / "tracking_requests"
+
+
+TRACKING_REQUESTS_PATH = tracking_requests_path(MARKET_PROFILE)
+TABLE_PATHS = table_paths_for(MARKET_PROFILE)
+BACKUP_TABLE_PATHS = backup_table_paths_for(MARKET_PROFILE)
+BRONZE_DIR = DELTA_WAREHOUSE_PATH / (MARKET_PROFILE.db_prefix + "bronze")
+SILVER_DIR = DELTA_WAREHOUSE_PATH / (MARKET_PROFILE.db_prefix + "silver")
+GOLD_DIR = DELTA_WAREHOUSE_PATH / (MARKET_PROFILE.db_prefix + "gold")
 
 for p in [BRONZE_DIR, SILVER_DIR, GOLD_DIR, ARTIFACTS_DIR]:
     p.mkdir(parents=True, exist_ok=True)

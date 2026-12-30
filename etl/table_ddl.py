@@ -5,16 +5,12 @@ Shared Spark SQL DDL, mirror backup, and column-aligned restore helpers for the 
 import logging
 import re
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from importlib import import_module
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
-from config.settings import (
-    BACKUP_TABLE_PATHS,
-    BACKUP_WAREHOUSE_PATH,
-    DELTA_WAREHOUSE_PATH,
-    TABLE_PATHS,
-)
+from config import settings as cfg
 from config.spark_config import get_spark
 from workspace import catalog
 
@@ -61,21 +57,50 @@ def _safe_delete_table_dir(table_path: str, allowed_root: Path) -> None:
         shutil.rmtree(target_real)
 
 
+_US_SHAREHOLDING = (
+    ("ticker", "STRING"), ("as_of_date", "STRING"), ("insiders_pct", "DOUBLE"),
+    ("institutions_pct", "DOUBLE"), ("source", "STRING"), ("_run_id", "STRING"),
+    ("_ingested_at", "STRING"),
+)
+
+
+def _market_specs(specs: Sequence[TableDDL]) -> Tuple[TableDDL, ...]:
+    if cfg.MARKET == "IN":
+        return tuple(specs)
+    result = []
+    for spec in specs:
+        if spec.key not in cfg.TABLE_PATHS:
+            continue
+        if spec.key.endswith("_shareholding"):
+            columns = _US_SHAREHOLDING
+        else:
+            columns = tuple(
+                ("published_at_local" if name == "published_at_ist" else name, dtype)
+                for name, dtype in spec.columns if not name.startswith("delivery_")
+            )
+        result.append(replace(spec, columns=columns))
+    return tuple(result)
+
+
 def medallion_ddls(layer: str) -> Tuple[TableDDL, ...]:
-    """Return the TableDDL specs for 'bronze', 'silver', or 'gold'."""
-    if layer == "bronze":
-        from etl.create_bronze_tables import BRONZE_DDLS
+    """Load definitions lazily because each create module imports TableDDL."""
+    if layer not in catalog.LAYERS:
+        raise ValueError(f"Unknown medallion layer: {layer!r}")
+    module = import_module(f"etl.create_{layer}_tables")
+    return _market_specs(getattr(module, f"{layer.upper()}_DDLS"))
 
-        return BRONZE_DDLS
-    if layer == "silver":
-        from etl.create_silver_tables import SILVER_DDLS
 
-        return SILVER_DDLS
-    if layer == "gold":
-        from etl.create_gold_tables import GOLD_DDLS
+def _validate_paths(paths: Mapping[str, str]) -> None:
+    """Reject foreign layer folders before any DROP, DELETE or restore."""
+    for key, path in paths.items():
+        layer = catalog.layer_of(key.removeprefix("backup_"))
+        expected = cfg.MARKET_PROFILE.db_prefix + layer
+        if Path(path).resolve().parent.name != expected:
+            raise ValueError(f"Expected {expected} folder for {key}: {path}")
 
-        return GOLD_DDLS
-    raise ValueError(f"Unknown medallion layer: {layer!r}")
+
+def _sql_name(key: str) -> str:
+    return catalog.sql_name(catalog.physical_key(key, cfg.MARKET_PROFILE))
 
 
 def _layers_for(layer: str) -> Tuple[str, ...]:
@@ -100,14 +125,16 @@ def backup_medallion_tables(
 ) -> List[str]:
     """Mirror existing medallion tables into backup.<layer>_<table> using Spark SQL."""
     spark = spark or get_spark(required=True)
-    src_map = table_paths if table_paths is not None else TABLE_PATHS
-    bak_map = backup_paths if backup_paths is not None else BACKUP_TABLE_PATHS
+    src_map = table_paths if table_paths is not None else cfg.TABLE_PATHS
+    bak_map = backup_paths if backup_paths is not None else cfg.BACKUP_TABLE_PATHS
 
+    _validate_paths(src_map)
+    _validate_paths(bak_map)
     backed_up: List[str] = []
     for target_layer in _layers_for(layer):
-        layer_specs = specs if specs is not None else medallion_ddls(target_layer)
-        spark.sql(f"CREATE DATABASE IF NOT EXISTS {target_layer}")
-        spark.sql(f"CREATE DATABASE IF NOT EXISTS {catalog.BACKUP_LAYER}")
+        layer_specs = _market_specs(specs) if specs is not None else medallion_ddls(target_layer)
+        spark.sql(f"CREATE DATABASE IF NOT EXISTS {cfg.MARKET_PROFILE.db_prefix}{target_layer}")
+        spark.sql(f"CREATE DATABASE IF NOT EXISTS {cfg.MARKET_PROFILE.db_prefix}{catalog.BACKUP_LAYER}")
         for spec in layer_specs:
             src_path = src_map[spec.key]
             bak_key = f"{catalog.BACKUP_LAYER}_{spec.key}"
@@ -116,11 +143,11 @@ def backup_medallion_tables(
                 logger.info("Skipping backup for %s (source table does not exist yet).", spec.key)
                 continue
 
-            src_sql = catalog.sql_name(spec.key)
-            bak_sql = catalog.sql_name(bak_key)
+            src_sql = _sql_name(spec.key)
+            bak_sql = _sql_name(bak_key)
             Path(bak_path).parent.mkdir(parents=True, exist_ok=True)
             if Path(bak_path).exists() and not _has_delta_log(bak_path):
-                _safe_delete_table_dir(bak_path, BACKUP_WAREHOUSE_PATH)
+                _safe_delete_table_dir(bak_path, cfg.BACKUP_WAREHOUSE_PATH)
 
             spark.sql(f"DROP TABLE IF EXISTS {src_sql}")
             spark.sql(f"CREATE TABLE IF NOT EXISTS {src_sql} USING DELTA LOCATION {sql_string(src_path)}")
@@ -155,14 +182,16 @@ def restore_medallion_tables(
 ) -> List[str]:
     """Restore mirror backup data back into medallion tables, aligning columns by name."""
     spark = spark or get_spark(required=True)
-    dst_map = table_paths if table_paths is not None else TABLE_PATHS
-    bak_map = backup_paths if backup_paths is not None else BACKUP_TABLE_PATHS
+    dst_map = table_paths if table_paths is not None else cfg.TABLE_PATHS
+    bak_map = backup_paths if backup_paths is not None else cfg.BACKUP_TABLE_PATHS
 
+    _validate_paths(dst_map)
+    _validate_paths(bak_map)
     restored: List[str] = []
     for target_layer in _layers_for(layer):
-        layer_specs = specs if specs is not None else medallion_ddls(target_layer)
-        spark.sql(f"CREATE DATABASE IF NOT EXISTS {target_layer}")
-        spark.sql(f"CREATE DATABASE IF NOT EXISTS {catalog.BACKUP_LAYER}")
+        layer_specs = _market_specs(specs) if specs is not None else medallion_ddls(target_layer)
+        spark.sql(f"CREATE DATABASE IF NOT EXISTS {cfg.MARKET_PROFILE.db_prefix}{target_layer}")
+        spark.sql(f"CREATE DATABASE IF NOT EXISTS {cfg.MARKET_PROFILE.db_prefix}{catalog.BACKUP_LAYER}")
         for spec in layer_specs:
             dst_path = dst_map[spec.key]
             bak_key = f"{catalog.BACKUP_LAYER}_{spec.key}"
@@ -171,8 +200,8 @@ def restore_medallion_tables(
                 logger.info("Skipping restore for %s (no backup table exists).", spec.key)
                 continue
 
-            dst_sql = catalog.sql_name(spec.key)
-            bak_sql = catalog.sql_name(bak_key)
+            dst_sql = _sql_name(spec.key)
+            bak_sql = _sql_name(bak_key)
 
             spark.sql(f"DROP TABLE IF EXISTS {bak_sql}")
             spark.sql(f"CREATE TABLE IF NOT EXISTS {bak_sql} USING DELTA LOCATION {sql_string(bak_path)}")
@@ -226,9 +255,13 @@ def recreate_medallion_tables(
         raise ValueError(f"Unknown medallion layer: {layer!r}")
 
     spark = spark or get_spark(required=True)
-    paths = table_paths if table_paths is not None else TABLE_PATHS
-    root = warehouse_root if warehouse_root is not None else DELTA_WAREHOUSE_PATH
+    paths = table_paths if table_paths is not None else cfg.TABLE_PATHS
+    root = warehouse_root if warehouse_root is not None else cfg.DELTA_WAREHOUSE_PATH
 
+    _validate_paths(paths)
+    if backup_before or restore_after:
+        _validate_paths(backup_paths if backup_paths is not None else cfg.BACKUP_TABLE_PATHS)
+    specs = _market_specs(specs)
     if backup_before:
         backup_medallion_tables(
             layer,
@@ -238,11 +271,11 @@ def recreate_medallion_tables(
             backup_paths=backup_paths,
         )
 
-    spark.sql(f"CREATE DATABASE IF NOT EXISTS {layer}")
+    spark.sql(f"CREATE DATABASE IF NOT EXISTS {cfg.MARKET_PROFILE.db_prefix}{layer}")
     created: List[str] = []
     for spec in specs:
         path = paths[spec.key]
-        sql_name = catalog.sql_name(spec.key)
+        sql_name = _sql_name(spec.key)
 
         drop_sql = f"DROP TABLE IF EXISTS {sql_name}"
         logger.info("Spark SQL drop:\n%s", drop_sql)

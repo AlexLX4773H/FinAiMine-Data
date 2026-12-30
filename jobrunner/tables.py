@@ -67,6 +67,7 @@ def tables_by_layer(infos: List[TableInfo]) -> List[LayerGroup]:
     groups = []
     if any(t.layer == "operations" for t in infos):
         layers.append("operations")
+    layers.extend(dict.fromkeys(t.layer for t in infos if t.layer.startswith("us_")))
     for layer in layers:
         tables = [t for t in infos if t.layer == layer]
         stamps = [t.last_commit_utc for t in tables if t.last_commit_utc]

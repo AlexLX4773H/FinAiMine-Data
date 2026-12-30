@@ -9,6 +9,7 @@ from deltalake import write_deltalake
 from config import settings as cfg
 from jobrunner.db import StepRow
 from jobrunner.ui_session import SESSION_SCOPE_HEADER
+from workspace.catalog import workspace_paths
 
 
 @pytest.fixture
@@ -64,9 +65,7 @@ def test_wiki_has_explicit_flow_and_uses_live_schema(client_as):
     write_deltalake(cfg.TABLE_PATHS["gold_stock_features"], pa.table({"custom_beta": [1.0]}))
     client = client_as("reader")
     entries = _payload(client)
-    assert {entry["key"] for entry in entries.values() if entry["kind"] == "table"} == (
-        set(cfg.TABLE_PATHS) | set(cfg.BACKUP_TABLE_PATHS) | {"operations_tracking_requests"}
-    )
+    assert {entry["key"] for entry in entries.values() if entry["kind"] == "table"} == set(workspace_paths())
     features = entries["table:gold_stock_features"]
     assert features["schema_status"] == "Live Delta schema"
     assert [(c["name"], c["type"]) for c in features["columns"]] == [("custom_beta", "DOUBLE")]

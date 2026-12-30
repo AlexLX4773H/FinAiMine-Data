@@ -8,6 +8,8 @@ pyspark at module level, so the web app can use the naming functions.
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Set, Tuple
 
+from config.markets import IN, MARKETS, US, Market
+
 LAYERS: Tuple[str, ...] = ("bronze", "silver", "gold")
 BACKUP_LAYER = "backup"
 TRACKING_KEY = "operations_tracking_requests"
@@ -16,7 +18,26 @@ TRACKING_KEY = "operations_tracking_requests"
 def workspace_paths() -> Dict[str, str]:
     from config import settings as cfg
 
-    return {**cfg.TABLE_PATHS, **cfg.BACKUP_TABLE_PATHS, TRACKING_KEY: str(cfg.TRACKING_REQUESTS_PATH)}
+    paths = {}
+    for market in MARKETS.values():
+        if market == cfg.MARKET_PROFILE:
+            tables, backups, tracking = cfg.TABLE_PATHS, cfg.BACKUP_TABLE_PATHS, cfg.TRACKING_REQUESTS_PATH
+        else:
+            tables = cfg.table_paths_for(market)
+            backups = cfg.backup_table_paths_for(market)
+            tracking = cfg.tracking_requests_path(market)
+        for key, path in {**tables, **backups, TRACKING_KEY: str(tracking)}.items():
+            paths[physical_key(key, market)] = path
+    return paths
+
+
+def market_of(key: str) -> Market:
+    return US if key.startswith(US.db_prefix) else IN
+
+
+def physical_key(key: str, market: Market) -> str:
+    return market.db_prefix + key.removeprefix(US.db_prefix)
+
 
 # What each Spark session (by id) already has: "<layer>" for databases, "<layer>.<name>" for tables.
 _REGISTERED: Dict[int, Set[str]] = {}
@@ -26,15 +47,17 @@ _LOG_V0_STAMPS: Dict[Tuple[int, str], int] = {}
 
 def layer_of(key: str) -> str:
     """'bronze_prices' -> 'bronze'; 'backup_bronze_prices' -> 'backup'. ValueError for anything else."""
+    prefix = market_of(key).db_prefix
+    key = key.removeprefix(prefix)
     if key == TRACKING_KEY:
-        return "operations"
+        return prefix + "operations"
     layer, _, rest = key.partition("_")
     if layer in LAYERS and rest:
-        return layer
+        return prefix + layer
     if layer == BACKUP_LAYER and rest:
         sub_layer, _, sub_rest = rest.partition("_")
         if sub_layer in LAYERS and sub_rest:
-            return BACKUP_LAYER
+            return prefix + BACKUP_LAYER
     raise ValueError(f"not a bronze/silver/gold/backup table key: {key!r}")
 
 
@@ -55,16 +78,20 @@ def register_tables(spark, table_paths: Optional[Mapping[str, str]] = None) -> L
     per session (unless commit 0 on disk was recreated), so calling this before every query is cheap.
     Returns the names registered or refreshed by this call.
     """
-    include_backup = False
     if table_paths is None:
         table_paths = workspace_paths()
-        include_backup = True
     done = _REGISTERED.setdefault(id(spark), set())
-    layers_to_create = list(LAYERS)
-    if include_backup or any(k.startswith(f"{BACKUP_LAYER}_") for k in table_paths):
-        layers_to_create.append(BACKUP_LAYER)
-    if TRACKING_KEY in table_paths:
-        layers_to_create.append("operations")
+    layers_to_create = []
+    for market in MARKETS.values():
+        keys = [k for k in table_paths if market_of(k) == market]
+        if not keys:
+            continue
+        prefix = market.db_prefix
+        layers_to_create.extend(prefix + layer for layer in LAYERS)
+        if any(k.startswith(prefix + BACKUP_LAYER + "_") for k in keys):
+            layers_to_create.append(prefix + BACKUP_LAYER)
+        if prefix + TRACKING_KEY in keys:
+            layers_to_create.append(prefix + "operations")
     for layer in layers_to_create:
         if layer not in done:
             spark.sql(f"CREATE DATABASE IF NOT EXISTS {layer}")

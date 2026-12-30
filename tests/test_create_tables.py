@@ -1,11 +1,16 @@
 """Tests for Spark SQL medallion DDL definitions, backup/restore helpers, and safety guards."""
 
+import re
+from pathlib import Path
+
 import pytest
 
+from config.markets import IN, US
 from config.settings import BACKUP_TABLE_PATHS, TABLE_PATHS
-from etl.create_bronze_tables import BRONZE_DDLS
-from etl.create_gold_tables import GOLD_DDLS
-from etl.create_silver_tables import SILVER_DDLS
+from etl import table_ddl
+from etl.create_bronze_tables import BRONZE_DDLS, create_bronze_tables
+from etl.create_gold_tables import GOLD_DDLS, create_gold_tables
+from etl.create_silver_tables import SILVER_DDLS, create_silver_tables
 from etl.table_ddl import (
     _safe_delete_table_dir,
     backup_medallion_tables,
@@ -138,3 +143,54 @@ def test_recreate_with_backup_before_and_restore_after(tmp_path):
     create_idx = next(i for i, c in enumerate(spark.calls) if c.startswith("CREATE TABLE gold.predictions ("))
     restore_idx = next(i for i, c in enumerate(spark.calls) if c.startswith("INSERT OVERWRITE gold.predictions"))
     assert bak_idx < create_idx < restore_idx
+
+
+@pytest.mark.parametrize("country,prefix", [("IN", ""), ("US", "us_")])
+def test_recreate_backup_restore_isolation(load_settings, monkeypatch, country, prefix):
+    cfg = load_settings({"MARKET": country})
+    spark = _FakeSpark()
+    monkeypatch.setattr(table_ddl, "get_spark", lambda required: spark)
+    for path in [*cfg.TABLE_PATHS.values(), *cfg.BACKUP_TABLE_PATHS.values()]:
+        (Path(path) / "_delta_log").mkdir(parents=True)
+    for layer, create in (("bronze", create_bronze_tables), ("silver", create_silver_tables),
+                          ("gold", create_gold_tables)):
+        created = create(backup_before=True, restore_after=True)
+        assert created == [prefix + key.replace("_", ".", 1) for key in cfg.TABLE_PATHS if key.startswith(layer + "_")]
+    sql = "\n".join(spark.calls)
+    assert set(re.findall(r"CREATE DATABASE IF NOT EXISTS (\w+)", sql)) == {
+        prefix + layer for layer in ("bronze", "silver", "gold", "backup")
+    }
+    databases = re.findall(r"(?:TABLE |EXISTS |FROM |OVERWRITE )(\w+)\.", sql)
+    assert set(databases) == {prefix + layer for layer in ("bronze", "silver", "gold", "backup")}
+    for key in cfg.TABLE_PATHS:
+        name = prefix + key.replace("_", ".", 1)
+        backup = prefix + "backup." + key
+        assert f"CREATE OR REPLACE TABLE {backup}\n" in sql
+        assert f"INSERT OVERWRITE {name}\n" in sql
+        assert f"FROM {backup}" in sql
+    if country == "US":
+        assert "delivery_" not in sql and "published_at_ist" not in sql
+        assert "published_at_local" in sql
+        for layer in ("bronze", "silver"):
+            spec = next(s for s in medallion_ddls(layer) if s.key.endswith("_shareholding"))
+            assert [n for n, _ in spec.columns] == [
+                "ticker", "as_of_date", "insiders_pct", "institutions_pct", "source", "_run_id", "_ingested_at"
+            ]
+
+
+@pytest.mark.parametrize("country,foreign", [("IN", US), ("US", IN)])
+def test_reject_foreign_paths_before_drop(load_settings, country, foreign):
+    cfg = load_settings({"MARKET": country})
+    spark = _FakeSpark()
+    foreign_tables = cfg.table_paths_for(foreign)
+    foreign_backups = cfg.backup_table_paths_for(foreign)
+    with pytest.raises(ValueError, match="folder"):
+        recreate_medallion_tables("bronze", BRONZE_DDLS, spark=spark, table_paths=foreign_tables)
+    with pytest.raises(ValueError, match="folder"):
+        recreate_medallion_tables("bronze", BRONZE_DDLS, spark=spark, restore_after=True, backup_paths=foreign_backups)
+    for operation in (backup_medallion_tables, restore_medallion_tables):
+        with pytest.raises(ValueError, match="folder"):
+            operation("all", spark=spark, table_paths=foreign_tables)
+        with pytest.raises(ValueError, match="folder"):
+            operation("all", spark=spark, backup_paths=foreign_backups)
+    assert not spark.calls

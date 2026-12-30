@@ -4,7 +4,7 @@ from typing import Optional
 
 import pandas as pd
 
-from config.settings import CURRENCY, MARKET, new_run_id, ticker_to_nse_symbol
+from config import settings as cfg
 
 
 def attach_meta(
@@ -16,13 +16,13 @@ def attach_meta(
     if df.empty:
         return df
     out = df.copy()
-    rid = run_id or new_run_id()
-    out["market"] = MARKET
-    out["currency"] = CURRENCY
+    rid = run_id or cfg.new_run_id()
+    out["market"] = cfg.MARKET
+    out["currency"] = cfg.CURRENCY
     out["source"] = source
     out["_run_id"] = rid
     if ingested_at is not None:
         out["_ingested_at"] = ingested_at
     if "ticker" in out.columns and "symbol" not in out.columns:
-        out["symbol"] = out["ticker"].map(ticker_to_nse_symbol)
+        out["symbol"] = out["ticker"].map(cfg.ticker_to_nse_symbol) if cfg.MARKET == "IN" else out["ticker"]
     return out

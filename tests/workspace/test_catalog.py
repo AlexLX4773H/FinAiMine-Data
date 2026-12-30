@@ -1,9 +1,15 @@
+import os
+from pathlib import Path
+
 import pytest
 
 from workspace import catalog
 
 
 @pytest.mark.parametrize("key, layer, name", [
+    ("us_bronze_prices", "us_bronze", "us_bronze.prices"),
+    ("us_backup_bronze_prices", "us_backup", "us_backup.bronze_prices"),
+    ("us_operations_tracking_requests", "us_operations", "us_operations.tracking_requests"),
     ("bronze_prices", "bronze", "bronze.prices"),
     ("silver_mutual_funds", "silver", "silver.mutual_funds"),
     ("gold_stock_features", "gold", "gold.stock_features"),
@@ -48,8 +54,6 @@ def test_register_tables_picks_up_a_table_created_later(tmp_path):
 
 
 def test_register_tables_refreshes_when_commit_zero_changes(tmp_path):
-    import os
-
     log_dir = tmp_path / "p" / "_delta_log"
     log_dir.mkdir(parents=True)
     v0 = log_dir / "00000000000000000000.json"
@@ -62,3 +66,24 @@ def test_register_tables_refreshes_when_commit_zero_changes(tmp_path):
     os.utime(v0, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000))
     assert catalog.register_tables(spark, paths) == ["bronze.prices"]
     assert any(c.startswith("DROP TABLE IF EXISTS bronze.prices") for c in spark.calls)
+
+
+@pytest.mark.parametrize("country", ["IN", "US"])
+def test_workspace_paths_are_country_independent(load_settings, country):
+    load_settings({"MARKET": country})
+    paths = catalog.workspace_paths()
+    assert len(paths) == len(set(paths.values())) == 53 + 45
+    for key, path in paths.items():
+        market = catalog.market_of(key)
+        assert catalog.physical_key(key.removeprefix("us_"), market) == key
+        assert market.id == ("US" if key.startswith("us_") else "IN")
+        assert Path(path).parent.name.startswith("us_") == (market.id == "US")
+
+
+def test_register_us_tables_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(catalog, "_REGISTERED", {})
+    spark = FakeSpark()
+    (tmp_path / "_delta_log").mkdir()
+    paths = {"us_bronze_prices": str(tmp_path), "us_backup_bronze_prices": str(tmp_path / "missing")}
+    assert catalog.register_tables(spark, paths) == ["us_bronze.prices"]
+    assert all("EXISTS us_" in call for call in spark.calls)
