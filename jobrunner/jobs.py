@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from config import store
+from config.markets import IN
 
 LOCK_BUSY_EXIT_CODE = 75  # flock --conflict-exit-code: another write job holds the lock
 PIPELINE_GROUP = "Pipelines"  # shown on the Pipelines tab, not the Jobs page
@@ -229,7 +230,7 @@ def validate_params(job_id: str, params: Mapping[str, str]) -> Dict[str, str]:
             if not _TICKERS_RE.match(value):
                 raise ValueError(f"invalid {key}")
         elif key == "source":
-            if value not in store.windowed_sources():
+            if value not in store.windowed_sources(market=IN):
                 raise ValueError("invalid source")
         elif key == "period":
             if not _PERIOD_RE.match(value):

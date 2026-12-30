@@ -196,7 +196,7 @@ _US_EXCHANGES = r"(?:NASDAQ|NYSE(?:\s+Arca|\s+American)?|AMEX|CBOE|BATS|ARCA)"
 
 
 def _time_col() -> str:
-    return "published_at_local" if settings.MARKET == "US" else "published_at_ist"
+    return settings.MARKET_PROFILE.news_time_column
 
 
 def _local_tz():

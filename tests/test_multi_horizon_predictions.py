@@ -10,6 +10,7 @@ import pytest
 
 import run_pipeline
 from config import spark_config
+from config.markets import IN
 from config.spark_config import read_delta_table, write_delta_table
 from etl import intraday_store, qa, score_predictions
 from models import train
@@ -476,11 +477,11 @@ def test_score_predictions_ignores_open_session(warehouse):
     write_delta_table(guesses, warehouse["gold_prediction_guesses"])
 
     # At d2 15:45:00 IST (not yet final), target session d2 must NOT be scored.
-    at_close = datetime.combine(date.fromisoformat(d2), dt_time(15, 45, 0), tzinfo=intraday_store.IST).astimezone(timezone.utc)
+    at_close = datetime.combine(date.fromisoformat(d2), dt_time(15, 45, 0), tzinfo=IN.tz).astimezone(timezone.utc)
     assert score_predictions.score_predictions(now_fn=lambda: at_close).empty
 
     # At d2 15:45:01 IST (final), target session d2 IS scored.
-    after_close = datetime.combine(date.fromisoformat(d2), dt_time(15, 45, 1), tzinfo=intraday_store.IST).astimezone(timezone.utc)
+    after_close = datetime.combine(date.fromisoformat(d2), dt_time(15, 45, 1), tzinfo=IN.tz).astimezone(timezone.utc)
     scored = score_predictions.score_predictions(now_fn=lambda: after_close)
     assert len(scored) == 1 and scored.iloc[0]["target_date"] == d2
 

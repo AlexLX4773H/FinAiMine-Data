@@ -3,7 +3,7 @@ Run state (NEW_PLAN_06 D5): which date windows each stock, fund or market still 
 
 The planning functions are pure. The I/O helpers (load_or_bootstrap, bootstrap, recording) write
 state/<source>.json, so only job processes, which hold the writer lock, call them. The web app reads the state
-through config.store and uses only today_ist and wanted_start from here (config.spark_config, imported below,
+through config.store and uses only market_today and wanted_start from here (config.spark_config, imported below,
 loads pyspark only inside its Spark functions).
 """
 
@@ -13,7 +13,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -24,7 +23,6 @@ from config.store import Attempt, ConfigError, KeyRange, RunMark, SourceState
 
 logger = logging.getLogger(__name__)
 
-IST = ZoneInfo("Asia/Kolkata")
 BHAVCOPY_KEY = "NSE"
 # source -> (TABLE_PATHS key, key column or None for the one market key, date column)
 _BOOTSTRAP_TABLES = {
@@ -48,8 +46,9 @@ class Window:
     keys: Tuple[str, ...]
 
 
-def today_ist() -> date:
-    return datetime.now(IST).date()
+def market_today(market: Market | None = None) -> date:
+    """Today's date in the market's own time zone (the process's market by default)."""
+    return datetime.now((market or settings.MARKET_PROFILE).tz).date()
 
 
 def wanted_start(today: date, years: int) -> date:

@@ -11,6 +11,7 @@ from typing import List, Optional
 import pandas as pd
 
 from config import store
+from config.markets import IN
 from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import upsert_delta_table
 from etl import run_state
@@ -104,7 +105,7 @@ def run_ingest_mutual_funds(scheme_codes: Optional[List[str]] = None, run_id: Op
         return pd.DataFrame()
     codes = scheme_codes or store.tracked_schemes()
     rid = run_id or new_run_id()
-    today = run_state.today_ist()
+    today = run_state.market_today(IN)
     state = run_state.load_or_bootstrap("mutual_funds")
     logger.info("Starting bronze mutual funds ingest (%d schemes).", len(codes))
 

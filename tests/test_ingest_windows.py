@@ -9,6 +9,7 @@ import pytest
 
 import run_pipeline
 from config import spark_config, store
+from config.markets import IN
 from config.store import KeyRange, SourceState
 from etl import ingest_bhavcopy, ingest_mutual_funds, ingest_news, ingest_prices, intraday_store, run_state
 from jobrunner.jobs import JOBS, pipeline_steps
@@ -23,11 +24,11 @@ def cfg(load_settings, tmp_path, monkeypatch):
     # tmp_path is local to this process, so a Spark cluster (DELTA_ENGINE=spark in the image) can't use it.
     monkeypatch.setattr(spark_config, "DELTA_ENGINE", "deltalake")
     s = load_settings({"CONFIG_STORE_PATH": str(tmp_path / "cfg")})
-    monkeypatch.setattr(run_state, "today_ist", lambda: TODAY)
+    monkeypatch.setattr(run_state, "market_today", lambda market=None: TODAY)
     monkeypatch.setattr(
         ingest_prices,
         "_now_utc",
-        lambda: datetime.combine(TODAY, time(16, 0), tzinfo=intraday_store.IST).astimezone(timezone.utc),
+        lambda: datetime.combine(TODAY, time(16, 0), tzinfo=IN.tz).astimezone(timezone.utc),
     )
     store.ensure_seeded(env={})
     return s
@@ -384,7 +385,7 @@ def test_unfinished_today_rows_are_dropped_before_state_and_upsert(cfg, upserts,
         return frame
 
     def at_ist(hh, mm, ss=0):
-        return lambda: datetime.combine(TODAY, time(hh, mm, ss), tzinfo=intraday_store.IST).astimezone(timezone.utc)
+        return lambda: datetime.combine(TODAY, time(hh, mm, ss), tzinfo=IN.tz).astimezone(timezone.utc)
 
     # Before 15:45 IST and exactly at 15:45:00 IST: today's row is dropped, yesterday is kept.
     monkeypatch.setattr(ingest_prices.yf, "download", fake_two_days)

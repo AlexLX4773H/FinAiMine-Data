@@ -9,14 +9,14 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from config import settings
+from config.markets import IN
 from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import read_delta_table, write_delta_table
 from etl import run_state
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
-
-NIFTY_TICKER = "^NSEI"
 
 
 def _true_range(df: pd.DataFrame) -> pd.Series:
@@ -83,8 +83,13 @@ def transform_gold_sentiment_agg():
         logger.warning("No data in silver_news.")
         return df
 
-    if "published_at_ist" in df.columns:
-        df["date"] = pd.to_datetime(df["published_at_ist"], errors="coerce").dt.strftime("%Y-%m-%d")
+    market = settings.MARKET_PROFILE
+    if market != IN:
+        # The offset changes with daylight saving, and pandas needs one zone to take the local day.
+        published = pd.to_datetime(df[market.news_time_column], utc=True, errors="coerce", format="ISO8601")
+        df["date"] = published.dt.tz_convert(market.tz).dt.strftime("%Y-%m-%d")
+    elif market.news_time_column in df.columns:
+        df["date"] = pd.to_datetime(df[market.news_time_column], errors="coerce").dt.strftime("%Y-%m-%d")
     else:
         df["date"] = pd.to_datetime(df["published_at"], errors="coerce").dt.strftime("%Y-%m-%d")
     df = df.dropna(subset=["date"])
@@ -116,7 +121,8 @@ def transform_gold_stock_features():
         features_list.append(compute_technical_indicators(group))
     gold_df = pd.concat(features_list, ignore_index=True)
 
-    nifty = gold_df.loc[gold_df["ticker"] == NIFTY_TICKER, ["date", "daily_return"]].rename(
+    # The stored names stay: ``nifty_return`` is the return of the country's own index.
+    nifty = gold_df.loc[gold_df["ticker"] == settings.MARKET_PROFILE.index_ticker, ["date", "daily_return"]].rename(
         columns={"daily_return": "nifty_return"}
     )
     if not nifty.empty:
@@ -159,7 +165,7 @@ def transform_gold_portfolio_summary():
         .drop_duplicates(subset=["ticker"], keep="last")
         .reset_index(drop=True)
     )
-    summary_date = datetime.date.today().strftime("%Y-%m-%d")
+    summary_date = datetime.datetime.now(settings.MARKET_PROFILE.tz).strftime("%Y-%m-%d")
     latest["summary_date"] = summary_date
     if "daily_return" in latest.columns:
         latest["return_rank"] = latest["daily_return"].rank(ascending=False, method="min")

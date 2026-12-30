@@ -2,18 +2,18 @@
 
 Every feature at date ``d`` depends only on rows with ``date <= d`` (per-ticker trailing
 windows and same-day cross-stock medians). Missing values stay ``NaN`` and are never zero-filled.
-Labels are forward returns computed strictly by position on the market calendar (``^NSEI``
-dates plus dates where at least 10% of then-active non-index tickers, and at least 1,
-traded with ``volume > 0``; when ``volume`` is absent, ``^NSEI`` dates alone, falling back
-to the union of all dates when ``^NSEI`` is absent).
+Labels are forward returns computed strictly by position on the market calendar (the
+country index's dates plus dates where at least 10% of then-active non-index tickers, and at least 1,
+traded with ``volume > 0``; when ``volume`` is absent, the index's dates alone, falling back
+to the union of all dates when the index is absent). "Nifty" in names below means that index.
 """
 
 import numpy as np
 import pandas as pd
 
+from config import settings
+from config.markets import Market
 from config.settings import is_index_ticker
-
-NIFTY_TICKER = "^NSEI"
 
 RETURN_LAGS: tuple[int, ...] = (1, 2, 5, 10, 21, 63, 126, 252)
 MEDIAN_LAGS: tuple[int, ...] = (5, 21, 63, 252)
@@ -39,12 +39,12 @@ def _normalise_dates(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def market_calendar(df: pd.DataFrame) -> list[str]:
-    """Sorted unique ISO session dates from ``^NSEI`` plus active trading days (``volume > 0``).
+def market_calendar(df: pd.DataFrame, market: Market | None = None) -> list[str]:
+    """Sorted unique ISO session dates from the market's index plus active trading days (``volume > 0``).
 
     When ``volume`` is present, adds any date on which at least 10% of then-active non-index
     tickers (first observed date <= date), and at least 1, have a row with ``volume > 0``.
-    Without a ``volume`` column, falls back to ``^NSEI`` dates (or all dates if absent).
+    Without a ``volume`` column, falls back to the index's dates (or all dates if absent).
     """
     if df.empty or "date" not in df.columns:
         return []
@@ -57,7 +57,7 @@ def market_calendar(df: pd.DataFrame) -> list[str]:
         else pd.Series("", index=df.index[valid_date])
     )
     dates = df.loc[valid_date, "date"].astype(str).str.slice(0, 10)
-    nifty_dates = dates.loc[tickers == NIFTY_TICKER]
+    nifty_dates = dates.loc[tickers == (market or settings.MARKET_PROFILE).index_ticker]
 
     if "volume" not in df.columns:
         source = nifty_dates if not nifty_dates.empty else dates
@@ -158,7 +158,9 @@ def _ticker_features(group: pd.DataFrame, cal_index: pd.Index, cal_pos: dict[str
     return out
 
 
-def build_feature_panel(df_features: pd.DataFrame) -> tuple[pd.DataFrame, list[str], dict[str, pd.Series]]:
+def build_feature_panel(
+    df_features: pd.DataFrame, market: Market | None = None,
+) -> tuple[pd.DataFrame, list[str], dict[str, pd.Series]]:
     """Build pooled equity feature panel from ``gold_stock_features``.
 
     Returns:
@@ -171,8 +173,9 @@ def build_feature_panel(df_features: pd.DataFrame) -> tuple[pd.DataFrame, list[s
     if df_features.empty:
         return pd.DataFrame(), [], {}
 
+    market = market or settings.MARKET_PROFILE
     norm = _normalise_dates(df_features)
-    calendar = market_calendar(norm)
+    calendar = market_calendar(norm, market)
     if not calendar:
         return pd.DataFrame(), [], {}
 
@@ -180,7 +183,7 @@ def build_feature_panel(df_features: pd.DataFrame) -> tuple[pd.DataFrame, list[s
     cal_pos = {d: i for i, d in enumerate(calendar)}
 
     # Index 1-session return for excess_return (aligned to market calendar).
-    nifty_rows = norm.loc[norm["ticker"] == NIFTY_TICKER].drop_duplicates(subset=["date"], keep="last")
+    nifty_rows = norm.loc[norm["ticker"] == market.index_ticker].drop_duplicates(subset=["date"], keep="last")
     if not nifty_rows.empty:
         n_px = pd.to_numeric(nifty_rows["adj_close"], errors="coerce").astype(float)
         n_px = n_px.where(n_px > 0.0, np.nan)
@@ -208,7 +211,7 @@ def build_feature_panel(df_features: pd.DataFrame) -> tuple[pd.DataFrame, list[s
 
     panel = pd.concat(frames, ignore_index=True)
 
-    # Excess return relative to Nifty 50 on the same date (NaN if Nifty return is missing).
+    # Excess return relative to the index on the same date (NaN if its return is missing).
     nifty_ret = panel["date"].map(nifty_ret_map).astype(float)
     panel["excess_return"] = panel["ret_1"] - nifty_ret
 

@@ -13,18 +13,17 @@ from dataclasses import dataclass
 from datetime import timezone
 import logging
 from typing import Iterable, Mapping, Optional
-from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 
+from config import settings
+from config.markets import Market
 from config.settings import TABLE_PATHS, ticker_to_nse_symbol
 from config.spark_config import read_delta_table
 from models.features import FEATURE_COLS
 
 logger = logging.getLogger(__name__)
-
-IST = ZoneInfo("Asia/Kolkata")
 
 FUNDS_GROUP = "Funds"
 OTHER_GROUP = "Other"
@@ -122,18 +121,13 @@ def _published_timestamp_utc(series: pd.Series) -> pd.Series:
     return pd.Series(out, index=series.index, dtype="datetime64[ns, UTC]")
 
 
-def _published_date_ist(series: pd.Series) -> pd.Series:
-    """Convert ISO timestamps (or plain YYYY-MM-DD dates) to IST calendar dates."""
-    pub_ts = _published_timestamp_utc(series)
-    return pub_ts.dt.tz_convert(IST).dt.tz_localize(None).dt.normalize()
-
-
-def build_shareholding_features(raw: pd.DataFrame) -> pd.DataFrame:
+def build_shareholding_features(raw: pd.DataFrame, market: Market | None = None) -> pd.DataFrame:
     """Derive point-in-time shareholding levels and 1Q/4Q changes from ``silver_shareholding``.
 
     Expects at least ``quarter_end``, ``published_at``, ``promoters_pct``, ``dii_pct``, ``fii_pct``,
     and either ``ticker`` or ``sym``. Returns columns ``["ticker", "avail", *SHAREHOLDING_COLS]``
-    with one row per ``(ticker, avail)`` in non-decreasing quarter order.
+    with one row per ``(ticker, avail)`` in non-decreasing quarter order. ``avail`` is the publication day
+    in the market's own time zone.
     """
     empty_cols = ["ticker", "avail", *SHAREHOLDING_COLS]
     if raw.empty:
@@ -174,11 +168,12 @@ def build_shareholding_features(raw: pd.DataFrame) -> pd.DataFrame:
     for tie_col in ("revision", "filing_id"):
         if tie_col in df.columns:
             sort_cols.append(tie_col)
-    # Keep the first published version of each quarter by full timestamp before deriving IST date.
+    # Keep the first published version of each quarter by full timestamp before deriving its local date.
     df = df.sort_values(sort_cols, na_position="first", kind="mergesort").drop_duplicates(
         subset=["ticker", "_q"], keep="first"
     )
-    df["_pub"] = df["_pub_ts"].dt.tz_convert(IST).dt.tz_localize(None).dt.normalize()
+    tz = (market or settings.MARKET_PROFILE).tz
+    df["_pub"] = df["_pub_ts"].dt.tz_convert(tz).dt.tz_localize(None).dt.normalize()
 
     parts: list[pd.DataFrame] = []
     for ticker, grp in df.groupby("ticker", sort=True):

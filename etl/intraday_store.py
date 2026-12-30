@@ -6,6 +6,9 @@ serializes writers with a dedicated inter-process lock file plus commit-conflict
 
 Schema uses plain Delta types only (no ``TIMESTAMP_NTZ``, no deletion vectors) so Spark reads
 the table directly. Reads always filter on ``session_date`` partition and ``ticker``.
+
+``market`` gives the time zone, session times and index. It defaults to the country the process
+serves, which is right in a job. The web process serves both countries, so it always passes it.
 """
 
 from contextlib import contextmanager
@@ -18,7 +21,6 @@ import random
 import threading
 import time as time_mod
 from typing import Iterator, Mapping, Optional, Sequence
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pyarrow as pa
@@ -27,6 +29,7 @@ from deltalake import DeltaTable, write_deltalake
 from deltalake.exceptions import CommitFailedError, DeltaError, TableNotFoundError
 
 from config import settings
+from config.markets import Market
 
 if os.name == "nt":
     import msvcrt
@@ -38,12 +41,10 @@ logger = logging.getLogger(__name__)
 TABLE_KEY = "bronze_prices_intraday"
 INTERVAL_MIN = 5
 BAR_SECONDS = INTERVAL_MIN * 60
-IST = ZoneInfo("Asia/Kolkata")
-SESSION_OPEN_TIME = time(9, 15)
-SESSION_CLOSE_TIME = time(15, 30)
-SESSION_FINAL_TIME = time(15, 45)  # 15 minutes for the source to publish the last bars
+# 09:00 local time in both countries: after midnight, so a save around then keeps its bars, and before the
+# open (09:15 in India, 09:30 in New York), when new bars on a split's new scale begin. No earlier bars are
+# fetched, so trading before the open does not matter.
 HELD_BARS_DAY_START = timedelta(hours=9)
-LAST_BAR_COMPLETE_TIME = time(15, 0)  # job treats a same-evening session as complete if last bar starts >= 15:00 IST
 SOURCE_NAME = "yfinance"
 KEY_COLS: tuple[str, ...] = ("ticker", "interval_min", "bar_start")
 COLUMNS: tuple[str, ...] = (
@@ -103,14 +104,22 @@ def _thread_lock_for(path: Path) -> threading.Lock:
         return lock
 
 
+def _local_date(value: datetime, market: Market | None) -> date:
+    """The calendar day of an instant in the market's own time zone."""
+    return value.astimezone((market or settings.MARKET_PROFILE).tz).date()
+
+
 def _as_date(value: date | str) -> date:
     return value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
 
 
-def session_final_after(session_date: date | str) -> datetime:
-    """UTC timestamp of ``session_date`` 15:45 IST; a session is FINAL only strictly after this."""
-    day = _as_date(session_date)
-    return datetime.combine(day, SESSION_FINAL_TIME, tzinfo=IST).astimezone(timezone.utc)
+def session_final_after(session_date: date | str, market: Market | None = None) -> datetime:
+    """UTC time of ``market.final`` on ``session_date``; a session is FINAL only strictly after this.
+
+    That is 15 minutes after the close, for the source to publish the last bars.
+    """
+    market = market or settings.MARKET_PROFILE
+    return datetime.combine(_as_date(session_date), market.final, tzinfo=market.tz).astimezone(timezone.utc)
 
 
 def parse_iso_utc(raw: object) -> Optional[datetime]:
@@ -138,12 +147,12 @@ def format_iso_utc(raw: object) -> Optional[str]:
     return ts.strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
 
 
-def is_ingested_final(ingested_at: object, session_date: date | str) -> bool:
-    """The single shared finality rule: ``_ingested_at`` strictly later than ``session_date`` 15:45 IST."""
+def is_ingested_final(ingested_at: object, session_date: date | str, market: Market | None = None) -> bool:
+    """The single shared finality rule: ``_ingested_at`` strictly later than ``session_final_after``."""
     ts = parse_iso_utc(ingested_at)
     if ts is None:
         return False
-    return ts > session_final_after(session_date)
+    return ts > session_final_after(session_date, market)
 
 
 def _finite_or_none(value: object) -> Optional[float]:
@@ -233,8 +242,8 @@ def _clean_dates(session_dates: Sequence[date | str]) -> list[str]:
     return sorted({_as_date(d).isoformat() for d in session_dates})
 
 
-def normalize_bars(df: pd.DataFrame) -> pd.DataFrame:
-    """Enforce canonical columns, IST ``session_date``, null-for-missing prices, and null index volume."""
+def normalize_bars(df: pd.DataFrame, market: Market | None = None) -> pd.DataFrame:
+    """Enforce canonical columns, a local ``session_date``, null-for-missing prices, and null index volume."""
     if df is None or df.empty:
         return _empty_frame()
     missing = [col for col in COLUMNS if col not in df.columns]
@@ -249,7 +258,7 @@ def normalize_bars(df: pd.DataFrame) -> pd.DataFrame:
         bar_start = int(raw["bar_start"])
         interval_min = int(raw["interval_min"])
         session_date = _as_date(raw["session_date"]).isoformat() if raw["session_date"] else (
-            datetime.fromtimestamp(bar_start, tz=timezone.utc).astimezone(IST).date().isoformat()
+            _local_date(datetime.fromtimestamp(bar_start, tz=timezone.utc), market).isoformat()
         )
         is_idx = settings.is_index_ticker(ticker)
         vol = None if is_idx else _finite_or_none(raw["volume"])
@@ -284,11 +293,14 @@ def _retry_sleep(attempt: int) -> None:
     time_mod.sleep(min(1.0, 0.05 * (2 ** attempt)) + random.uniform(0.0, 0.04))
 
 
-def _old_scale_predicate(split_replace: Mapping[str, date], replace_from: Optional[date]) -> str:
+def _old_scale_predicate(
+    split_replace: Mapping[str, date], replace_from: Optional[date], market: Market | None,
+) -> str:
+    tz = (market or settings.MARKET_PROFILE).tz
     since = f" AND t.session_date >= {_quote_sql_str(replace_from.isoformat())}" if replace_from else ""
     parts = []
     for ticker, split_date in sorted(split_replace.items()):
-        day_after = datetime.combine(split_date + timedelta(days=1), time(0, 0), tzinfo=IST)
+        day_after = datetime.combine(split_date + timedelta(days=1), time.min, tzinfo=tz)
         parts.append(
             f"(t.ticker = {_quote_sql_str(ticker.upper())} "
             f"AND t.session_date < {_quote_sql_str(split_date.isoformat())}{since} "
@@ -308,32 +320,37 @@ def newest_ingested(bars: pd.DataFrame) -> dict[tuple[str, str], datetime]:
     return out
 
 
-def is_superseded(row: Mapping[str, object], newest: Mapping[tuple[str, str], datetime], now: datetime) -> bool:
+def is_superseded(
+    row: Mapping[str, object],
+    newest: Mapping[tuple[str, str], datetime],
+    now: datetime,
+    market: Market | None = None,
+) -> bool:
     """True when a ``row`` held in memory is from an earlier session and may no longer be right.
 
     That is: it was fetched on an earlier day (a split may have changed the prices since, and the
     daily job may have removed the session), or the table has a newer answer for the session. The
-    day turns over at 09:00 IST, before a split can take effect, so a save around midnight is kept.
+    day turns over at 09:00 local time, before a split can take effect, so a save around midnight is kept.
     """
-    now_ist = now.astimezone(IST)
+    now_local = now.astimezone((market or settings.MARKET_PROFILE).tz)
     day = str(row["session_date"])
-    if day >= now_ist.date().isoformat():
+    if day >= now_local.date().isoformat():
         return False
     ts = parse_iso_utc(row.get("_ingested_at"))
-    if ts is None or ts.astimezone(IST).date() < (now_ist - HELD_BARS_DAY_START).date():
+    if ts is None or _local_date(ts, market) < (now_local - HELD_BARS_DAY_START).date():
         return True
     stored = newest.get((str(row["ticker"]), day))
     return stored is not None and ts < stored
 
 
-def _drop_superseded(clean: pd.DataFrame, now: datetime, path: Path) -> pd.DataFrame:
-    settled = clean.loc[clean["session_date"] < now.astimezone(IST).date().isoformat()]
+def _drop_superseded(clean: pd.DataFrame, now: datetime, path: Path, market: Market | None) -> pd.DataFrame:
+    settled = clean.loc[clean["session_date"] < _local_date(now, market).isoformat()]
     if settled.empty:
         return clean
     newest = newest_ingested(read_bars(
         settled["ticker"].unique().tolist(), settled["session_date"].unique().tolist(), table_path=path
     ))
-    keep = [not is_superseded(row, newest, now) for row in clean.to_dict(orient="records")]
+    keep = [not is_superseded(row, newest, now, market) for row in clean.to_dict(orient="records")]
     return clean.loc[keep].reset_index(drop=True)
 
 
@@ -345,6 +362,7 @@ def upsert_bars(
     held_until: Optional[datetime] = None,
     table_path: Optional[Path | str] = None,
     lock_path: Optional[Path | str] = None,
+    market: Market | None = None,
 ) -> int:
     """MERGE intraday bars on ``(ticker, interval_min, bar_start)`` under the inter-process lock.
 
@@ -355,7 +373,7 @@ def upsert_bars(
     ``held_until`` is the current time for rows that were held in memory: it leaves out the ones
     ``is_superseded`` rejects, so a late write never brings back bars that a newer answer removed.
     """
-    clean = normalize_bars(df)
+    clean = normalize_bars(df, market)
     if clean.empty:
         return 0
 
@@ -372,7 +390,7 @@ def upsert_bars(
 
     with file_lock(lpath):
         if held_until is not None:
-            clean = _drop_superseded(clean, held_until, path)
+            clean = _drop_superseded(clean, held_until, path, market)
             if clean.empty:
                 return 0
         arrow_tbl = _to_arrow(clean)
@@ -398,7 +416,7 @@ def upsert_bars(
                 )
                 if split_replace:
                     merge = merge.when_not_matched_by_source_delete(
-                        predicate=_old_scale_predicate(split_replace, replace_from)
+                        predicate=_old_scale_predicate(split_replace, replace_from, market)
                     )
                 merge.execute()
                 return len(clean)
@@ -466,6 +484,7 @@ def final_sessions(
     *,
     interval_min: int = INTERVAL_MIN,
     table_path: Optional[Path | str] = None,
+    market: Market | None = None,
 ) -> dict[str, set[str]]:
     """Map ``ticker -> {session_date}`` for sessions that have at least one FINAL row."""
     df = read_bars(tickers, session_dates, interval_min=interval_min, table_path=table_path)
@@ -475,7 +494,7 @@ def final_sessions(
     for ticker, session_date, ingested_at in zip(df["ticker"], df["session_date"], df["_ingested_at"]):
         day = str(session_date)
         t = str(ticker)
-        if day in out.get(t, ()) or is_ingested_final(ingested_at, day):
+        if day in out.get(t, ()) or is_ingested_final(ingested_at, day, market):
             out.setdefault(t, set()).add(day)
     return out
 
@@ -487,15 +506,17 @@ def job_final_sessions(
     today: Optional[date] = None,
     interval_min: int = INTERVAL_MIN,
     table_path: Optional[Path | str] = None,
+    market: Market | None = None,
 ) -> dict[str, set[str]]:
     """Map ``ticker -> {session_date}`` for sessions considered done by the daily job.
 
     A stored session counts as done when it is FINAL by the timestamp rule (``_ingested_at`` >
-    ``session_date`` 15:45 IST) AND either its last bar starts at 15:00 IST or later, OR it was
-    ingested on a later IST date than the session. A FINAL session dated ``today`` always counts as
+    ``session_final_after``) AND either its last bar starts at ``market.last_bar_complete`` or later,
+    OR it was ingested on a later local date than the session. A FINAL session dated ``today`` always counts as
     done, so a cut-short answer is asked for again on a later day, not on every run that evening.
-    Single table read.
+    Single table read. A US half day ends early, so it always looks cut short and is asked for once more.
     """
+    market = market or settings.MARKET_PROFILE
     df = read_bars(tickers, session_dates, interval_min=interval_min, table_path=table_path)
     out: dict[str, set[str]] = {}
     if df.empty:
@@ -512,8 +533,8 @@ def job_final_sessions(
         later_day = False
         if ts is not None:
             day = date.fromisoformat(day_str)
-            final_ok = ts > session_final_after(day)
-            later_day = ts.astimezone(IST).date() > day
+            final_ok = ts > session_final_after(day, market)
+            later_day = _local_date(ts, market) > day
         bar_i = int(bar_start)
         prev = seen.get(key)
         if prev is None:
@@ -526,8 +547,8 @@ def job_final_sessions(
         if later_day or (today is not None and day_str == today.isoformat()):
             out.setdefault(t, set()).add(day_str)
             continue
-        last_bar_ist = datetime.fromtimestamp(max_bar_start, tz=timezone.utc).astimezone(IST)
-        if last_bar_ist.date() > date.fromisoformat(day_str) or last_bar_ist.time() >= LAST_BAR_COMPLETE_TIME:
+        last_bar = datetime.fromtimestamp(max_bar_start, tz=timezone.utc).astimezone(market.tz)
+        if last_bar.date() > date.fromisoformat(day_str) or last_bar.time() >= market.last_bar_complete:
             out.setdefault(t, set()).add(day_str)
     return out
 
@@ -609,6 +630,7 @@ def parse_yf_intraday_frame(
     run_id: str,
     ingested_at: str,
     source: str = SOURCE_NAME,
+    market: Market | None = None,
 ) -> pd.DataFrame:
     """Convert a ``yf.download(..., interval='5m')`` DataFrame into canonical intraday bar rows."""
     if raw is None or raw.empty or not tickers:
@@ -631,17 +653,17 @@ def parse_yf_intraday_frame(
             idx_utc = idx.tz_localize("UTC")
         else:
             idx_utc = idx.tz_convert("UTC")
-        idx_ist = idx_utc.tz_convert(IST)
+        idx_local = idx_utc.tz_convert((market or settings.MARKET_PROFILE).tz)
         is_idx = settings.is_index_ticker(ticker)
 
-        for pos, (ts_utc, ts_ist) in enumerate(zip(idx_utc, idx_ist)):
+        for pos, (ts_utc, ts_local) in enumerate(zip(idx_utc, idx_local)):
             if pd.isna(ts_utc):
                 continue
             row = df_t.iloc[pos]
             records.append({
                 "ticker": ticker,
                 "bar_start": int(ts_utc.timestamp()),
-                "session_date": ts_ist.date().isoformat(),
+                "session_date": ts_local.date().isoformat(),
                 "interval_min": int(interval_min),
                 "open": _finite_or_none(row.get("Open")),
                 "high": _finite_or_none(row.get("High")),
@@ -655,7 +677,7 @@ def parse_yf_intraday_frame(
 
     if not records:
         return _empty_frame()
-    return normalize_bars(pd.DataFrame(records, columns=COLUMNS))
+    return normalize_bars(pd.DataFrame(records, columns=COLUMNS), market)
 
 
 def read_daily_nifty_dates(
@@ -663,12 +685,14 @@ def read_daily_nifty_dates(
     since: date,
     until: Optional[date] = None,
     prices_path: Optional[Path | str] = None,
+    market: Market | None = None,
 ) -> list[date]:
-    """Read ``^NSEI`` session dates from ``bronze_prices`` using partition/ticker pushdown."""
+    """Read the market index's session dates from ``bronze_prices`` using partition/ticker pushdown."""
     path = Path(prices_path) if prices_path is not None else Path(settings.TABLE_PATHS["bronze_prices"])
     if not _has_delta_log(path):
         return []
-    tbl = DeltaTable(str(path)).to_pyarrow_table(columns=["date"], filters=[("ticker", "=", "^NSEI")])
+    index = (market or settings.MARKET_PROFILE).index_ticker
+    tbl = DeltaTable(str(path)).to_pyarrow_table(columns=["date"], filters=[("ticker", "=", index)])
     if tbl.num_rows == 0:
         return []
     dates_col = tbl["date"].cast(pa.string())

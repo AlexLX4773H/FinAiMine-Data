@@ -2,11 +2,15 @@
 
 Serves tracked stocks from ``bronze_prices_intraday`` with an in-memory live overlay:
 - Refreshes once per minute only while someone views a 1/2/5-session chart during open market hours.
-- Fetches once after close when a wanted session is over and not yet FINAL (``_ingested_at > 15:45 IST``).
+- Fetches once after close when a wanted session is over and not yet FINAL (``_ingested_at``
+  after ``market.final`` that day).
 - Single-flight per ticker, global rate cap (30 calls/min), 10 s timeout, and back-off (1, 2, 5, 15 min).
-- Holiday / no-bars-by-09:30 cooldown (15 min), showing the latest stored sessions instead.
+- Holiday / no bars 15 minutes after the open: cooldown (15 min), showing the latest stored sessions instead.
 - Batches finished bars (bar end at least 60 s ago) into one Delta merge every 5 minutes, when a
   session becomes FINAL, and on shutdown. Forming bars stay in memory only.
+
+One service serves one country. The web process runs one per country, so the market is always passed on
+from here and never taken from the process's settings.
 """
 
 from collections import deque
@@ -24,6 +28,7 @@ import yfinance as yf
 
 from config import settings as cfg
 from config import store as config_store
+from config.markets import IN, Market
 from config.store import ConfigError
 from etl import intraday_store
 from jobrunner.platform.calc import round_price
@@ -37,14 +42,14 @@ GLOBAL_CAP_PER_MIN = 30
 GLOBAL_WINDOW_S = 60.0
 FETCH_TIMEOUT_S = 10.0
 BACKOFF_STEPS_S: tuple[int, ...] = (60, 120, 300, 900)
-HOLIDAY_CHECK_TIME = time(9, 30)
+HOLIDAY_CHECK_AFTER_OPEN = timedelta(minutes=15)
 HOLIDAY_COOLDOWN_S = 900.0
 FLUSH_INTERVAL_S = 300.0
 FINISHED_LAG_S = 60.0
 SESSIONS_CACHE_TTL_S = 30.0
 LOOKBACK_DAYS = 60
 KEEP_LIVE_S = 10 * 86_400  # in-memory bars older than the longest chart are dropped
-NEXT_OPEN_TIME = time(9, 16)
+REFRESH_AFTER_OPEN = timedelta(minutes=1)  # when the first bar of a session exists
 SOURCE_LABEL = "bronze_prices_intraday"
 
 
@@ -56,24 +61,29 @@ def _as_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
-def is_market_open(now_utc: datetime) -> bool:
-    """True on Mon-Fri during 09:15 <= IST < 15:30."""
-    local = _as_utc(now_utc).astimezone(intraday_store.IST)
+def _after_open(market: Market, delay: timedelta) -> time:
+    return (datetime.combine(date.min, market.open) + delay).time()
+
+
+def is_market_open(now_utc: datetime, market: Market) -> bool:
+    """True on Mon-Fri from the market's open until just before its close, in its own time."""
+    local = _as_utc(now_utc).astimezone(market.tz)
     if local.weekday() >= 5:
         return False
-    return intraday_store.SESSION_OPEN_TIME <= local.time() < intraday_store.SESSION_CLOSE_TIME
+    return market.open <= local.time() < market.close
 
 
-def next_weekday_open_ist(now_utc: datetime) -> datetime:
-    """Next weekday's 09:16 IST (today if weekday and before 09:16 IST)."""
-    local = _as_utc(now_utc).astimezone(intraday_store.IST)
+def next_weekday_open_ist(now_utc: datetime, market: Market) -> datetime:
+    """One minute after the market's next weekday open (today if that is still ahead), in its own time."""
+    local = _as_utc(now_utc).astimezone(market.tz)
+    refresh_time = _after_open(market, REFRESH_AFTER_OPEN)
     candidate = local.date()
-    if candidate.weekday() < 5 and local.time() < NEXT_OPEN_TIME:
-        return datetime.combine(candidate, NEXT_OPEN_TIME, tzinfo=intraday_store.IST)
+    if candidate.weekday() < 5 and local.time() < refresh_time:
+        return datetime.combine(candidate, refresh_time, tzinfo=market.tz)
     candidate += timedelta(days=1)
     while candidate.weekday() >= 5:
         candidate += timedelta(days=1)
-    return datetime.combine(candidate, NEXT_OPEN_TIME, tzinfo=intraday_store.IST)
+    return datetime.combine(candidate, refresh_time, tzinfo=market.tz)
 
 
 def default_fetcher(ticker: str, start: date, end: date) -> Optional[pd.DataFrame]:
@@ -112,7 +122,7 @@ class _TickerState:
 
 
 class IntradayLiveService:
-    """One shared instance per web process, attached to ``app.state.intraday_live``."""
+    """One shared instance per country in the web process (India's is ``app.state.intraday_live``)."""
 
     def __init__(
         self,
@@ -128,13 +138,16 @@ class IntradayLiveService:
         global_cap_per_min: int = GLOBAL_CAP_PER_MIN,
         timeout_s: float = FETCH_TIMEOUT_S,
         flush_interval_s: float = FLUSH_INTERVAL_S,
+        market: Market = IN,
     ) -> None:
+        self._market = market
+        table_paths = cfg.table_paths_for(market)
         self._fetcher = fetcher or default_fetcher
         self._now_fn = now_fn
         self._mono_fn = mono_fn
         self._live_enabled_fn = live_enabled_fn or self._default_live_enabled
-        self._table_path = Path(table_path) if table_path is not None else None
-        self._prices_path = Path(prices_path) if prices_path is not None else None
+        self._table_path = Path(table_path if table_path is not None else table_paths[SOURCE_LABEL])
+        self._prices_path = Path(prices_path if prices_path is not None else table_paths["bronze_prices"])
         self._lock_path = Path(lock_path) if lock_path is not None else None
         self._refresh_interval_s = refresh_interval_s
         self._global_cap = global_cap_per_min
@@ -176,16 +189,9 @@ class IntradayLiveService:
             except Exception:
                 logger.exception("Intraday live background flush failed; will retry next interval.")
 
-    def _effective_table_path(self) -> Path:
-        return self._table_path if self._table_path is not None else intraday_store.table_path_default()
-
-    def _effective_prices_path(self) -> Path:
-        return self._prices_path if self._prices_path is not None else Path(cfg.TABLE_PATHS["bronze_prices"])
-
-    @staticmethod
-    def _default_live_enabled() -> bool:
+    def _default_live_enabled(self) -> bool:
         try:
-            ingestion = config_store.load("ingestion")
+            ingestion = config_store.load("ingestion", market=self._market)
         except (ConfigError, OSError):
             return False
         return bool(ingestion.sources.intraday.enabled and ingestion.sources.intraday.live)
@@ -207,13 +213,15 @@ class IntradayLiveService:
                 cached_at, cached_day, cached = self._sessions_cache
                 if cached_day == today and (now_mono - cached_at) < SESSIONS_CACHE_TTL_S:
                     return list(cached)
-        tpath = self._effective_table_path()
-        ppath = self._effective_prices_path()
+        tpath = self._table_path
+        ppath = self._prices_path
         parts = set(intraday_store.list_partitions(table_path=tpath))
         oldest = today - timedelta(days=LOOKBACK_DAYS - 1)
         daily = {
             d.isoformat()
-            for d in intraday_store.read_daily_nifty_dates(since=oldest, until=today, prices_path=ppath)
+            for d in intraday_store.read_daily_nifty_dates(
+                since=oldest, until=today, prices_path=ppath, market=self._market
+            )
         }
         today_iso = today.isoformat()
         combined = sorted(d for d in (parts | daily) if d <= today_iso)
@@ -288,7 +296,7 @@ class IntradayLiveService:
         unfinal_closed = [
             date.fromisoformat(d)
             for d in wanted
-            if now_utc > intraday_store.session_final_after(d)
+            if now_utc > intraday_store.session_final_after(d, self._market)
             and d not in final_map
             and d not in st.final_in_memory
             and d not in st.closed_attempted
@@ -379,7 +387,7 @@ class IntradayLiveService:
         with self._pending_lock:
             if any(str(row["session_date"]) == day_iso for row in st.live_bars.values()):
                 return True
-        return not intraday_store.read_bars([ticker], [day_iso], table_path=self._effective_table_path()).empty
+        return not intraday_store.read_bars([ticker], [day_iso], table_path=self._table_path).empty
 
     def _absorb_frame(
         self,
@@ -396,6 +404,7 @@ class IntradayLiveService:
             [ticker],
             run_id="live",
             ingested_at=fetch_utc.isoformat(),
+            market=self._market,
         )
         if parsed.empty:
             return False, set()
@@ -422,7 +431,7 @@ class IntradayLiveService:
                     if self._is_newer(row, self._pending.get(key)):
                         self._pending[key] = row
                     if session_date not in st.final_in_memory:
-                        if fetch_utc > intraday_store.session_final_after(session_date):
+                        if fetch_utc > intraday_store.session_final_after(session_date, self._market):
                             st.final_in_memory.add(session_date)
                             became_final = True
         return became_final, dates_seen
@@ -436,7 +445,7 @@ class IntradayLiveService:
         # Memory first: a flush moves bars from memory to the table, so this order never misses one.
         with self._pending_lock:
             live_rows = list(st.live_bars.values())
-        tpath = self._effective_table_path()
+        tpath = self._table_path
         stored_df = intraday_store.read_bars([ticker], shown_sessions, table_path=tpath)
         newest = intraday_store.newest_ingested(stored_df)
         now_utc, _ = self._now()
@@ -464,7 +473,9 @@ class IntradayLiveService:
 
         shown_set = set(shown_sessions)
         for row in live_rows:
-            if str(row["session_date"]) in shown_set and not intraday_store.is_superseded(row, newest, now_utc):
+            if str(row["session_date"]) in shown_set and not intraday_store.is_superseded(
+                row, newest, now_utc, self._market
+            ):
                 _put(row)
 
         updated_at = latest_ingested.isoformat() if latest_ingested is not None else None
@@ -476,7 +487,7 @@ class IntradayLiveService:
         out: set[str] = set()
         for session_date, ingested_at in zip(df["session_date"], df["_ingested_at"]):
             day = str(session_date)
-            if day not in out and intraday_store.is_ingested_final(ingested_at, day):
+            if day not in out and intraday_store.is_ingested_final(ingested_at, day, self._market):
                 out.add(day)
         return out
 
@@ -505,14 +516,14 @@ class IntradayLiveService:
                     return candidate.isoformat()
             return (now_utc + timedelta(seconds=self._refresh_interval_s)).isoformat()
 
-        local = now_utc.astimezone(intraday_store.IST)
+        local = now_utc.astimezone(self._market.tz)
         if (
             local.weekday() < 5
-            and intraday_store.SESSION_CLOSE_TIME <= local.time() <= intraday_store.SESSION_FINAL_TIME
+            and self._market.close <= local.time() <= self._market.final
             and not today_final
         ):
-            return (intraday_store.session_final_after(today) + timedelta(seconds=5)).isoformat()
-        return next_weekday_open_ist(now_utc).isoformat()
+            return (intraday_store.session_final_after(today, self._market) + timedelta(seconds=5)).isoformat()
+        return next_weekday_open_ist(now_utc, self._market).isoformat()
 
     def get(self, ticker: str, sessions: int = 1, *, symbol: Optional[str] = None) -> StockIntraday:
         """Return 5-minute bars for ``ticker`` over the last ``sessions`` (1, 2, or 5) sessions."""
@@ -523,9 +534,9 @@ class IntradayLiveService:
         is_idx = cfg.is_index_ticker(clean_ticker)
 
         now_utc, now_mono = self._now()
-        today = now_utc.astimezone(intraday_store.IST).date()
+        today = now_utc.astimezone(self._market.tz).date()
         today_iso = today.isoformat()
-        market_open = is_market_open(now_utc)
+        market_open = is_market_open(now_utc, self._market)
         live_enabled = self._live_enabled_fn()
         st = self._state(clean_ticker)
 
@@ -533,8 +544,10 @@ class IntradayLiveService:
         in_holiday = self._in_holiday(st, today_iso, now_mono)
         wanted = self._candidate_sessions(known, today_iso, market_open, in_holiday, sessions)
 
-        tpath = self._effective_table_path()
-        final_map = intraday_store.final_sessions([clean_ticker], wanted, table_path=tpath).get(clean_ticker, set())
+        tpath = self._table_path
+        final_map = intraday_store.final_sessions(
+            [clean_ticker], wanted, table_path=tpath, market=self._market
+        ).get(clean_ticker, set())
 
         delayed_until: Optional[datetime] = None
         capped = False
@@ -568,7 +581,7 @@ class IntradayLiveService:
                                 in_holiday = self._in_holiday(st, today_iso, now_mono)
                                 wanted = self._candidate_sessions(known, today_iso, market_open, in_holiday, sessions)
                                 final_map = intraday_store.final_sessions(
-                                    [clean_ticker], wanted, table_path=tpath
+                                    [clean_ticker], wanted, table_path=tpath, market=self._market
                                 ).get(clean_ticker, set())
                                 plan = self._plan_fetch(st, wanted, final_map, today, now_utc, now_mono, market_open)
                                 if plan is not None:
@@ -602,13 +615,13 @@ class IntradayLiveService:
                                             # Track closed sessions checked once so illiquid gaps don't loop.
                                             for d in wanted if dates_seen else ():
                                                 if (
-                                                    fetch_utc > intraday_store.session_final_after(d)
+                                                    fetch_utc > intraday_store.session_final_after(d, self._market)
                                                     and d not in final_map
                                                     and d not in st.final_in_memory
                                                 ):
                                                     st.closed_attempted.add(d)
-                                            # Holiday / no trades by 09:30 IST cooldown.
-                                            local_now = fetch_utc.astimezone(intraday_store.IST)
+                                            # Holiday / no trades soon after the open: cooldown.
+                                            local_now = fetch_utc.astimezone(self._market.tz)
                                             if (
                                                 include_today
                                                 and today_iso not in dates_seen
@@ -620,7 +633,7 @@ class IntradayLiveService:
                                             elif (
                                                 include_today
                                                 and today_iso not in dates_seen
-                                                and local_now.time() >= HOLIDAY_CHECK_TIME
+                                                and local_now.time() >= _after_open(self._market, HOLIDAY_CHECK_AFTER_OPEN)
                                             ):
                                                 st.holiday_date = today_iso
                                                 st.holiday_until_mono = fetch_mono + HOLIDAY_COOLDOWN_S
@@ -664,7 +677,7 @@ class IntradayLiveService:
         if shown_sessions:
             prev_close = round_price(
                 intraday_store.read_prev_daily_close(
-                    clean_ticker, shown_sessions[0], prices_path=self._effective_prices_path()
+                    clean_ticker, shown_sessions[0], prices_path=self._prices_path
                 )
             )
 
@@ -728,9 +741,10 @@ class IntradayLiveService:
             try:
                 written = intraday_store.upsert_bars(
                     df,
-                    table_path=self._effective_table_path(),
+                    table_path=self._table_path,
                     lock_path=self._lock_path,
                     held_until=self._now()[0],
+                    market=self._market,
                 )
             except Exception:
                 logger.exception("Failed to flush %d intraday bars; will retry on next flush.", len(batch))

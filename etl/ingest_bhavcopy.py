@@ -11,6 +11,7 @@ from typing import List, Optional
 import pandas as pd
 
 from config import store
+from config.markets import IN
 from config.settings import TABLE_PATHS, new_run_id, nse_symbol_to_ticker
 from config.spark_config import upsert_delta_table
 from etl import run_state
@@ -111,7 +112,7 @@ def run_ingest_bhavcopy(days: Optional[List[datetime.date]] = None, run_id: Opti
     state = run_state.load_or_bootstrap("bhavcopy")
     if days is None:
         known = state.keys.get(BHAVCOPY_KEY)
-        days = run_state.plan_sessions(known.last_date if known else None, run_state.today_ist(),
+        days = run_state.plan_sessions(known.last_date if known else None, run_state.market_today(IN),
                                        src.backfill_sessions, cfg.overlap_days, src.max_sessions_per_run)
     target_days = sorted(days)
     logger.info("Starting bronze bhavcopy ingest for %d session(s).", len(target_days))

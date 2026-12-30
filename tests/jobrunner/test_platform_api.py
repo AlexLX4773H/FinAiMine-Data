@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
+from config.markets import IN
 from jobrunner import tokens
 from jobrunner.config import Settings, load_settings
 from jobrunner.db import Db
@@ -808,7 +809,7 @@ def test_empty_warehouse_and_symbols_with_ampersand(tmp_path, platform_settings,
 # Eager reference from before pagination moved to the compact index.
 def _reference_articles(frame: pd.DataFrame, symbol_of: dict[str, str]) -> tuple[news.Article, ...]:
     """Every tracked article, one per URL, from a copy of ``silver_news``. Built once per table version."""
-    if frame.empty or any(col not in frame.columns for col in news._COLUMNS):
+    if frame.empty or any(col not in frame.columns for col in news._columns(IN)):
         return ()
     tracked = frame["ticker"].isin(symbol_of)
     has_url = frame["url"].map(lambda u: isinstance(u, str) and bool(u.strip())).fillna(False).astype(bool)
@@ -817,7 +818,7 @@ def _reference_articles(frame: pd.DataFrame, symbol_of: dict[str, str]) -> tuple
         return ()
     parsed = pd.to_datetime(frame["published_at_ist"], utc=True, errors="coerce", format="ISO8601")
     sane = parsed.between(news._EARLIEST, news._LATEST, inclusive="left").fillna(False).astype(bool)  # NaT is not between
-    frame = frame[sane].assign(when=parsed[sane].dt.tz_convert(news.IST).dt.floor("s"))
+    frame = frame[sane].assign(when=parsed[sane].dt.tz_convert(IN.tz).dt.floor("s"))
     frame = frame.sort_values("ticker", kind="stable")
 
     symbols: dict[str, set[str]] = {}

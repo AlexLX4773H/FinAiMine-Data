@@ -19,6 +19,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from config import store as config_store
+from config.markets import IN
 from jobrunner.auth import check_expected_user, make_platform_need, origin_allowed as _auth_origin_allowed
 from jobrunner.config import Settings
 from jobrunner.host_policy import is_dashboard_host
@@ -134,7 +135,7 @@ def get_intraday_live(request: Request) -> IntradayLiveService:
 def get_universe(request: Request) -> Universe:
     root = request.app.state.config_store_path
     if root is None:
-        root = config_store.root()
+        root = config_store.root(market=IN)
     return load_universe(root, get_warehouse(request))
 
 

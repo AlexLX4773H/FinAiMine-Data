@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from config import store
+from config.markets import IN
 from config.store import ConfigError
 from jobrunner.auth import (
     STALE_ACCOUNT_MSG,
@@ -241,19 +242,19 @@ def _history_stamp(version: str) -> Optional[datetime]:
 
 
 def config_root(request: Request) -> Path:
-    return getattr(request.app.state, "config_store_path", None) or store.root()
+    return getattr(request.app.state, "config_store_path", None) or store.root(market=IN)
 
 
 def _load_universe_snapshot(root_path=None, *, include_history: bool = True) -> _UniverseSnapshot:
     """Read universe.json (and optionally its kept .history snapshots) without ever writing or seeding files."""
-    root = root_path if root_path is not None else store.root()
+    root = root_path if root_path is not None else store.root(market=IN)
     path = root / "universe.json"
     if not path.exists():
         return _UniverseSnapshot(exists=False, valid=True, enabled_symbols=frozenset(), file_mtime=None, history=())
     try:
         file_mtime = path.stat().st_mtime
         text = path.read_bytes().decode("utf-8-sig")
-        universe = store.validate_text("universe", text)
+        universe = store.validate_text("universe", text, market=IN)
         enabled = _enabled_symbols_from(universe)
     except (OSError, UnicodeDecodeError, ConfigError) as exc:
         logger.warning("Could not read universe.json while resolving tracking status: %s", exc)
@@ -275,7 +276,7 @@ def _load_universe_snapshot(root_path=None, *, include_history: bool = True) -> 
         for replaced_at, child in dated_files:
             try:
                 hist_text = child.read_bytes().decode("utf-8-sig")
-                hist_universe = store.validate_text("universe", hist_text)
+                hist_universe = store.validate_text("universe", hist_text, market=IN)
                 history.append((replaced_at, _enabled_symbols_from(hist_universe), True))
             except (OSError, UnicodeDecodeError, ValueError, ConfigError):
                 history.append((replaced_at, frozenset(), False))
@@ -572,13 +573,13 @@ def _enable_entry(data: Dict[str, Any], universe: store.Universe, row: Requested
 
 def enable_requested_symbol(db: Db, root: Path, row: RequestedSymbol, *, who: str, scheme_code: str) -> None:
     with _MEMBERSHIP_LOCK:
-        text, etag = store.read_text("universe", root_path=root)
-        universe = store.validate_text("universe", text)
+        text, etag = store.read_text("universe", root_path=root, market=IN)
+        universe = store.validate_text("universe", text, market=IN)
         data = json.loads(text)
         if _enable_entry(data, universe, row, scheme_code.strip()):
             store.save_text(
                 "universe", json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-                if_match=etag, who=who, root_path=root,
+                if_match=etag, who=who, root_path=root, market=IN,
             )
         _refresh_membership(db, [row.symbol], _load_universe_snapshot(root))
 
@@ -596,8 +597,8 @@ def enable_requested_symbols(
     Returns (changed_count, total_count). Raises BatchValidationError before mutating anything.
     """
     with _MEMBERSHIP_LOCK:
-        text, etag = store.read_text("universe", root_path=root)
-        current_universe = store.validate_text("universe", text)
+        text, etag = store.read_text("universe", root_path=root, market=IN)
+        current_universe = store.validate_text("universe", text, market=IN)
         data = json.loads(text)
         errors: List[str] = []
         changed_count = 0
@@ -606,7 +607,7 @@ def enable_requested_symbols(
             try:
                 changed = _enable_entry(candidate_data, current_universe, row, scheme_codes.get(row.symbol, "").strip())
                 if changed:
-                    current_universe = store.validate_text("universe", json.dumps(candidate_data))
+                    current_universe = store.validate_text("universe", json.dumps(candidate_data), market=IN)
                     data = candidate_data
                     changed_count += 1
             except (ConfigError, ValueError) as exc:
@@ -616,7 +617,7 @@ def enable_requested_symbols(
         if changed_count > 0:
             store.save_text(
                 "universe", json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-                if_match=etag, who=who, root_path=root,
+                if_match=etag, who=who, root_path=root, market=IN,
             )
         _refresh_membership(db, [row.symbol for row in rows], _load_universe_snapshot(root))
         return changed_count, len(rows)

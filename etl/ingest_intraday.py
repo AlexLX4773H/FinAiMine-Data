@@ -1,9 +1,10 @@
 """Bronze: ingest 5-minute intraday OHLCV bars from yfinance into ``bronze_prices_intraday``.
 
-Loads only the last 60 closed sessions (``^NSEI`` dates in ``bronze_prices``) that are neither FINAL
-(``_ingested_at > 15:45 IST``) nor already covered by run state (``state/intraday.json``); a covered
-session among the last few that has no rows is asked for again. When nothing is missing, makes zero Yahoo API calls. yfinance hides download errors, so a ticker counts as covered
-only when rows came back for it; an entirely empty answer is handled like a rate limit.
+Loads only the last 60 closed sessions (the market index's dates in ``bronze_prices``) that are neither
+FINAL (``_ingested_at`` after ``market.final`` that day) nor already covered by run state
+(``state/intraday.json``); a covered session among the last few that has no rows is asked for again. When
+nothing is missing, makes zero Yahoo API calls. yfinance hides download errors, so a ticker counts as
+covered only when rows came back for it; an entirely empty answer is handled like a rate limit.
 
 If ``bronze_prices`` shows a share split after a ticker's last stored intraday session (or within
 its stored window and newer than those rows' ``_ingested_at``), refetches the ticker's full
@@ -19,7 +20,8 @@ from typing import AbstractSet, Callable, Dict, List, Mapping, Optional, Sequenc
 import pandas as pd
 import yfinance as yf
 
-from config import store
+from config import settings, store
+from config.markets import Market
 from config.settings import new_run_id
 from config.store import KeyRange
 from etl import intraday_store, run_state
@@ -66,11 +68,12 @@ def wanted_sessions(
     now_utc: datetime,
     *,
     max_sessions: int = MAX_SESSIONS,
+    market: Market | None = None,
 ) -> List[date]:
-    """Closed ``^NSEI`` sessions among the last ``max_sessions``, ascending."""
+    """Closed sessions of the market index (``nifty_dates``) among the last ``max_sessions``, ascending."""
     closed = {
         d for d in nifty_dates
-        if d <= today and now_utc > intraday_store.session_final_after(d)
+        if d <= today and now_utc > intraday_store.session_final_after(d, market)
     }
     return sorted(closed)[-max_sessions:]
 
@@ -80,12 +83,14 @@ def find_split_refetch_tickers(
     splits_by_ticker: Mapping[str, Sequence[date]],
     stored_ingested: Mapping[str, Mapping[str, datetime]],
     today: date,
+    market: Market | None = None,
 ) -> set[str]:
     """Tickers with sessions from before a split that were fetched on or before the split date.
 
     Rows fetched ``today`` are left alone, so several runs on the split date refetch only once. The
     next day fetches them one last time, because Yahoo may adjust old bars late.
     """
+    tz = (market or settings.MARKET_PROFILE).tz
     refetch: set[str] = set()
     for raw in tickers:
         ticker = raw.upper()
@@ -96,8 +101,8 @@ def find_split_refetch_tickers(
         for split_date in splits:
             if any(
                 date.fromisoformat(day_iso) < split_date
-                and ing_ts.astimezone(intraday_store.IST).date() <= split_date
-                and ing_ts.astimezone(intraday_store.IST).date() < today
+                and ing_ts.astimezone(tz).date() <= split_date
+                and ing_ts.astimezone(tz).date() < today
                 for day_iso, ing_ts in stored.items()
             ):
                 refetch.add(ticker)
@@ -172,7 +177,7 @@ def plan_intraday(
 
 def fetch_yfinance_intraday(tickers: Sequence[str], start: date, end: date) -> Optional[pd.DataFrame]:
     """Download 5-minute OHLCV bars from yfinance covering ``[start, end]`` (possibly more)."""
-    if (run_state.today_ist() - start).days > MAX_START_AGE_DAYS:
+    if (run_state.market_today() - start).days > MAX_START_AGE_DAYS:
         span = {"period": MAX_SESSIONS_PERIOD}
     else:
         span = {"start": start.isoformat(), "end": (end + timedelta(days=1)).isoformat()}
@@ -212,7 +217,7 @@ def _key_after_split_refetch(
         ts = stored.get(day.isoformat())
         if ts is None:
             return old is None or not (old.covered_from <= day <= old.last_date)
-        return ts.astimezone(intraday_store.IST).date() <= split_date
+        return ts.astimezone(settings.MARKET_PROFILE.tz).date() <= split_date
 
     lost = [day for day in wanted if is_lost(day)]
     if not lost:
@@ -258,7 +263,8 @@ def run_ingest_intraday(
         now_utc = now_utc.replace(tzinfo=timezone.utc)
     else:
         now_utc = now_utc.astimezone(timezone.utc)
-    today = now_utc.astimezone(intraday_store.IST).date()
+    market = settings.MARKET_PROFILE  # as the tables and the config: a job serves one country
+    today = now_utc.astimezone(market.tz).date()
 
     target_tickers = [t.upper() for t in (tickers or store.tracked_tickers())]
     rid = run_id or new_run_id()
@@ -271,7 +277,8 @@ def run_ingest_intraday(
         nifty_dates = intraday_store.read_daily_nifty_dates(since=oldest, until=today)
         wanted = wanted_sessions(nifty_dates, today, now_utc)
         if not wanted:
-            logger.info("No closed ^NSEI sessions in the last %d days; making zero API calls.", CALENDAR_SPAN_DAYS)
+            logger.info("No closed %s sessions in the last %d days; making zero API calls.",
+                        market.index_ticker, CALENDAR_SPAN_DAYS)
             deleted = intraday_store.delete_older_than(today - timedelta(days=cfg.sources.intraday.retention_days))
             if deleted:
                 logger.info("Deleted %d intraday partition(s) past retention.", deleted)

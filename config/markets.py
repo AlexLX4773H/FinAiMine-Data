@@ -27,6 +27,11 @@ class Market:
     config_subdir: str
     suffixes: tuple[str, ...]
 
+    @property
+    def news_time_column(self) -> str:
+        """Where the news tables keep the publication time in this country's own time zone."""
+        return "published_at_ist" if self.id == "IN" else "published_at_local"
+
 
 IN = Market(
     "IN", "in", "India", "INR", ZoneInfo("Asia/Kolkata"),

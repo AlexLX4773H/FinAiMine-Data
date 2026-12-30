@@ -12,6 +12,7 @@ import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, TypeVar
 
 from config import store
+from config.markets import IN
 from jobrunner import jobs, targets
 from jobrunner.config import Settings
 from jobrunner.db import Db, RunRow, StepRow
@@ -133,7 +134,7 @@ def definition_chips(steps: Sequence[StepRow], db: Db, settings: Settings) -> Li
 def _switched_off(job_id: str) -> bool:
     """Is this ingest job's source switched off on the Config page? (The job then does nothing.)"""
     try:
-        source = getattr(store.load("ingestion").sources, job_id.removeprefix("ingest_"), None)
+        source = getattr(store.load("ingestion", market=IN).sources, job_id.removeprefix("ingest_"), None)
     except (store.ConfigError, OSError):
         return False
     return job_id.startswith("ingest_") and source is not None and not source.enabled

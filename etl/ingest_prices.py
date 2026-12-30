@@ -15,7 +15,8 @@ import pandas as pd
 import requests
 import yfinance as yf
 
-from config import store
+from config import settings, store
+from config.markets import IN, Market
 from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import upsert_delta_table
 from etl import intraday_store, run_state
@@ -58,6 +59,7 @@ def fetch_yfinance_prices(
     period: Optional[str] = None,
     start: Optional[datetime.date] = None,
     end: Optional[datetime.date] = None,
+    market: Market | None = None,
 ) -> pd.DataFrame:
     """Daily OHLCV for `period`, or from `start` to `end` (end exclusive, as in yfinance)."""
     if not tickers:
@@ -126,7 +128,9 @@ def fetch_yfinance_prices(
             df[col] = pd.to_numeric(df[col], errors="coerce")
     df["close_source"] = "yfinance"
     df.loc[df["close"].isna(), "close_source"] = None
-    missing = df.loc[(df["ticker"] == "^NSEI") & df["close"].isna()]
+    if (market or settings.MARKET_PROFILE) != IN:  # the NSE's file has only India's index
+        return df
+    missing = df.loc[(df["ticker"] == IN.index_ticker) & df["close"].isna()]
     # Bound requests even if a provider outage affects an entire multi-year backfill.
     for idx, row in missing.sort_values("date").tail(5).iterrows():
         close = _nifty_close(datetime.date.fromisoformat(row["date"]))
@@ -156,9 +160,11 @@ def run_ingest_prices(
         now_utc = now_utc.replace(tzinfo=datetime.timezone.utc)
     else:
         now_utc = now_utc.astimezone(datetime.timezone.utc)
-    today = now_utc.astimezone(intraday_store.IST).date()
+    market = settings.MARKET_PROFILE  # as the tables and the config: a job serves one country
+    today = now_utc.astimezone(market.tz).date()
     today_str = today.isoformat()
-    today_is_open = not (now_utc > intraday_store.session_final_after(today))
+    final_after = intraday_store.session_final_after(today, market)
+    today_is_open = not (now_utc > final_after)
     state = run_state.load_or_bootstrap("prices")
     logger.info("Starting bronze prices ingest (%d tickers).", len(target_tickers))
 
@@ -185,9 +191,10 @@ def run_ingest_prices(
                 dropped_count = int(is_today.sum())
                 df = df.loc[~is_today].reset_index(drop=True)
                 logger.info(
-                    "Dropped %d unfinished row(s) for %s (session not final until after 15:45 IST).",
+                    "Dropped %d unfinished row(s) for %s (session not final until after %s).",
                     dropped_count,
                     today_str,
+                    final_after.astimezone(market.tz).strftime("%H:%M %Z"),
                 )
 
         loaded = run_state.loaded_ranges(df, "ticker", "date")

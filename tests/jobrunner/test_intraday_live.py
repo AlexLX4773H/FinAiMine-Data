@@ -16,13 +16,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from config import store
+from config.markets import IN
 from etl import ingest_intraday, intraday_store
 from jobrunner.config import Settings
 from jobrunner.intraday_live import IntradayLiveService
 from jobrunner.main import create_app
 from tests.jobrunner.platform_factories import make_config_store, make_warehouse
 
-IST = intraday_store.IST
+IST = IN.tz
 TEST_PASSWORD = "test-password-123"
 
 

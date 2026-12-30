@@ -16,7 +16,7 @@ from fastapi.responses import RedirectResponse
 from config import store
 from config.markets import IN
 from config.store import CONFIG_NAMES, ConfigError, KeyRange, StaleError
-from etl.run_state import today_ist, wanted_start
+from etl.run_state import market_today, wanted_start
 from jobrunner.jobs import validate_params
 from jobrunner.pages import Web
 
@@ -79,7 +79,7 @@ def _universe_summary(u: store.Universe) -> Dict[str, Any]:
 
 def _ingestion_summary(i: store.Ingestion) -> List[Tuple[str, str]]:
     s = i.sources
-    start = wanted_start(today_ist(), i.backfill_years)
+    start = wanted_start(market_today(IN), i.backfill_years)
     return [
         ("Backfill", f"{_plural(i.backfill_years, 'year', 'years')} (from {start})"),
         ("Overlap", f"{_plural(i.overlap_days, 'day', 'days')} fetched again before each key's last loaded date"),
@@ -127,7 +127,7 @@ def _file_view(name: str, posted: Optional[Tuple[str, str]]) -> Dict[str, Any]:
 
 
 def _state_view() -> List[Dict[str, Any]]:
-    today = today_ist()
+    today = market_today(IN)
     out = []
     for source in store.state_sources(market=IN):
         entry: Dict[str, Any] = {"source": source, "windowed": source in store.windowed_sources(market=IN), "state": None,

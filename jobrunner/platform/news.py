@@ -1,8 +1,9 @@
 """The news feed: tracked articles grouped by URL, filtered, paged and summarised.
 
 ``silver_news`` has one row per (ticker, article). Rows sharing a URL are one article linked to
-several stocks. Only enabled tickers count. Times are IST: an article's day is the local date of
-its ``published_at_ist``, parsed to whole seconds so ordering and the cursor agree.
+several stocks. Only enabled tickers count. Times are in the time zone of the warehouse's
+market: an article's day is the local date of its publication time (``Market.news_time_column``), parsed to
+whole seconds so ordering and the cursor agree. The API's ``published_at_ist`` keeps its name for the US.
 """
 
 import base64
@@ -22,26 +23,28 @@ from typing import BinaryIO
 import numpy as np
 import pandas as pd
 
+from config.markets import Market
 from jobrunner.platform.calc import round_value, snippet
 from jobrunner.platform.schemas import CoveredSymbol, DayCounts, NewsItem, NewsResponse, NewsSummary, Sentiment
 from jobrunner.platform.universe import Universe
 from jobrunner.platform.warehouse import Warehouse, release_build_memory
 
 NEWS_SOURCE = "silver_news"
-IST = "Asia/Kolkata"
 LABELS: tuple[Sentiment, ...] = ("bullish", "bearish", "neutral")
 _LABEL_BY_TEXT: dict[str, Sentiment] = {label: label for label in LABELS}
 DAILY_DAYS = 14
 MOST_COVERED_LIMIT = 5
 DEFAULT_WINDOW_DAYS = 7
 # Times outside this range are treated as unparseable: pandas can't sort them as nanoseconds, and before
-# 1945 the zone's offset is not +05:30. Real news is far inside it.
+# 1945 India's offset is not +05:30. Real news is far inside it.
 _EARLIEST = pd.Timestamp("1970-01-01", tz="UTC")
 _LATEST = pd.Timestamp("2200-01-01", tz="UTC")
-_COLUMNS = (
-    "ticker", "headline", "source", "url", "published_at_ist", "content", "sentiment_label", "sentiment_compound",
-)
 _FIELDS = ("url", "when", "source", "headline", "content", "sentiment_label", "sentiment_compound")
+
+
+def _columns(market: Market) -> tuple[str, ...]:
+    return ("ticker", "headline", "source", "url", market.news_time_column, "content", "sentiment_label",
+            "sentiment_compound")
 
 
 class BadCursor(ValueError):
@@ -51,7 +54,7 @@ class BadCursor(ValueError):
 @dataclass(frozen=True)
 class Article:
     id: str
-    when: pd.Timestamp  # IST, whole seconds
+    when: pd.Timestamp  # local time, whole seconds
     published: str
     day: date
     source: str
@@ -119,8 +122,9 @@ class ArticleIndex:
         # The table has a folder per ticker, so naming the page's tickers leaves the others unopened.
         linked = {self.symbols[i] for i in np.unique(self.links[np.isin(self.links[:, 0], positions), 1])}
         tickers = sorted(ticker for ticker, symbol in symbol_of.items() if symbol in linked)
-        frame = self.tables.rows(NEWS_SOURCE, _COLUMNS, [("ticker", "in", tickers), ("url", "in", urls)])
-        valid = _valid(frame, symbol_of).sort_values("ticker", kind="stable")
+        market = self.tables.market
+        frame = self.tables.rows(NEWS_SOURCE, _columns(market), [("ticker", "in", tickers), ("url", "in", urls)])
+        valid = _valid(frame, symbol_of, market).sort_values("ticker", kind="stable")
         symbols = {u: set() for u in urls}
         for url, ticker in zip(valid.url, valid.ticker):
             symbols[url].add(symbol_of[ticker])
@@ -128,22 +132,24 @@ class ArticleIndex:
         return [_article(*r, tuple(sorted(symbols[r.url]))) for r in first[list(_FIELDS)].itertuples(index=False)]
 
 
-def _valid(frame: pd.DataFrame, symbol_of: dict[str, str]) -> pd.DataFrame:
+def _valid(frame: pd.DataFrame, symbol_of: dict[str, str], market: Market) -> pd.DataFrame:
     """The tracked rows with a URL and a sane time, which is added as ``when``."""
     tracked = frame.ticker.isin(symbol_of)
     frame = frame[tracked & frame.url.map(lambda u: isinstance(u, str) and bool(u.strip()))]
-    parsed = pd.to_datetime(frame.published_at_ist, utc=True, errors="coerce", format="ISO8601")
+    parsed = pd.to_datetime(frame[market.news_time_column], utc=True, errors="coerce", format="ISO8601")
     sane = parsed.between(_EARLIEST, _LATEST, inclusive="left")
-    return frame[sane].assign(when=parsed[sane].dt.tz_convert(IST).dt.floor("s"))
+    # Rounded in UTC: pandas can't round a local time that a clock change makes ambiguous.
+    return frame[sane].assign(when=parsed[sane].dt.floor("s").dt.tz_convert(market.tz))
 
 
 def _metadata(tables: Warehouse, symbol_of: dict[str, str], sources: dict[str, int]) -> Iterator[tuple]:
     """One row per valid table row for the sort, without its text. Fills ``sources`` with a code per source."""
-    projection = ("ticker", "url", "published_at_ist", "source", "sentiment_label")
+    market = tables.market
+    projection = ("ticker", "url", market.news_time_column, "source", "sentiment_label")
     labels = {label: i for i, label in enumerate(LABELS)}
     ranks = {t: i for i, t in enumerate(sorted(symbol_of))}
-    for frame in tables.batches(NEWS_SOURCE, projection, required=_COLUMNS):
-        valid = _valid(frame, symbol_of)
+    for frame in tables.batches(NEWS_SOURCE, projection, required=_columns(market)):
+        valid = _valid(frame, symbol_of, market)
         for r in valid.itertuples(index=False):
             source = _text(r.source)
             yield (r.url, ranks[r.ticker], r.when.value, r.when.date().toordinal(),
@@ -224,7 +230,7 @@ def decode_cursor(cursor: str) -> tuple[int, str]:
     when = pd.to_datetime(parts[0], utc=True, errors="coerce", format="ISO8601")
     if pd.isna(when) or not _EARLIEST <= when < _LATEST:
         raise BadCursor(cursor)
-    return (-when.tz_convert(IST).floor("s").value, parts[1])
+    return (-when.floor("s").value, parts[1])
 
 
 # ---- the query -------------------------------------------------------------------------

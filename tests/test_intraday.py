@@ -16,10 +16,11 @@ import pytest
 
 import run_pipeline
 from config import store
+from config.markets import IN
 from config.store import KeyRange, SourceState
 from etl import ingest_intraday, intraday_store
 
-IST = intraday_store.IST
+IST = IN.tz
 
 
 def _ist(d: date, hh: int, mm: int, ss: int = 0) -> datetime:

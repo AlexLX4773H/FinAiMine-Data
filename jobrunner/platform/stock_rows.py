@@ -1,11 +1,12 @@
 """Stock rows and stock detail, built from the warehouse and nothing else.
 
-Every per-stock series is put on the market's session calendar (the ^NSEI dates, or the union
-of all dates when ^NSEI is absent) ending at the latest session of the same snapshot (the max
+Every per-stock series is put on the market's session calendar (its index's dates, or the union
+of all dates when the index is absent) ending at the latest session of the same snapshot (the max
 of those dates) before anything is calculated. A stock with no row, or a null close, on the
 latest session therefore has no close, change or return: it never borrows an older value.
 Numbers are rounded here, at the response boundary; ``jobrunner.platform.calc`` stays unrounded.
-Missing is ``None``, never 0.
+Missing is ``None``, never 0. "Nifty" in names here and in the API means the index of the warehouse's
+market: the Nifty 50, or the S&P 500 for the US.
 
 The snapshot is built once per set of table versions and the stock views once per snapshot,
 universe and spike ratio (``Warehouse.derived`` / ``Warehouse.memo``). Both are shared between
@@ -15,6 +16,7 @@ requests: nothing here or in a caller may mutate them.
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
+from functools import partial
 from types import MappingProxyType
 
 import numpy as np
@@ -63,7 +65,7 @@ from jobrunner.platform.schemas import (
     Technicals,
 )
 from jobrunner.platform.universe import Universe, UniverseStock, symbol_of
-from jobrunner.platform.warehouse import NIFTY_TICKER, FeatureHistory, Warehouse
+from jobrunner.platform.warehouse import FeatureHistory, Warehouse
 
 STOCK_SOURCE = "gold_stock_features,gold_sentiment_agg,gold_predictions,silver_fundamentals"
 STOCK_SOURCE_NO_PREDICTIONS = "gold_stock_features,gold_sentiment_agg,silver_fundamentals"
@@ -106,25 +108,25 @@ def normalise_symbol(raw: str) -> str:
 # ---- market calendar -------------------------------------------------------------------
 
 
-def _session_dates(features: pd.DataFrame) -> pd.Series:
-    """The market's session dates as ISO strings: the ^NSEI dates, else every date seen."""
+def _session_dates(features: pd.DataFrame, index_ticker: str) -> pd.Series:
+    """The market's session dates as ISO strings: its index's dates, else every date seen."""
     if features.empty or "date" not in features.columns:
         return pd.Series(dtype=object)
-    nifty_dates = features.loc[features["ticker"] == NIFTY_TICKER, "date"].dropna()
+    nifty_dates = features.loc[features["ticker"] == index_ticker, "date"].dropna()
     return nifty_dates if not nifty_dates.empty else features["date"].dropna()
 
 
-def _latest_session(features: pd.DataFrame) -> str | None:
-    """The latest session (ISO): the last ^NSEI date, else the last date of any row."""
-    dates = _session_dates(features)
+def _latest_session(features: pd.DataFrame, index_ticker: str) -> str | None:
+    """The latest session (ISO): the index's last date, else the last date of any row."""
+    dates = _session_dates(features, index_ticker)
     return None if dates.empty else str(dates.max())
 
 
-def _calendar(features: pd.DataFrame, latest: str | None) -> pd.Index:
+def _calendar(features: pd.DataFrame, latest: str | None, index_ticker: str) -> pd.Index:
     """The market's sessions up to ``latest`` (ISO), ascending, as ``datetime.date``."""
     if latest is None:
         return pd.Index([], dtype=object)
-    sessions = {date.fromisoformat(d) for d in _session_dates(features) if d <= latest}
+    sessions = {date.fromisoformat(d) for d in _session_dates(features, index_ticker) if d <= latest}
     return pd.Index(sorted(sessions), dtype=object)
 
 
@@ -136,8 +138,8 @@ def _on_calendar(frame: pd.DataFrame, column: str, calendar: pd.Index) -> pd.Ser
     return series[~series.index.duplicated(keep="last")].reindex(calendar)
 
 
-def _nifty_close(features: pd.DataFrame, calendar: pd.Index) -> pd.Series:
-    nifty_rows = features[features["ticker"] == NIFTY_TICKER] if "ticker" in features.columns else features
+def _nifty_close(features: pd.DataFrame, calendar: pd.Index, index_ticker: str) -> pd.Series:
+    nifty_rows = features[features["ticker"] == index_ticker] if "ticker" in features.columns else features
     return _on_calendar(nifty_rows, "close", calendar)
 
 
@@ -185,11 +187,13 @@ def _up_to(frame: pd.DataFrame, latest: str | None) -> pd.DataFrame:
 
 def load_snapshot(wh: Warehouse) -> Snapshot:
     """Build once per set of Delta versions, using a separate projection for the latest session."""
-    return wh.derived(SNAPSHOT_TABLES, "snapshot", _build_snapshot, feature_history=True)
+    build = partial(_build_snapshot, index_ticker=wh.market.index_ticker)
+    return wh.derived(SNAPSHOT_TABLES, "snapshot", build, feature_history=True)
 
 
 def _build_snapshot(
-    feature_source: FeatureHistory, sentiment: pd.DataFrame, predictions: pd.DataFrame, fundamentals: pd.DataFrame
+    feature_source: FeatureHistory, sentiment: pd.DataFrame, predictions: pd.DataFrame, fundamentals: pd.DataFrame,
+    *, index_ticker: str,
 ) -> Snapshot:
     """The snapshot of these tables; ``as_of`` comes from this same snapshot."""
     features = feature_source.rows
@@ -200,9 +204,9 @@ def _build_snapshot(
         dates = iso_dates(pd.DataFrame({"date": unique}))["date"]
         lookup = np.append(dates.to_numpy(dtype=object), np.nan)  # missing code is -1
         features["date"] = lookup[codes]
-    latest = _latest_session(features)
-    calendar = _calendar(features, latest)
-    nifty = _nifty_close(features, calendar)
+    latest = _latest_session(features, index_ticker)
+    calendar = _calendar(features, latest, index_ticker)
+    nifty = _nifty_close(features, calendar, index_ticker)
     # Technical indicators are used only for the latest session. Keep every
     # history row, including nulls and duplicates, in its original order.
     latest_rows = {}
@@ -217,7 +221,7 @@ def _build_snapshot(
         as_of=latest,
         calendar=calendar,
         nifty=nifty,
-        has_nifty=NIFTY_TICKER in by_ticker,
+        has_nifty=index_ticker in by_ticker,
         nifty_ret_1d=window_return_pct(nifty, days=1),
         nifty_ret_1m=window_return_pct(nifty, months=1),
         latest_rows=MappingProxyType(latest_rows),
@@ -685,9 +689,9 @@ def build_stock_history(
 
 
 def build_nifty_history(wh: Warehouse, start: date | None, end: date | None) -> IndexHistory:
-    """The Nifty 50's own daily closes (``start..end`` inclusive); a null close stays null."""
+    """The index's own daily closes (``start..end`` inclusive); a null close stays null."""
     t = load_snapshot(wh)
-    rows = _own_rows(t, NIFTY_TICKER, start, end)
+    rows = _own_rows(t, wh.market.index_ticker, start, end)
     return IndexHistory(
         as_of=t.as_of,
         source=HISTORY_SOURCE,

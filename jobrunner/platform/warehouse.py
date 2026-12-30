@@ -98,8 +98,6 @@ COLUMNS: dict[str, tuple[str, ...]] = {
     "bronze_instruments": ("source", "code", "kind", "symbol", "name", "isin", "isin_alt", "_ingested_at"),
 }
 
-NIFTY_TICKER = "^NSEI"
-
 T = TypeVar("T")
 
 

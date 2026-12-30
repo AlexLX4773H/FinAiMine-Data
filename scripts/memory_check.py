@@ -134,8 +134,9 @@ def year_batches(key, market, days, refresh):
             data.update(url=random_text(rng, int(article[-1])+1, 309).take(article),
                         ticker=pa.array(stocks).take(pos % len(stocks)),
                         source=sources.take(article % len(sources)),
-                        published_at=times.take(day), published_at_ist=times.take(day),
+                        published_at=times.take(day),
                         sentiment_label=pa.array(["bullish", "bearish", "neutral"]).take(article % 3))
+            data[market.news_time_column] = times.take(day)
         else:
             data.update(guess_id=pa.Array.from_buffers(pa.string(), n, [None, offsets, pa.py_buffer(ids)]),
                         model_id=pa.array(["pooled-gb", "stock-gb", "sector-gb"]).take(slot // 8 % 3),
@@ -148,6 +149,8 @@ def year_batches(key, market, days, refresh):
         columns = {}
         for spec in TABLE_DATA[key][1].split():
             name, _, kind = spec.partition(":")
+            if name == IN.news_time_column:
+                name = market.news_time_column
             if name in data:
                 columns[name] = data[name]
             elif kind == "b":
@@ -166,8 +169,7 @@ def generate(root, market, refresh=False, one_year=False):
     rng = np.random.default_rng(42 + int(refresh))
     stocks = symbols(market)
     days = pd.bdate_range(end="2026-12-29", periods=2512).strftime("%Y-%m-%d").to_numpy()
-    # Task 5 changes index handling. Until then the platform recognises only ^NSEI.
-    tickers = stocks + ["^NSEI"]
+    tickers = stocks + [market.index_ticker]
     for key, (rows, fields) in TABLE_DATA.items():
         if one_year and key in GROWING:
             batches = year_batches(key, market, days, refresh)
@@ -189,7 +191,7 @@ def generate(root, market, refresh=False, one_year=False):
             sessions = n // len(tickers)
             ticker = np.repeat(tickers, sessions)
             dates = np.tile(days[-sessions:], len(tickers))
-            ticker = np.append(ticker, ["^NSEI"] * (n - len(ticker)))
+            ticker = np.append(ticker, [market.index_ticker] * (n - len(ticker)))
             dates = np.append(dates, days[:n - len(dates)])
         elif key != "silver_fx_rates":
             ticker = np.resize(stocks, n)
@@ -197,6 +199,8 @@ def generate(root, market, refresh=False, one_year=False):
         data = {}
         for spec in fields.split():
             name, _, kind = spec.partition(":")
+            if name == IN.news_time_column:
+                name = market.news_time_column
             if market == US and name.startswith("delivery_"):
                 continue
             if name in ("ticker", "symbol") and key != "bronze_instruments":
@@ -205,7 +209,7 @@ def generate(root, market, refresh=False, one_year=False):
                 "period_start", "period_end", "quarter_end", "target_date_est", "tested_from", "tested_to"
             }:
                 values = dates
-            elif name in ("published_at", "published_at_ist", "issued_at"):
+            elif name in ("published_at", market.news_time_column, "issued_at"):
                 values = [d + "T12:00:00+00:00" for d in dates]
             elif name == "rate":
                 values = rng.uniform(70, 95, n)

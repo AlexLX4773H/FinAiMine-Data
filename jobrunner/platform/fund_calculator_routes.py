@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from config import store as config_store
+from config.markets import IN
 from jobrunner.auth import check_expected_user, make_platform_need, origin_allowed
 from jobrunner.platform.fund_calculator import (
     CalculatorBadRequest,
@@ -37,7 +38,7 @@ def _get_warehouse(request: Request) -> Warehouse:
 def _get_universe(request: Request) -> Universe:
     root = request.app.state.config_store_path
     if root is None:
-        root = config_store.root()
+        root = config_store.root(market=IN)
     return load_universe(root, _get_warehouse(request))
 
 

@@ -4,13 +4,13 @@ Also performs the one-time, idempotent import of legacy ``gold_predictions`` row
 retired ``per-stock-gb`` model when ``gold_prediction_guesses`` is empty.
 
 Scoring rules:
-- Target session is the ``h``-th market-calendar (``^NSEI``) session after ``as_of_date``.
+- Target session is the ``h``-th market-calendar (the country's index) session after ``as_of_date``.
   If it is not in the data yet, the guess stays pending (no row written).
 - Realized return uses ``adj_close`` from the same current Gold snapshot so later splits
   and dividends adjust both ends consistently.
 - Realized return of exactly 0 counts as wrong for both UP and DOWN guesses.
 - Non-counted reasons (realized return and ``right`` are still stored when known):
-  - ``late``: issued at or after 09:15 IST of the first session after ``as_of_date``.
+  - ``late``: issued at or after the market's open on the first session after ``as_of_date``.
   - ``repeat``: a later on-time run for the same ``(model_id, ticker, as_of_date, horizon)``.
   - ``no_price``: missing origin or target price with 10+ sessions elapsed past target.
   - ``price_break``: a single-day move beyond -35% / +50% inside ``(as_of_date, target_date]``.
@@ -21,11 +21,12 @@ from bisect import bisect_right
 from datetime import date, datetime, timezone
 import logging
 from typing import Callable, Optional
-from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 
+from config import settings
+from config.markets import Market
 from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import read_delta_table, write_delta_table, upsert_delta_table
 from etl import intraday_store
@@ -35,7 +36,6 @@ from models.horizons import LEGACY_MODEL_ID, LEGACY_RUN_ID, add_weekdays, make_g
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
-IST = ZoneInfo("Asia/Kolkata")
 NO_PRICE_WAIT_SESSIONS = 10
 PRICE_BREAK_DOWN = -0.35
 PRICE_BREAK_UP = 0.50
@@ -104,13 +104,13 @@ def _parse_issued_at(raw: object) -> Optional[datetime]:
     return dt.astimezone(timezone.utc)
 
 
-def _is_late(issued_dt: Optional[datetime], first_session_after: str) -> bool:
-    """True if issued at or after 09:15 IST on the first trading session after ``as_of_date``."""
+def _is_late(issued_dt: Optional[datetime], first_session_after: str, market: Market | None = None) -> bool:
+    """True if issued at or after the market's open on the first trading session after ``as_of_date``."""
     if issued_dt is None or pd.isna(issued_dt):
         return True
-    d = date.fromisoformat(first_session_after)
-    cutoff_ist = datetime(d.year, d.month, d.day, 9, 15, tzinfo=IST)
-    return issued_dt >= cutoff_ist.astimezone(timezone.utc)
+    market = market or settings.MARKET_PROFILE
+    cutoff = datetime.combine(date.fromisoformat(first_session_after), market.open, tzinfo=market.tz)
+    return issued_dt >= cutoff.astimezone(timezone.utc)
 
 
 def _build_price_index(features: pd.DataFrame) -> dict[str, tuple[np.ndarray, np.ndarray, dict[str, float]]]:
