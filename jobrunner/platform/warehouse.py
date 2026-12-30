@@ -1,5 +1,6 @@
 """Read-only, version-checked access to the local Delta warehouse."""
 
+import inspect
 import threading
 import time
 from collections.abc import Callable, Hashable
@@ -7,8 +8,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
+import numpy as np
 import pandas as pd
+import pyarrow as pa
 from deltalake import DeltaTable
+from pyarrow.dataset import Dataset, Scanner, field
+
+from config.markets import IN, Market
 
 TABLES: dict[str, str] = {
     "gold_stock_features": "gold/stock_features",
@@ -28,6 +34,62 @@ TABLES: dict[str, str] = {
     "bronze_instruments": "bronze/instruments",
 }
 
+# Older supported Arrow releases lack the option to discard parquet metadata.
+_SCAN_OPTIONS = {"cache_metadata": False} if "cache_metadata" in inspect.signature(Dataset.scanner).parameters else {}
+
+HISTORY = (
+    "ticker", "date", "open", "high", "low", "close", "volume", "delivery_pct",
+    "delivery_spike", "avg_sentiment", "news_count",
+)
+_FILING = ("ticker", "filing_id", "published_at", "revision", "source", "coverage")
+COLUMNS: dict[str, tuple[str, ...]] = {
+    "gold_stock_features": HISTORY + (
+        "delivery_qty", "week_52_high", "week_52_low", "dist_52w", "volatility_20d",
+        "rsi_14", "macd", "macd_signal", "macd_hist", "sma_20", "sma_50", "sma_200", "atr_14",
+    ),
+    "gold_sentiment_agg": (
+        "ticker", "date", "avg_sentiment", "news_count", "bullish_count", "bearish_count", "neutral_count",
+    ),
+    "gold_predictions": (
+        "ticker", "as_of_date", "_predicted_at", "predicted_return", "baseline_return", "implied_close",
+        "beats_baseline", "model_version", "horizon", "test_direction_accuracy", "baseline_direction_accuracy",
+        "test_mae_return", "baseline_mae_return", "train_end_date",
+    ),
+    "gold_prediction_guesses": (
+        "guess_id", "model_id", "ticker", "as_of_date", "horizon", "issued_at", "origin_close",
+        "predicted_return", "implied_close", "direction", "target_date_est",
+    ),
+    "gold_prediction_outcomes": (
+        "guess_id", "target_date", "realized_return", "right", "always_up_right", "abs_error", "counted", "reason",
+    ),
+    "gold_prediction_backtests": (
+        "model_id", "model_version", "run_id", "horizon", "tested_from", "tested_to", "n", "right_pct",
+        "always_up_pct", "up_said", "up_right", "down_said", "down_right", "mae", "periods", "created_at",
+    ),
+    "silver_news": (
+        "ticker", "headline", "source", "url", "published_at_ist", "content", "sentiment_label", "sentiment_compound",
+    ),
+    "silver_fundamentals": (
+        "ticker", "period", "revenue", "net_income", "eps", "pe_ratio", "market_cap", "debt_to_equity",
+        "pb_ratio", "dividend_yield", "profit_margin",
+    ),
+    "silver_mutual_funds": ("scheme_code", "scheme_name", "date", "nav"),
+    "silver_company_logos": ("ticker", "logo_url"),
+    "silver_shareholding": _FILING + (
+        "quarter_end", "promoters_pct", "dii_pct", "fii_pct", "public_pct", "mutual_funds_pct", "government_pct",
+    ),
+    "silver_financial_results": _FILING + (
+        "period_start", "period_end", "period_type", "consolidated", "total_income", "profit",
+        "face_value", "equity", "owners_equity", "total_debt",
+    ),
+    "silver_company_profile": (
+        "ticker", "as_of_date", "_ingested_at", "sector", "industry", "basic_industry",
+        "issued_shares", "face_value", "market_cap",
+    ),
+    "silver_fund_nav_cache": ("scheme_code", "date", "nav", "source", "fetched_at", "_ingested_at"),
+    "bronze_instruments": ("source", "code", "kind", "symbol", "name", "isin", "isin_alt", "_ingested_at"),
+}
+
 NIFTY_TICKER = "^NSEI"
 
 T = TypeVar("T")
@@ -35,7 +97,7 @@ T = TypeVar("T")
 
 @dataclass
 class _Cached:
-    frame: pd.DataFrame
+    table: DeltaTable | None
     version: int | None  # None when the table does not exist
     checked_at: float
 
@@ -46,8 +108,15 @@ class _Memo:
     value: Any
 
 
+@dataclass(frozen=True)
+class FeatureHistory:
+    """Every history row and a reader for full rows on selected raw session dates."""
+    rows: pd.DataFrame
+    current: Callable[[list], pd.DataFrame]
+
+
 class Warehouse:
-    """Caches each table as a DataFrame and re-reads it only when its Delta version moves.
+    """Caches Delta snapshots and the dashboard values built from them.
 
     The Delta log is consulted at most once per ``recheck_s`` seconds per table. Values derived
     from the tables (``derived``, ``memo``) are cached beside them, one entry per name, and rebuilt
@@ -58,29 +127,31 @@ class Warehouse:
     def __init__(
         self,
         root: Path,
+        market: Market = IN,
         recheck_s: float = 60.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.root = Path(root)
+        self.market = market
         self.recheck_s = recheck_s
         self._clock = clock
         self._cache: dict[str, _Cached] = {}
         self._memos: dict[Hashable, _Memo] = {}
         self._lock = threading.Lock()
+        self._build_locks: dict[Hashable, threading.Lock] = {}
+        self._table_locks = {key: threading.Lock() for key in TABLES}
 
     def table(self, key: str) -> pd.DataFrame:
         """Return the table as a DataFrame, or an empty frame when it is missing.
 
-        Raises KeyError for a key that is not in ``TABLES``. Every call returns a
-        deep copy, so callers may mutate the result freely (on any pandas version)
-        without touching the cache.
+        Raises KeyError for a key that is not in ``TABLES``. Every call owns its frame.
         """
-        return self._entry(key).frame.copy()
+        return _read(key, self._entry(key))
 
     def _entry(self, key: str) -> _Cached:
-        """The table's cache entry, re-read if its Delta version moved. The entry's frame is shared: never mutate it."""
-        path = self.root / TABLES[key]
-        with self._lock:
+        """Pin the Delta version, without retaining raw frames alongside derived values."""
+        path = self.root / (self.market.db_prefix + TABLES[key])
+        with self._table_locks[key]:
             now = self._clock()
             entry = self._cache.get(key)
             if entry is not None and now - entry.checked_at < self.recheck_s:
@@ -95,40 +166,115 @@ class Warehouse:
             if entry is not None and entry.version == version:
                 entry.checked_at = now
             else:
-                # Works across deltalake 0.17+ (including 1.6.x without engine="datafusion").
-                frame = table.to_pandas() if table is not None else pd.DataFrame()
-                entry = _Cached(frame=frame, version=version, checked_at=now)
+                entry = _Cached(table=table, version=version, checked_at=now)
                 self._cache[key] = entry
             return entry
 
     def memo(self, name: Hashable, token: Hashable, build: Callable[[], T]) -> T:
         """``build()``, cached under ``name`` until it is asked for with a different ``token``.
 
-        One entry per name: a new token replaces the old value. The lock is never held while
-        building, so two first callers may both build; the last write wins and both are correct.
-        The value is shared by every caller and must not be mutated.
+        A separate lock per name serializes builds and releases waiters even on failure.
+        No caller waits for a build under the registry lock or a table lock.
         """
         with self._lock:
+            lock = self._build_locks.setdefault(name, threading.Lock())
+        with lock:
             hit = self._memos.get(name)
-        if hit is not None and hit.token == token:
-            return hit.value
-        value = build()
-        with self._lock:
+            if hit is not None and hit.token == token:
+                return hit.value
+            value = build()
             self._memos[name] = _Memo(token=token, value=value)
-        return value
+            return value
 
     def versions(self, keys: tuple[str, ...]) -> tuple:
         """The Delta versions of these tables, to use in a ``memo`` token."""
         return tuple(self._entry(key).version for key in keys)
 
     def derived(
-        self, keys: tuple[str, ...], name: str, builder: Callable[..., T], extra: Hashable = ()
+        self, keys: tuple[str, ...], name: str, builder: Callable[..., T], extra: Hashable = (),
+        *, feature_history: bool = False,
     ) -> T:
         """``builder(*frames)`` over the tables ``keys``, cached until any of their versions (or ``extra``) changes.
 
-        The builder gets copies of the tables, so it may mutate them; what it returns is shared.
+        Only the winning builder reads frames. It owns them, and its result is shared.
         The versions in the token are those of the very frames the builder is given.
+        With feature_history, the builder gets a FeatureHistory for gold_stock_features.
         """
         entries = [self._entry(key) for key in keys]
-        token = (tuple(entry.version for entry in entries), extra)
-        return self.memo((keys, name), token, lambda: builder(*(entry.frame.copy() for entry in entries)))
+        token = (tuple(entry.version for entry in entries), extra, feature_history)
+
+        def build():
+            frames = []
+            for key, entry in zip(keys, entries):
+                if feature_history and key == "gold_stock_features":
+                    frames.append(_feature_history(entry))
+                else:
+                    frames.append(_read(key, entry))
+            return builder(*frames)
+
+        return self.memo((keys, name), token, build)
+
+
+def _feature_history(entry: _Cached) -> FeatureHistory:
+    """Bind the second projection to the very same Delta version as the history."""
+    def read(dates: list) -> pd.DataFrame:
+        return _read("gold_stock_features", entry, dates=dates)
+
+    return FeatureHistory(_read("gold_stock_features", entry, HISTORY), read)
+
+
+def _read(
+    key: str, entry: _Cached, projection: tuple[str, ...] | None = None, dates: list | None = None,
+) -> pd.DataFrame:
+    if entry.table is None:
+        return pd.DataFrame()
+    dataset = entry.table.to_pyarrow_dataset()
+    columns = [c for c in (projection or COLUMNS[key]) if c in dataset.schema.names]
+    # Bound parquet prefetch while scanning the ticker partitions.
+    predicate = field("date").isin(dates) if dates is not None else None
+    scanner = dataset.scanner(columns=columns, filter=predicate, fragment_readahead=1,
+                              batch_readahead=1, use_threads=False, **_SCAN_OPTIONS)
+    if key == "gold_stock_features" and dates is None:
+        frame = _features(scanner)
+    elif key == "bronze_instruments":
+        frame = scanner.to_table().to_pandas(types_mapper=pd.ArrowDtype)
+    else:
+        frame = scanner.to_table().to_pandas(split_blocks=True, use_threads=False)
+    if "ticker" in frame:
+        frame["ticker"] = frame["ticker"].astype("category")
+    return frame
+
+
+def _features(scanner: Scanner) -> pd.DataFrame:
+    """Stream the wide numeric columns into their final arrays, one parquet batch at a time.
+
+    Leave non-string, non-double schema variants to Arrow for normal pandas
+    conversion. This avoids holding all Arrow and pandas numeric buffers together.
+    """
+    schema = scanner.projected_schema
+    numeric = [field.name for field in schema if pa.types.is_float64(field.type)]
+    strings = [field.name for field in schema if pa.types.is_string(field.type)]
+    other = [name for name in schema.names if name not in numeric + strings]
+    size = scanner.count_rows()
+    arrays = {name: np.empty(size, dtype=np.float64) for name in numeric}
+    # Reuse session and symbol strings across ticker partitions on pandas 2.
+    text = {name: np.empty(size, dtype=object) for name in strings}
+    pool = {}
+    chunks = []
+    start = 0
+    for batch in scanner.to_batches():
+        end = start + len(batch)
+        for name, values in arrays.items():
+            values[start:end] = batch.column(name).to_numpy(zero_copy_only=False)
+        for name, values in text.items():
+            values[start:end] = [pool.setdefault(v, v) for v in batch.column(name).to_pylist()]
+        if other:
+            chunks.append(batch.select(other))
+        start = end
+    if start != size:
+        raise ValueError("Delta snapshot row count changed during scan")
+    data = {**text, **arrays}
+    if other:
+        rest = pa.Table.from_batches(chunks, schema=pa.schema([schema.field(name) for name in other]))
+        data.update(rest.to_pandas(split_blocks=True, use_threads=False).items())
+    return pd.DataFrame(data, columns=schema.names, copy=False)

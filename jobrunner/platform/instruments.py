@@ -113,18 +113,20 @@ def _build(frame: pd.DataFrame) -> Instruments:
     by_bse_symbol: dict[str, Instrument] = {}
     by_bse_code: dict[str, Instrument] = {}
     by_key: dict[str, Instrument] = {}
-    rows = frame.to_dict("records") if not frame.empty else []
-    source = {name: [r for r in rows if test(str(r["source"]))] for name, test in (
-        ("nse", lambda s: s.startswith("nse_")), ("bse", lambda s: s == "bse"), ("amfi", lambda s: s == "amfi"))}
+    # Only materialise records for the exchange currently being indexed.
+    source = frame.get("source", pd.Series(dtype=str))
 
-    for row in source["nse"]:  # NSE first: a share on both exchanges is priced there
+    def records(mask):
+        return frame.loc[mask].to_dict("records") if mask.any() else ()
+
+    for row in records(source.str.startswith("nse_", na=False)):  # NSE first: a share on both exchanges is priced there
         symbol, isin, kind = _text(row["symbol"]), _text(row["isin"]), row["kind"]
         ticker = f"{symbol}.NS"
         if isin in by_isin or len(ticker) > MAX_TICKER_LENGTH:
             continue
         item = Instrument(f"{'ETF' if kind == ETF else 'EQ'}:{isin}", kind, _text(row["name"]), ticker, None)
         by_isin[isin] = by_nse[symbol] = by_key[item.key] = item
-    for row in source["bse"]:
+    for row in records(source == "bse"):
         symbol, isin, kind = _text(row["symbol"]), _text(row["isin"]), row["kind"]
         item = by_isin.get(isin)
         if item is None:
@@ -136,7 +138,7 @@ def _build(frame: pd.DataFrame) -> Instruments:
             item = Instrument(f"{'ETF' if kind == ETF else 'EQ'}:{isin}", kind, _text(row["name"]), ticker, None)
             by_isin[isin] = by_key[item.key] = item
         by_bse_symbol[symbol] = by_bse_code[_text(row["code"])] = item
-    for row in source["amfi"]:
+    for row in records(source == "amfi"):
         isins = [i for i in (_text(row["isin"]), _text(row["isin_alt"])) if i]
         if any(i in by_isin for i in isins):
             continue  # an ETF: it is held and priced as a listed security
@@ -150,7 +152,7 @@ def _build(frame: pd.DataFrame) -> Instruments:
     for key, (_, tokens) in names.items():
         for token in tokens:
             with_token[token].append(key)
-    loaded = [_text(r["_ingested_at"])[:10] for r in rows]
+    loaded = (_text(value)[:10] for value in frame.get("_ingested_at", ()))
     return Instruments(
         by_key=by_key, by_isin=by_isin, by_nse=by_nse, by_bse_symbol=by_bse_symbol, by_bse_code=by_bse_code,
         names=names, names_with_token={t: tuple(keys) for t, keys in with_token.items()},

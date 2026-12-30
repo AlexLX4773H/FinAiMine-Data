@@ -47,7 +47,7 @@ def _iso_date(value: object) -> Optional[date]:
 def _by_ticker(frame: pd.DataFrame) -> Mapping[str, pd.DataFrame]:
     if frame is None or frame.empty or "ticker" not in frame.columns:
         return MappingProxyType({})
-    return MappingProxyType({str(t): g for t, g in frame.groupby("ticker")})
+    return MappingProxyType({str(t): g for t, g in frame.groupby("ticker", observed=True)})
 
 
 def load_shareholding_map(wh: Warehouse) -> Mapping[str, pd.DataFrame]:

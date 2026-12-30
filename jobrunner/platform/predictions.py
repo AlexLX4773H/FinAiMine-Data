@@ -538,6 +538,10 @@ def get_stock_predictions(
 def forecasts_for(wh: Warehouse, ticker: str) -> list[StockForecast]:
     """Latest guess per horizon for the default model and one ticker ([] when none)."""
     snap = load_prediction_snapshot(wh)
+    return wh.memo("stock_forecasts", (snap, ticker), lambda: _forecasts(snap, ticker))
+
+
+def _forecasts(snap: PredictionSnapshot, ticker: str) -> list[StockForecast]:
     if snap.guesses.empty:
         return []
     sub = snap.guesses[

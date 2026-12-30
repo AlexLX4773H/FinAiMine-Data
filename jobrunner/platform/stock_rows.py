@@ -63,7 +63,7 @@ from jobrunner.platform.schemas import (
     Technicals,
 )
 from jobrunner.platform.universe import Universe, UniverseStock, symbol_of
-from jobrunner.platform.warehouse import NIFTY_TICKER, Warehouse
+from jobrunner.platform.warehouse import NIFTY_TICKER, FeatureHistory, Warehouse
 
 STOCK_SOURCE = "gold_stock_features,gold_sentiment_agg,gold_predictions,silver_fundamentals"
 STOCK_SOURCE_NO_PREDICTIONS = "gold_stock_features,gold_sentiment_agg,silver_fundamentals"
@@ -147,7 +147,13 @@ def _nifty_close(features: pd.DataFrame, calendar: pd.Index) -> pd.Series:
 def _by_ticker(frame: pd.DataFrame) -> Mapping[str, pd.DataFrame]:
     if frame.empty or "ticker" not in frame.columns:
         return MappingProxyType({})
-    return MappingProxyType({ticker: group for ticker, group in frame.groupby("ticker")})
+    groups = frame.groupby("ticker", observed=True).indices
+    # Partitioned histories normally have one contiguous run per ticker.
+    # Slice those as views and gather only interleaved groups, in source order.
+    return MappingProxyType({
+        ticker: frame.iloc[pos[0]:pos[-1] + 1] if pos[-1] - pos[0] + 1 == len(pos) else frame.iloc[pos]
+        for ticker, pos in groups.items()
+    })
 
 
 @dataclass(frozen=True, eq=False)  # compared by identity: it keys the stock-view memo
@@ -163,6 +169,7 @@ class Snapshot:
     has_nifty: bool
     nifty_ret_1d: float | None
     nifty_ret_1m: float | None
+    latest_rows: Mapping[str, pd.Series]
     features: Mapping[str, pd.DataFrame]
     sentiment: Mapping[str, pd.DataFrame]
     predictions: Mapping[str, pd.DataFrame]
@@ -177,18 +184,34 @@ def _up_to(frame: pd.DataFrame, latest: str | None) -> pd.DataFrame:
 
 
 def load_snapshot(wh: Warehouse) -> Snapshot:
-    """Every table read once with its dates normalised; built again only when a table's version moves."""
-    return wh.derived(SNAPSHOT_TABLES, "snapshot", _build_snapshot)
+    """Build once per set of Delta versions, using a separate projection for the latest session."""
+    return wh.derived(SNAPSHOT_TABLES, "snapshot", _build_snapshot, feature_history=True)
 
 
 def _build_snapshot(
-    features: pd.DataFrame, sentiment: pd.DataFrame, predictions: pd.DataFrame, fundamentals: pd.DataFrame
+    feature_source: FeatureHistory, sentiment: pd.DataFrame, predictions: pd.DataFrame, fundamentals: pd.DataFrame
 ) -> Snapshot:
     """The snapshot of these tables; ``as_of`` comes from this same snapshot."""
-    features = iso_dates(features)
+    features = feature_source.rows
+    # This builder owns the projection. Normalise each distinct session once,
+    # avoiding a Python string and a strftime call per stock per session.
+    if not features.empty and "date" in features:
+        codes, unique = pd.factorize(features["date"])
+        dates = iso_dates(pd.DataFrame({"date": unique}))["date"]
+        lookup = np.append(dates.to_numpy(dtype=object), np.nan)  # missing code is -1
+        features["date"] = lookup[codes]
     latest = _latest_session(features)
     calendar = _calendar(features, latest)
     nifty = _nifty_close(features, calendar)
+    # Technical indicators are used only for the latest session. Keep every
+    # history row, including nulls and duplicates, in its original order.
+    latest_rows = {}
+    if latest is not None:
+        # Match all original encodings of this session, in scan order, so
+        # duplicate ticker/date rows still use the last one.
+        raw_dates = unique[dates.eq(latest).fillna(False).to_numpy(dtype=bool)].tolist()
+        current = feature_source.current(raw_dates)
+        latest_rows = {row["ticker"]: row for _, row in current.iterrows()}
     by_ticker = _by_ticker(features)
     return Snapshot(
         as_of=latest,
@@ -197,6 +220,7 @@ def _build_snapshot(
         has_nifty=NIFTY_TICKER in by_ticker,
         nifty_ret_1d=window_return_pct(nifty, days=1),
         nifty_ret_1m=window_return_pct(nifty, months=1),
+        latest_rows=MappingProxyType(latest_rows),
         features=by_ticker,
         sentiment=_by_ticker(_up_to(iso_dates(sentiment), latest)),
         predictions=_by_ticker(iso_dates(predictions, PREDICTION_DATES)),
@@ -235,8 +259,7 @@ class _Latest:
 def _latest(t: Snapshot, ticker: str, s: Settings) -> _Latest:
     frame = t.features.get(ticker, pd.DataFrame())
     closes = _on_calendar(frame, "close", t.calendar)
-    on_day = frame[frame["date"] == t.as_of] if not frame.empty and t.as_of is not None else frame.iloc[0:0]
-    row = on_day.iloc[-1] if not on_day.empty else _EMPTY_ROW
+    row = t.latest_rows.get(ticker, _EMPTY_ROW)
 
     close = num(closes.iloc[-1]) if len(closes) else None
     delivery_pct = _field(row, "delivery_pct")
@@ -460,7 +483,8 @@ def views_for(wh: Warehouse, t: Snapshot, uni: Universe, s: Settings) -> tuple[S
 
 def rows_for(wh: Warehouse, t: Snapshot, uni: Universe, s: Settings) -> tuple[list[StockRow], list[float | None]]:
     """One row per enabled stock, sorted by symbol, plus the Nifty's last 30 sessions, from ``t``."""
-    return [v.row for v in views_for(wh, t, uni, s)], [round_price(v) for v in spark_30(t.nifty)]
+    spark = wh.memo("nifty_spark", t, lambda: tuple(round_price(v) for v in spark_30(t.nifty)))
+    return [v.row for v in views_for(wh, t, uni, s)], list(spark)
 
 
 def _build_map_returns(t: Snapshot, tickers: tuple[str, ...]) -> Mapping[str, Mapping[MapRange, float | None]]:

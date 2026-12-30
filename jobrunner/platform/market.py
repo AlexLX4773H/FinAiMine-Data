@@ -190,7 +190,10 @@ def build_market_overview(
     if not include_predictions:
         views = tuple(StockView(row=strip_row_predictions(v.row), delivery_ratio=v.delivery_ratio) for v in views)
     rows = [v.row for v in views]
-    days = sentiment_day_rows(t, [st.ticker for st in uni.stocks])
+    days = wh.memo(
+        "overview_sentiment", (t, tuple(uni.stocks)),
+        lambda: sentiment_day_rows(t, [st.ticker for st in uni.stocks]),
+    )
     ranked = ranked_by_news(news_counts(days, t, uni))
     by_symbol = {r.symbol: r for r in rows}
     returns_by_ticker = map_returns_for(wh, t, [r.ticker for r in rows])
@@ -216,5 +219,6 @@ def build_market_overview(
             for r in rows
         ],
         sentiment=sentiment_overview(days, t, ranked),
-        model=model_overview(t, uni) if include_predictions else None,
+        model=wh.memo("overview_model", (t, tuple(uni.stocks)), lambda: model_overview(t, uni))
+        if include_predictions else None,
     )
