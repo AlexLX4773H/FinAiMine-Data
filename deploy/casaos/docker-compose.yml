@@ -22,6 +22,7 @@ x-finaimine: &finaimine
     JOBRUNNER_PASSWORD: ""
     JOBRUNNER_SECRET_KEY: ""
     JOBRUNNER_PORTFOLIO_KEY: ""
+    SEC_CONTACT_EMAIL: ""
   volumes:
     # A folder path binds that folder; left empty, the data goes in a Docker volume.
     - ${FINAIMINE_WAREHOUSE_DIR:-finaimine-warehouse}:/data/delta_warehouse
@@ -158,6 +159,7 @@ services:
       JOBRUNNER_PASSWORD: ${JOBRUNNER_PASSWORD:-}
       JOBRUNNER_SECRET_KEY: ${JOBRUNNER_SECRET_KEY:-}
       JOBRUNNER_PORTFOLIO_KEY: ${JOBRUNNER_PORTFOLIO_KEY:-}
+      SEC_CONTACT_EMAIL: ${SEC_CONTACT_EMAIL:-}
       JOBRUNNER_RETURN_ORIGINS: ${JOBRUNNER_RETURN_ORIGINS:-}
       JOBRUNNER_VIEWER_PREDICTIONS: ${JOBRUNNER_VIEWER_PREDICTIONS:-false}
       JOBRUNNER_CLIENT_IP_HEADER: ${JOBRUNNER_CLIENT_IP_HEADER:-}

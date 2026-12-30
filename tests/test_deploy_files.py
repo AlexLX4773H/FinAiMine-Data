@@ -13,7 +13,8 @@ CASA = yaml.safe_load((ROOT / "deploy/casaos/casaos-app.yml").read_text(encoding
 ALWAYS_ON = ["spark-master", "spark-worker", "spark-history", "finaimine-jobs", "finaimine-workspace"]
 VOLUMES = ["/DATA/FinAiMine/delta_warehouse:/data/delta_warehouse", "/DATA/AppData/finaimine:/data/state",
            "/DATA/FinAiMine/notebooks:/data/notebooks", "/DATA/FinAiMine/config:/data/config"]
-SECRETS = ("JOBRUNNER_USERNAME", "JOBRUNNER_PASSWORD", "JOBRUNNER_SECRET_KEY", "JOBRUNNER_PORTFOLIO_KEY")
+SECRETS = ("JOBRUNNER_USERNAME", "JOBRUNNER_PASSWORD", "JOBRUNNER_SECRET_KEY", "JOBRUNNER_PORTFOLIO_KEY",
+           "SEC_CONTACT_EMAIL")
 
 
 def _same_command(main_cmd, casa_cmd):
@@ -186,6 +187,21 @@ def test_env_templates_have_the_admin_username():
         assert env["JOBRUNNER_USERNAME"] == "admin", template
         assert env["JOBRUNNER_PASSWORD"] == "", template
         assert env["JOBRUNNER_PORTFOLIO_KEY"] == "", template
+
+
+def test_sec_contact_email_on_finaimine_jobs_only():
+    for name, svc in MAIN["services"].items():
+        env = svc.get("environment", {})
+        if name == "finaimine-jobs":
+            assert env["SEC_CONTACT_EMAIL"] == "${SEC_CONTACT_EMAIL:-}"
+        else:
+            assert env.get("SEC_CONTACT_EMAIL") == "", name
+    for name, svc in CASA["services"].items():
+        env = svc["environment"]
+        assert ("SEC_CONTACT_EMAIL" in env) == (name == "finaimine-jobs"), name
+    assert CASA["services"]["finaimine-jobs"]["environment"]["SEC_CONTACT_EMAIL"] == ""
+    assert _dotenv(ROOT / "deploy/casaos/.env.example")["SEC_CONTACT_EMAIL"] == ""
+    assert _dotenv(ROOT / ".env.example")["SEC_CONTACT_EMAIL"] == ""
 
 
 def test_entrypoint_drops_root_with_app_home():

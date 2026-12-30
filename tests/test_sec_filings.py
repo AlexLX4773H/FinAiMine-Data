@@ -1,0 +1,759 @@
+"""Tests for SEC EDGAR client and US financial results ingestion."""
+
+import copy
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import pytest
+
+from config import settings, store
+from config.markets import US
+from config.spark_config import read_delta_table, upsert_delta_table
+from etl import ingest_sec_filings as sec_ingest
+from etl.ingest_sec_filings import parse_results, run_ingest_sec_filings
+from etl.nse_filings_store import RESULTS_KEYS, make_filing_id, results_frame
+from etl.sec_client import (
+    SecCircuitOpen,
+    SecClient,
+    SecDisallowedUrl,
+    SecInvalidResponse,
+    SecNotFound,
+    SecTransientError,
+    validate_sec_url,
+)
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "sec"
+
+
+def _load_fixture(name: str) -> dict[str, Any]:
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def _temp_paths(tmp_path: Path) -> dict[str, str]:
+    return {
+        "bronze_shareholding": str(tmp_path / "wh/us_bronze/shareholding"),
+        "silver_shareholding": str(tmp_path / "wh/us_silver/shareholding"),
+        "bronze_financial_results": str(tmp_path / "wh/us_bronze/financial_results"),
+        "silver_financial_results": str(tmp_path / "wh/us_silver/financial_results"),
+        "bronze_company_profile": str(tmp_path / "wh/us_bronze/company_profile"),
+        "silver_company_profile": str(tmp_path / "wh/us_silver/company_profile"),
+    }
+
+
+def _use_us_market(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stocks: list[dict[str, Any]]) -> dict[str, str]:
+    monkeypatch.setattr(settings, "MARKET", "US")
+    monkeypatch.setattr(settings, "MARKET_PROFILE", US)
+    monkeypatch.setattr(settings, "CURRENCY", "USD")
+    monkeypatch.setattr(settings, "SEC_CONTACT_EMAIL", "someone@example.com")
+    paths = _temp_paths(tmp_path)
+    monkeypatch.setattr(settings, "TABLE_PATHS", paths)
+    store.ensure_seeded(market=US)
+    text, tag = store.read_text("universe", market=US)
+    data = json.loads(text)
+    data["stocks"] = stocks
+    data["indices"] = [{"ticker": "^GSPC", "enabled": True, "name": "S&P 500"}]
+    store.save_text("universe", json.dumps(data, indent=2), if_match=tag, who="test", market=US)
+    return paths
+
+
+class _FakeResp:
+    def __init__(self, status_code: int, payload: Any = None, *, content: bytes | None = None,
+                 headers: dict[str, str] | None = None) -> None:
+        self.status_code = status_code
+        if content is not None:
+            self.content = content
+        elif payload is None:
+            self.content = b""
+        else:
+            self.content = json.dumps(payload).encode("utf-8")
+        self.headers = headers or {}
+
+
+class _FakeClock:
+    def __init__(self, start: float = 100.0) -> None:
+        self.now = start
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class _RoutingSession:
+    def __init__(self, handler) -> None:
+        self._handler = handler
+        self.calls: list[dict[str, Any]] = []
+        self.closed = False
+
+    def get(self, url: str, headers=None, timeout=None, allow_redirects=True):
+        call = {
+            "url": url,
+            "headers": dict(headers or {}),
+            "timeout": timeout,
+            "allow_redirects": allow_redirects,
+        }
+        self.calls.append(call)
+        return self._handler(call)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _make_client(handler, *, email: str = "someone@example.com", max_retries: int = 2,
+                 clock: _FakeClock | None = None) -> tuple[SecClient, _RoutingSession, _FakeClock]:
+    clk = clock or _FakeClock()
+    sess = _RoutingSession(handler)
+    client = SecClient(
+        contact_email=email,
+        session=sess,
+        max_retries=max_retries,
+        sleep=clk.sleep,
+        monotonic=clk.monotonic,
+    )
+    return client, sess, clk
+
+
+def _row(df: pd.DataFrame, *, ticker: str, period_end: str, period_type: str) -> pd.Series:
+    matches = df[
+        (df["ticker"] == ticker)
+        & (df["period_end"] == period_end)
+        & (df["period_type"] == period_type)
+    ]
+    assert len(matches) == 1, f"Expected 1 row for {(ticker, period_end, period_type)}, got {len(matches)}"
+    return matches.iloc[0]
+
+
+# --------------------------------------------------------------------------- parse_results expected values
+
+def test_parse_results_aapl_expected_values():
+    df = parse_results(_load_fixture("AAPL-facts.json"), "AAPL")
+
+    # Nine months to 2026-06-27 is NOT stored as a row.
+    assert not ((df["period_end"] == "2026-06-27") & (df["period_start"] == "2025-09-28")).any()
+
+    fy = _row(df, ticker="AAPL", period_end="2026-09-26", period_type="year")
+    assert fy["revenue"] == 478834000000
+    assert fy["total_income"] == 478834000000
+    assert fy["profit"] == 132175000000
+    assert fy["owners_profit"] == 132175000000
+    assert fy["published_at"] == "2026-11-03"
+    assert fy["revision"] == "10-K"
+    assert fy["source"] == "SEC"
+    assert bool(fy["consolidated"]) is True
+    assert fy["source_url"] == "https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/"
+
+    q4 = _row(df, ticker="AAPL", period_end="2026-09-26", period_type="quarter")
+    assert q4["period_start"] == "2026-06-28"
+    assert q4["revenue"] == 114477000000
+    assert q4["total_income"] == 114477000000
+    assert q4["profit"] == 30711000000
+    assert q4["owners_profit"] == 30711000000
+    assert q4["published_at"] == "2026-11-03"
+    assert q4["revision"] == "derived"
+    assert q4["source"] == "SEC"
+
+    q3_25 = _row(df, ticker="AAPL", period_end="2025-06-28", period_type="quarter")
+    assert q3_25["revenue"] == 94036000000
+    assert q3_25["profit"] == 23434000000
+    assert q3_25["published_at"] == "2025-08-01"
+    assert q3_25["revision"] == "10-Q"
+
+
+def test_parse_results_googl_derived_q4():
+    facts = _load_fixture("GOOGL-facts.json")
+    for ticker in ("GOOGL", "GOOG"):
+        df = parse_results(facts, ticker)
+        q4 = _row(df, ticker=ticker, period_end="2025-12-31", period_type="quarter")
+        assert q4["revenue"] == 113829000000
+        assert q4["profit"] == 34455000000
+        assert q4["published_at"] == "2026-02-05"
+        assert q4["revision"] == "derived"
+
+
+def test_parse_results_jpm_ignores_proxy_and_subtracts_like_for_like():
+    df = parse_results(_load_fixture("JPM-facts.json"), "JPM")
+
+    fy = _row(df, ticker="JPM", period_end="2025-12-31", period_type="year")
+    assert fy["revenue"] == 182447000000
+    assert fy["profit"] == 57048000000  # DEF 14A rounded 57000000000 must be ignored
+    assert fy["published_at"] == "2026-02-13"
+    # Accession number starts with 0001628280, not JPM's CIK 0000019617.
+    assert fy["source_url"] == "https://www.sec.gov/Archives/edgar/data/1628280/000162828026008131/"
+
+    q4 = _row(df, ticker="JPM", period_end="2025-12-31", period_type="quarter")
+    assert q4["revenue"] == 45798000000
+    assert q4["profit"] == 13025000000
+    assert q4["published_at"] == "2026-02-13"
+    assert q4["revision"] == "derived"
+
+
+def test_parse_results_wmt_prefers_revenues_tag():
+    df = parse_results(_load_fixture("WMT-facts.json"), "WMT")
+    q = _row(df, ticker="WMT", period_end="2026-10-31", period_type="quarter")
+    assert q["revenue"] == 188835000000
+    assert q["profit"] == 4945000000
+    assert q["published_at"] == "2026-11-30"
+
+
+def test_parse_results_derived_q4_absent_when_year_or_nine_months_missing():
+    # Only year present -> no derived Q4.
+    facts_year_only = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            {
+                                "start": "2025-01-01", "end": "2025-12-31", "val": 1000,
+                                "form": "10-K", "filed": "2026-02-01", "accn": "0000000001-26-000001",
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    }
+    df_y = parse_results(facts_year_only, "TST")
+    assert list(df_y["period_type"]) == ["year"]
+
+    # Only nine months present -> neither 9M nor derived Q4 stored.
+    facts_nm_only = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            {
+                                "start": "2025-01-01", "end": "2025-09-30", "val": 700,
+                                "form": "10-Q", "filed": "2025-11-01", "accn": "0000000001-25-000003",
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    }
+    df_nm = parse_results(facts_nm_only, "TST")
+    assert df_nm.empty
+
+
+def test_parse_results_missing_revenue_is_null_and_zero_profit_stays_zero():
+    facts = {
+        "facts": {
+            "us-gaap": {
+                "SomeUnrelatedTag": {
+                    "units": {
+                        "USD": [
+                            {
+                                "start": "2025-01-01", "end": "2025-03-31", "val": 999,
+                                "form": "10-Q", "filed": "2025-05-01", "accn": "0000000001-25-000001",
+                            }
+                        ]
+                    }
+                },
+                "NetIncomeLoss": {
+                    "units": {
+                        "USD": [
+                            {
+                                "start": "2025-01-01", "end": "2025-03-31", "val": 0,
+                                "form": "10-Q", "filed": "2025-05-01", "accn": "0000000001-25-000001",
+                            }
+                        ]
+                    }
+                },
+            }
+        }
+    }
+    df = parse_results(facts, "ZERO")
+    row = _row(df, ticker="ZERO", period_end="2025-03-31", period_type="quarter")
+    assert pd.isna(row["revenue"])
+    assert pd.isna(row["total_income"])
+    assert row["profit"] == 0.0
+    assert row["owners_profit"] == 0.0
+    assert row["coverage"] == "partial"
+
+
+def test_parse_results_restatement_replaces_row_and_keeps_first_published_date():
+    facts_v1 = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            {
+                                "start": "2025-01-01", "end": "2025-12-31", "val": 1000,
+                                "form": "10-K", "filed": "2026-02-01", "accn": "0000000001-26-000001",
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    }
+    facts_v2 = copy.deepcopy(facts_v1)
+    facts_v2["facts"]["us-gaap"]["Revenues"]["units"]["USD"].extend([
+        {
+            "start": "2025-01-01", "end": "2025-12-31", "val": 1050,
+            "form": "10-K/A", "filed": "2026-03-15", "accn": "0000000001-26-000009",
+        },
+        {
+            "start": "2025-01-01", "end": "2025-12-31", "val": 9999,
+            "form": "DEF 14A", "filed": "2026-04-20", "accn": "0000000001-26-000020",
+        },
+        {
+            "start": "2025-01-01", "end": "2025-12-31", "val": 8888,
+            "form": "8-K", "filed": "2026-05-01", "accn": "0000000001-26-000030",
+        },
+    ])
+    df1 = parse_results(facts_v1, "RST")
+    df2 = parse_results(facts_v2, "RST")
+    assert df1.iloc[0]["filing_id"] == df2.iloc[0]["filing_id"]
+    assert df2.iloc[0]["revenue"] == 1050
+    assert df2.iloc[0]["published_at"] == "2026-02-01"
+    assert df2.iloc[0]["revision"] == "10-K/A"
+
+
+def test_parse_results_accepts_transition_forms():
+    facts = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            {
+                                "start": "2025-01-01", "end": "2025-12-31", "val": 500,
+                                "form": "10-KT", "filed": "2026-02-10", "accn": "0000000001-26-000002",
+                            },
+                            {
+                                "start": "2026-01-01", "end": "2026-03-31", "val": 120,
+                                "form": "10-QT/A", "filed": "2026-05-10", "accn": "0000000001-26-000005",
+                            },
+                        ]
+                    }
+                }
+            }
+        }
+    }
+    df = parse_results(facts, "TRN")
+    assert _row(df, ticker="TRN", period_end="2025-12-31", period_type="year")["revision"] == "10-KT"
+    assert _row(df, ticker="TRN", period_end="2026-03-31", period_type="quarter")["revision"] == "10-QT/A"
+
+
+# --------------------------------------------------------------------------- SecClient security & pacing
+
+def test_sec_client_user_agent_hosts_and_no_redirects(caplog):
+    email = "someone@example.com"
+    client, sess, _ = _make_client(lambda _: _FakeResp(200, {"ok": True}), email=email)
+
+    with caplog.at_level(logging.DEBUG):
+        assert client.get_json("https://data.sec.gov/submissions/CIK0000320193.json") == {"ok": True}
+        assert client.get_json("https://www.sec.gov/files/company_tickers.json") == {"ok": True}
+
+    assert len(sess.calls) == 2
+    for call in sess.calls:
+        assert call["headers"]["User-Agent"] == f"FinAiMine {email}"
+        assert call["allow_redirects"] is False
+        assert call["timeout"] is not None and call["timeout"] > 0
+
+    for bad_url in (
+        "http://data.sec.gov/submissions/CIK0000320193.json",
+        "https://evil.example/data.json",
+        "https://data.sec.gov.evil.example/data.json",
+        "https://user:pass@data.sec.gov/submissions/CIK0000320193.json",
+    ):
+        with pytest.raises(SecDisallowedUrl):
+            validate_sec_url(bad_url)
+        with pytest.raises(SecDisallowedUrl):
+            client.get_json(bad_url)
+    assert len(sess.calls) == 2  # disallowed URLs never reach session.get
+
+    # Redirects are never followed.
+    r_client, r_sess, _ = _make_client(
+        lambda _: _FakeResp(302, headers={"Location": "https://other.example/leak"}),
+        email=email,
+    )
+    with pytest.raises(SecDisallowedUrl) as exc_info:
+        r_client.get_json("https://www.sec.gov/files/company_tickers.json")
+    assert len(r_sess.calls) == 1
+    assert r_sess.calls[0]["allow_redirects"] is False
+    assert email not in str(exc_info.value)
+    assert email not in caplog.text
+
+
+def test_sec_client_user_agent_without_email():
+    client, sess, _ = _make_client(lambda _: _FakeResp(200, {"ok": True}), email="")
+    client.get_json("https://data.sec.gov/submissions/CIK0000320193.json")
+    assert sess.calls[0]["headers"]["User-Agent"] == "FinAiMine"
+
+
+def test_sec_client_rate_limit_at_most_five_per_second():
+    clock = _FakeClock(start=10.0)
+    client, _, _ = _make_client(lambda _: _FakeResp(200, {"ok": True}), clock=clock)
+    for _ in range(6):
+        client.get_json("https://data.sec.gov/submissions/CIK0000320193.json")
+    elapsed = clock.now - 10.0
+    assert elapsed >= 1.0 - 1e-9  # 5 intervals of >= 0.2s for 6 requests
+    assert len(clock.sleeps) == 5
+
+
+def test_sec_client_retries_5xx_only_and_never_403_or_429(caplog):
+    email = "someone@example.com"
+
+    # 503 then 200 -> retried and succeeds.
+    seq = iter([_FakeResp(503), _FakeResp(200, {"ok": True})])
+    c5, s5, _ = _make_client(lambda _: next(seq), email=email, max_retries=2)
+    assert c5.get_json("https://data.sec.gov/a.json") == {"ok": True}
+    assert len(s5.calls) == 2
+
+    # Timeout/connection error -> NOT retried.
+    def raise_timeout(_):
+        raise TimeoutError(f"boom {email}")
+
+    ct, st, _ = _make_client(raise_timeout, email=email, max_retries=2)
+    with pytest.raises(SecTransientError) as exc_t:
+        ct.get_json("https://data.sec.gov/a.json")
+    assert len(st.calls) == 1
+    assert email not in str(exc_t.value)
+
+    # 403 and 429 -> NOT retried, circuit opens immediately.
+    for status in (403, 429):
+        with caplog.at_level(logging.DEBUG):
+            cb, sb, _ = _make_client(lambda _, s=status: _FakeResp(s), email=email, max_retries=2)
+            with pytest.raises(SecCircuitOpen) as exc_c:
+                cb.get_json("https://data.sec.gov/a.json")
+            assert len(sb.calls) == 1
+            assert email not in str(exc_c.value)
+            with pytest.raises(SecCircuitOpen):
+                cb.get_json("https://data.sec.gov/b.json")
+            assert len(sb.calls) == 1
+            assert email not in caplog.text
+
+
+# --------------------------------------------------------------------------- run_ingest_sec_filings
+
+def test_run_ingest_raises_when_market_is_not_us(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "MARKET", "IN")
+    paths = _temp_paths(tmp_path)
+    called = False
+
+    def handler(_):
+        nonlocal called
+        called = True
+        return _FakeResp(200, {})
+
+    client, _, _ = _make_client(handler)
+    with pytest.raises(ValueError, match="MARKET=US"):
+        run_ingest_sec_filings(tickers=["AAPL"], client=client, table_paths=paths)
+    assert called is False
+    assert not Path(paths["bronze_financial_results"]).exists()
+
+
+def test_run_ingest_disabled_in_config_does_nothing(monkeypatch, tmp_path):
+    paths = _use_us_market(monkeypatch, tmp_path, [{"ticker": "AAPL", "enabled": True, "cik": "0000320193"}])
+    text, tag = store.read_text("ingestion", market=US)
+    cfg = json.loads(text)
+    cfg["sources"]["sec_filings"]["enabled"] = False
+    store.save_text("ingestion", json.dumps(cfg, indent=2), if_match=tag, who="test", market=US)
+
+    client, sess, _ = _make_client(lambda _: _FakeResp(200, {}))
+    df = run_ingest_sec_filings(client=client, table_paths=paths)
+    assert df.empty
+    assert sess.calls == []
+
+
+def test_share_classes_use_one_download_and_skip_when_unchanged(monkeypatch, tmp_path):
+    paths = _use_us_market(
+        monkeypatch,
+        tmp_path,
+        [
+            {"ticker": "GOOG", "enabled": True, "cik": "0001652044"},
+            {"ticker": "GOOGL", "enabled": True, "cik": "0001652044"},
+        ],
+    )
+    subs = _load_fixture("GOOGL-subs.json")
+    facts = _load_fixture("GOOGL-facts.json")
+    # Put the newest accession (0001652044-26-000084) in the facts fixture so run 2 can skip.
+    subs_skip = copy.deepcopy(subs)
+    subs_skip["filings"]["recent"]["accessionNumber"] = ["0001652044-26-000018"]
+    subs_skip["filings"]["recent"]["filingDate"] = ["2026-02-05"]
+    subs_skip["filings"]["recent"]["reportDate"] = ["2025-12-31"]
+    subs_skip["filings"]["recent"]["form"] = ["10-K"]
+
+    def handler(call):
+        if "/submissions/" in call["url"]:
+            return _FakeResp(200, subs_skip)
+        if "/companyfacts/" in call["url"]:
+            return _FakeResp(200, facts)
+        return _FakeResp(404)
+
+    client, sess, _ = _make_client(handler)
+    run_ingest_sec_filings(client=client, table_paths=paths)
+
+    sub_calls = [c for c in sess.calls if "/submissions/" in c["url"]]
+    fact_calls = [c for c in sess.calls if "/companyfacts/" in c["url"]]
+    assert len(sub_calls) == 1
+    assert len(fact_calls) == 1
+
+    silver = read_delta_table(paths["silver_financial_results"])
+    for ticker in ("GOOG", "GOOGL"):
+        q4 = _row(silver, ticker=ticker, period_end="2025-12-31", period_type="quarter")
+        assert q4["revenue"] == 113829000000
+        assert q4["profit"] == 34455000000
+        assert q4["published_at"] == "2026-02-05"
+
+    # Second run: submissions is read once, large companyfacts download is skipped.
+    sess.calls.clear()
+    run_ingest_sec_filings(client=client, table_paths=paths)
+    assert len([c for c in sess.calls if "/submissions/" in c["url"]]) == 1
+    assert len([c for c in sess.calls if "/companyfacts/" in c["url"]]) == 0
+
+
+def test_missing_newest_filing_recorded_and_retried_after_7_days(monkeypatch, tmp_path):
+    paths = _use_us_market(
+        monkeypatch,
+        tmp_path,
+        [{"ticker": "XOM", "enabled": True, "cik": "0000034088"}],
+    )
+    subs = _load_fixture("XOM-subs.json")
+    subs["tickers"] = ["XOM"]  # keep ticker listed so we exercise missing-in-facts path
+    facts = _load_fixture("XOM-facts.json")
+
+    def handler(call):
+        if "/submissions/" in call["url"]:
+            return _FakeResp(200, subs)
+        if "/companyfacts/" in call["url"]:
+            return _FakeResp(200, facts)
+        return _FakeResp(404)
+
+    t0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    client, sess, _ = _make_client(handler)
+    run_ingest_sec_filings(client=client, table_paths=paths, now=t0)
+
+    bronze = read_delta_table(paths["bronze_financial_results"])
+    silver = read_delta_table(paths["silver_financial_results"])
+    missing = bronze[bronze["coverage"] == "missing"]
+    assert len(missing) == 1
+    assert "000003408826000093" in missing.iloc[0]["source_url"]
+    assert (silver["coverage"] == "missing").sum() == 0
+
+    # Day 3: still within 7 days -> skips companyfacts download.
+    sess.calls.clear()
+    run_ingest_sec_filings(client=client, table_paths=paths, now=t0 + timedelta(days=3))
+    assert len([c for c in sess.calls if "/submissions/" in c["url"]]) == 1
+    assert len([c for c in sess.calls if "/companyfacts/" in c["url"]]) == 0
+
+    # Day 8: past 7 days -> retries companyfacts download.
+    sess.calls.clear()
+    run_ingest_sec_filings(client=client, table_paths=paths, now=t0 + timedelta(days=8))
+    assert len([c for c in sess.calls if "/submissions/" in c["url"]]) == 1
+    assert len([c for c in sess.calls if "/companyfacts/" in c["url"]]) == 1
+
+
+def test_moved_cik_warns_and_keeps_stored_rows(monkeypatch, tmp_path, caplog):
+    paths = _use_us_market(
+        monkeypatch,
+        tmp_path,
+        [{"ticker": "XOM", "enabled": True, "cik": "0000034088"}],
+    )
+    existing = results_frame([{
+        "ticker": "XOM",
+        "filing_id": make_filing_id("SEC", "XOM", "2026-03-31", "quarter", None, None),
+        "published_at": "2026-05-04",
+        "revision": "10-Q",
+        "source": "SEC",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/34088/000003408826000067/",
+        "_run_id": "old",
+        "_ingested_at": "2026-05-05T00:00:00+00:00",
+        "period_start": "2026-01-01",
+        "period_end": "2026-03-31",
+        "period_type": "quarter",
+        "consolidated": True,
+        "revenue": 85138000000.0,
+        "other_income": None,
+        "total_income": 85138000000.0,
+        "profit": 4183000000.0,
+        "owners_profit": 4183000000.0,
+        "basic_eps": None,
+        "equity": None,
+        "owners_equity": None,
+        "paid_up_capital": None,
+        "face_value": None,
+        "current_borrowings": None,
+        "noncurrent_borrowings": None,
+        "total_debt": None,
+        "coverage": "complete",
+    }])
+    upsert_delta_table(existing, paths["bronze_financial_results"], RESULTS_KEYS)
+    upsert_delta_table(existing, paths["silver_financial_results"], RESULTS_KEYS)
+
+    subs_empty_tickers = _load_fixture("XOM-subs.json")  # real file has tickers: []
+    assert subs_empty_tickers["tickers"] == []
+
+    def handler(call):
+        if "/submissions/" in call["url"]:
+            return _FakeResp(200, subs_empty_tickers)
+        pytest.fail(f"Should not fetch {call['url']} when ticker is absent from submissions")
+
+    client, _, _ = _make_client(handler)
+    with caplog.at_level(logging.WARNING):
+        run_ingest_sec_filings(client=client, table_paths=paths)
+
+    assert "XOM" in caplog.text
+    assert "0000034088" in caplog.text
+    silver = read_delta_table(paths["silver_financial_results"])
+    assert len(silver) == 1
+    assert silver.iloc[0]["revenue"] == 85138000000.0
+
+
+def test_missing_cik_without_email_logs_single_line_and_with_email_looks_up_once(monkeypatch, tmp_path, caplog):
+    paths = _use_us_market(
+        monkeypatch,
+        tmp_path,
+        [
+            {"ticker": "AAPL", "enabled": True},
+            {"ticker": "WMT", "enabled": True},
+        ],
+    )
+    universe_before, _ = store.read_text("universe", market=US)
+
+    # Without email: single log line naming SEC_CONTACT_EMAIL, zero HTTP requests.
+    monkeypatch.setattr(settings, "SEC_CONTACT_EMAIL", "")
+    client_no_email, sess_no_email, _ = _make_client(lambda _: _FakeResp(200, {}), email="")
+    with caplog.at_level(logging.WARNING):
+        run_ingest_sec_filings(client=client_no_email, table_paths=paths)
+    email_lines = [r.getMessage() for r in caplog.records if "SEC_CONTACT_EMAIL" in r.getMessage()]
+    assert len(email_lines) == 1
+    assert "AAPL" in email_lines[0] and "WMT" in email_lines[0]
+    assert sess_no_email.calls == []
+
+    # With email: company_tickers.json fetched once, never written back to config store.
+    monkeypatch.setattr(settings, "SEC_CONTACT_EMAIL", "someone@example.com")
+    aapl_subs = _load_fixture("AAPL-subs.json")
+    aapl_facts = _load_fixture("AAPL-facts.json")
+    wmt_subs = _load_fixture("WMT-subs.json")
+    wmt_facts = _load_fixture("WMT-facts.json")
+    tickers_json = {
+        "0": {"cik_str": 320193, "ticker": "AAPL", "title": "Apple Inc."},
+        "1": {"cik_str": 104169, "ticker": "WMT", "title": "Walmart Inc."},
+    }
+
+    def handler(call):
+        url = call["url"]
+        if url == sec_ingest.COMPANY_TICKERS_URL:
+            return _FakeResp(200, tickers_json)
+        if "CIK0000320193" in url:
+            return _FakeResp(200, aapl_subs if "/submissions/" in url else aapl_facts)
+        if "CIK0000104169" in url:
+            return _FakeResp(200, wmt_subs if "/submissions/" in url else wmt_facts)
+        return _FakeResp(404)
+
+    client, sess, _ = _make_client(handler, email="someone@example.com")
+    run_ingest_sec_filings(client=client, table_paths=paths)
+    assert len([c for c in sess.calls if c["url"] == sec_ingest.COMPANY_TICKERS_URL]) == 1
+
+    silver = read_delta_table(paths["silver_financial_results"])
+    assert "AAPL" in set(silver["ticker"])
+    assert "WMT" in set(silver["ticker"])
+
+    universe_after, _ = store.read_text("universe", market=US)
+    assert universe_after == universe_before
+
+
+def test_one_broken_company_does_not_stop_others(monkeypatch, tmp_path):
+    paths = _use_us_market(
+        monkeypatch,
+        tmp_path,
+        [
+            {"ticker": "AAPL", "enabled": True, "cik": "0000320193"},
+            {"ticker": "WMT", "enabled": True, "cik": "0000104169"},
+        ],
+    )
+    wmt_subs = _load_fixture("WMT-subs.json")
+    wmt_facts = _load_fixture("WMT-facts.json")
+
+    def handler(call):
+        if "CIK0000320193" in call["url"]:
+            return _FakeResp(404)
+        if "CIK0000104169" in call["url"]:
+            return _FakeResp(200, wmt_subs if "/submissions/" in call["url"] else wmt_facts)
+        return _FakeResp(404)
+
+    client, _, _ = _make_client(handler)
+    run_ingest_sec_filings(client=client, table_paths=paths)
+    silver = read_delta_table(paths["silver_financial_results"])
+    assert set(silver["ticker"]) == {"WMT"}
+
+
+def test_429_stops_run_flushes_parsed_rows_and_records_failure(monkeypatch, tmp_path, caplog):
+    email = "someone@example.com"
+    paths = _use_us_market(
+        monkeypatch,
+        tmp_path,
+        [
+            {"ticker": "AAPL", "enabled": True, "cik": "0000320193"},
+            {"ticker": "JPM", "enabled": True, "cik": "0000019617"},
+            {"ticker": "WMT", "enabled": True, "cik": "0000104169"},
+        ],
+    )
+    aapl_subs = _load_fixture("AAPL-subs.json")
+    aapl_facts = _load_fixture("AAPL-facts.json")
+
+    def handler(call):
+        if "CIK0000320193" in call["url"]:
+            return _FakeResp(200, aapl_subs if "/submissions/" in call["url"] else aapl_facts)
+        if "CIK0000019617" in call["url"]:
+            return _FakeResp(429)
+        pytest.fail("Should stop SEC requests immediately after 429")
+
+    client, sess, _ = _make_client(handler, email=email)
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(SecCircuitOpen):
+            run_ingest_sec_filings(client=client, table_paths=paths)
+
+    assert len([c for c in sess.calls if "CIK0000019617" in c["url"]]) == 1
+    assert len([c for c in sess.calls if "CIK0000104169" in c["url"]]) == 0
+
+    # Rows parsed before 429 are still written!
+    silver = read_delta_table(paths["silver_financial_results"])
+    assert "AAPL" in set(silver["ticker"])
+
+    state = store.load_state("sec_filings", market=US)
+    assert state.last_attempt is not None
+    assert state.last_attempt.status == "failed"
+    assert email not in (state.last_attempt.error or "")
+    assert email not in caplog.text
+
+
+def test_403_keeps_stored_rows_and_stops_requests(monkeypatch, tmp_path):
+    paths = _use_us_market(
+        monkeypatch,
+        tmp_path,
+        [
+            {"ticker": "AAPL", "enabled": True, "cik": "0000320193"},
+            {"ticker": "WMT", "enabled": True, "cik": "0000104169"},
+        ],
+    )
+    existing = parse_results(_load_fixture("WMT-facts.json"), "WMT")
+    upsert_delta_table(existing, paths["bronze_financial_results"], RESULTS_KEYS)
+    upsert_delta_table(existing, paths["silver_financial_results"], RESULTS_KEYS)
+
+    def handler(call):
+        if "CIK0000320193" in call["url"]:
+            return _FakeResp(403)
+        pytest.fail("Should stop SEC requests immediately after 403")
+
+    client, sess, _ = _make_client(handler)
+    with pytest.raises(SecCircuitOpen):
+        run_ingest_sec_filings(client=client, table_paths=paths)
+    assert len(sess.calls) == 1
+
+    silver = read_delta_table(paths["silver_financial_results"])
+    assert set(silver["ticker"]) == {"WMT"}
+    assert store.load_state("sec_filings", market=US).last_attempt.status == "failed"

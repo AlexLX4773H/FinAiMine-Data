@@ -67,6 +67,7 @@ CURRENCY = MARKET_PROFILE.currency
 # the next run picks them up. Never log their values.
 NEWSAPI_KEY = os.getenv("NEWSAPI_KEY", "")
 FMP_KEY = os.getenv("FMP_KEY", "")
+SEC_CONTACT_EMAIL = os.getenv("SEC_CONTACT_EMAIL", "").strip()
 
 # Delta engine: "deltalake" (Rust, default; Windows dev) or "spark" (the CasaOS cluster).
 DELTA_ENGINE = os.getenv("DELTA_ENGINE", "deltalake").strip().lower() or "deltalake"

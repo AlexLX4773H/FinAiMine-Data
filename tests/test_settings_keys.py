@@ -23,6 +23,6 @@ def test_google_news_off_in_env_is_taken_when_the_store_is_seeded(load_settings)
 
 def test_api_keys_default_to_empty_until_provided(load_settings):
     s = load_settings({})
-    assert (s.NEWSAPI_KEY, s.FMP_KEY) == ("", "")
-    s = load_settings({"NEWSAPI_KEY": "k1", "FMP_KEY": "k2"})
-    assert (s.NEWSAPI_KEY, s.FMP_KEY) == ("k1", "k2")
+    assert (s.NEWSAPI_KEY, s.FMP_KEY, s.SEC_CONTACT_EMAIL) == ("", "", "")
+    s = load_settings({"NEWSAPI_KEY": "k1", "FMP_KEY": "k2", "SEC_CONTACT_EMAIL": "someone@example.com"})
+    assert (s.NEWSAPI_KEY, s.FMP_KEY, s.SEC_CONTACT_EMAIL) == ("k1", "k2", "someone@example.com")

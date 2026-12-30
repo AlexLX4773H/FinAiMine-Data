@@ -168,6 +168,7 @@ services:
       INTERACTIVE_SPARK_MEMORY: "1g"
       NEWSAPI_KEY: ""
       FMP_KEY: ""
+      SEC_CONTACT_EMAIL: ""
     volumes:
       - /DATA/FinAiMine/delta_warehouse:/data/delta_warehouse
       - /DATA/AppData/finaimine:/data/state
