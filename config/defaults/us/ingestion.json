@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "backfill_years": 10,
+  "overlap_days": 5,
+  "sources": {
+    "prices": {
+      "enabled": true
+    },
+    "intraday": {
+      "enabled": true,
+      "live": true,
+      "retention_days": 365
+    },
+    "news": {
+      "enabled": true,
+      "google_news_rss": true,
+      "lookback_days": 7
+    },
+    "fundamentals": {
+      "enabled": true
+    },
+    "sec_filings": {
+      "enabled": true
+    },
+    "logos": {
+      "enabled": true
+    }
+  }
+}

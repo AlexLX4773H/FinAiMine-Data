@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from config import settings, store
+from config.markets import Market
 from config.spark_config import read_delta_table
 from config.store import Attempt, ConfigError, KeyRange, RunMark, SourceState
 
@@ -26,12 +27,17 @@ logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 BHAVCOPY_KEY = "NSE"
 # source -> (TABLE_PATHS key, key column or None for the one market key, date column)
-BOOTSTRAP = {
+_BOOTSTRAP_TABLES = {
     "prices": ("bronze_prices", "ticker", "date"),
     "intraday": ("bronze_prices_intraday", "ticker", "session_date"),
     "mutual_funds": ("bronze_mutual_funds", "scheme_code", "date"),
     "bhavcopy": ("bronze_bhavcopy", None, "bhav_date"),
 }
+
+
+def bootstrap_tables(market: Market | None = None) -> dict[str, tuple[str, str | None, str]]:
+    """Only expose tables for the selected market's windowed sources."""
+    return {source: _BOOTSTRAP_TABLES[source] for source in store.windowed_sources(market)}
 
 
 @dataclass(frozen=True)
@@ -167,14 +173,14 @@ def _load_or_fresh(source: str) -> SourceState:
 def _load_for_record(source: str, keys_known: bool) -> SourceState:
     """The state a step's result is written into. A broken file of a source that loads by date is replaced only
     when the step brings the full new key map; otherwise it stays (and stops runs) rather than lose its dates."""
-    if source in BOOTSTRAP and not keys_known:
+    if source in store.windowed_sources() and not keys_known:
         return store.load_state(source)
     return _load_or_fresh(source)
 
 
 def bootstrap(source: str, write: bool = True) -> SourceState:
     """Rebuild a windowed source's keys from its Bronze table, keeping its run records (unless the file is broken)."""
-    table_key, key_col, date_col = BOOTSTRAP[source]
+    table_key, key_col, date_col = bootstrap_tables()[source]
     df = read_delta_table(settings.TABLE_PATHS[table_key])
     if key_col is None and not df.empty:
         df = df.assign(_market=BHAVCOPY_KEY)
@@ -190,7 +196,7 @@ def bootstrap(source: str, write: bool = True) -> SourceState:
 def load_or_bootstrap(source: str) -> SourceState:
     """A source's state. With no state file yet, it is built from the Bronze table first (an upgrade must not
     refetch years of history). An existing file is never rebuilt, even an empty one: that is a reset."""
-    if store.has_state(source) or source not in BOOTSTRAP:
+    if store.has_state(source) or source not in store.windowed_sources():
         try:
             return store.load_state(source)
         except ConfigError as e:  # never guess the dates: a wrong guess refetches years, or skips them
@@ -198,7 +204,7 @@ def load_or_bootstrap(source: str) -> SourceState:
     state = bootstrap(source, write=False)
     if state.keys:
         store.save_state(source, state)
-        logger.info("Bootstrapped %s run state from %s (%d keys).", source, BOOTSTRAP[source][0], len(state.keys))
+        logger.info("Bootstrapped %s run state from %s (%d keys).", source, bootstrap_tables()[source][0], len(state.keys))
     return state
 
 

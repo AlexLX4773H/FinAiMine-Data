@@ -16,7 +16,6 @@ import sys
 from typing import List, Optional, Sequence
 
 from config import store
-from config.store import WINDOWED_SOURCES
 from etl import run_state
 
 
@@ -44,10 +43,10 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m scripts.run_state", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     p_reset = sub.add_parser("reset", help="forget some keys' loaded dates")
-    p_reset.add_argument("--source", required=True, choices=WINDOWED_SOURCES)
+    p_reset.add_argument("--source", required=True, choices=store.windowed_sources())
     p_reset.add_argument("--keys", required=True, help="comma-separated tickers, scheme codes or NSE")
     p_rebuild = sub.add_parser("rebuild", help="rebuild the state from the Bronze tables")
-    p_rebuild.add_argument("--source", choices=WINDOWED_SOURCES)
+    p_rebuild.add_argument("--source", choices=store.windowed_sources())
     return parser
 
 
@@ -57,7 +56,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         keys = [key.strip() for key in args.keys.split(",") if key.strip()]
         reset(args.source, keys)
     else:
-        rebuild([args.source] if args.source else list(WINDOWED_SOURCES))
+        rebuild([args.source] if args.source else list(store.windowed_sources()))
     return 0
 
 

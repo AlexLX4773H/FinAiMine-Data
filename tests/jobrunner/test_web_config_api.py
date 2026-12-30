@@ -86,7 +86,7 @@ def test_put_that_is_not_json_gives_422(client, admin_token):
 
 def test_oversized_put_gives_413(client, admin_token):
     auth = _bearer(admin_token("contributor"))
-    big = json.dumps({"schema_version": 1, "padding": "x" * (256 * 1024)})
+    big = json.dumps({"schema_version": 1, "padding": "x" * (512 * 1024)})
     r = client.put("/api/config/ingestion", content=big,
                    headers={**auth, "If-Match": '"x"', "Content-Type": "application/json"})
     assert r.status_code == 413
@@ -126,7 +126,7 @@ def test_state_lists_every_source(client, admin_token):
     store.save_state("prices", SourceState(source="prices", keys={"TCS.NS": RANGE}))
     auth = _bearer(admin_token("reader"))
     everything = client.get("/api/state", headers=auth).json()
-    assert set(everything) == set(store.STATE_SOURCES)
+    assert set(everything) == set(store.state_sources())
     assert set(everything["prices"]) >= {"last_success", "last_attempt"}
     one = client.get("/api/state/prices", headers=auth).json()
     assert one["keys"]["TCS.NS"] == {"covered_from": "2021-12-09", "last_date": "2026-12-08"}

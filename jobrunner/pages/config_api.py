@@ -14,7 +14,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from config import store
-from config.store import CONFIG_NAMES, MAX_BYTES, STATE_SOURCES, WINDOWED_SOURCES, ConfigError, StaleError
+from config.markets import IN
+from config.store import CONFIG_NAMES, MAX_BYTES, ConfigError, StaleError
 from jobrunner.jobs import validate_params
 from jobrunner.pages import Web
 
@@ -42,12 +43,12 @@ def _known(name: str) -> str:
 
 
 def _updated_at(name: str) -> str:
-    stamp = (store.root() / f"{name}.json").stat().st_mtime
+    stamp = (store.root(market=IN) / f"{name}.json").stat().st_mtime
     return datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="seconds")
 
 
 def _state_json(source: str) -> Dict[str, Any]:
-    return store.load_state(source).model_dump(mode="json")
+    return store.load_state(source, market=IN).model_dump(mode="json")
 
 
 def register(app: FastAPI, web: Web) -> None:
@@ -56,12 +57,12 @@ def register(app: FastAPI, web: Web) -> None:
 
     @app.get("/api/config", dependencies=api("reader"))
     def api_config_list():
-        store.ensure_seeded()
+        store.ensure_seeded(market=IN)
         out = []
         for name in CONFIG_NAMES:
-            text, tag = store.read_text(name)
+            text, tag = store.read_text(name, market=IN)
             try:
-                store.validate_text(name, text)
+                store.validate_text(name, text, market=IN)
                 valid = True
             except ConfigError:
                 valid = False
@@ -71,10 +72,10 @@ def register(app: FastAPI, web: Web) -> None:
     @app.get("/api/config/{name}", dependencies=api("reader"))
     def api_config_get(name: str):
         _known(name)
-        store.ensure_seeded()
-        text, tag = store.read_text(name)
+        store.ensure_seeded(market=IN)
+        text, tag = store.read_text(name, market=IN)
         try:
-            store.validate_text(name, text)
+            store.validate_text(name, text, market=IN)
         except ConfigError as e:  # still answered, with the ETag, so the caller can PUT a fix
             return JSONResponse({"detail": str(e), "errors": e.errors, "etag": tag}, status_code=422,
                                 headers={"ETag": _quoted(tag)})
@@ -85,7 +86,7 @@ def register(app: FastAPI, web: Web) -> None:
         _known(name)
         body = await request.body()
         if len(body) > MAX_BYTES:
-            return _problem(413, "the body is larger than 256 KB")
+            return _problem(413, f"the body is larger than {MAX_BYTES // 1024} KB")
         if_match = request.headers.get("If-Match")
         if not if_match:
             return _problem(428, "If-Match is required: send the ETag from GET /api/config/" + name)
@@ -96,23 +97,23 @@ def register(app: FastAPI, web: Web) -> None:
             return _problem(422, "the body isn't JSON", errors=[{"loc": loc, "msg": str(e)}])
         text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"  # the file stays easy to read and edit
         try:
-            tag = store.save_text(name, text, if_match=_unquoted(if_match), who=request.state.user.name)
+            tag = store.save_text(name, text, if_match=_unquoted(if_match), who=request.state.user.name, market=IN)
         except ConfigError as e:
             return _problem(422, str(e), errors=e.errors)
         except StaleError as e:
-            return _problem(412, str(e), etag=store.read_text(name)[1])
+            return _problem(412, str(e), etag=store.read_text(name, market=IN)[1])
         return JSONResponse({"etag": tag}, headers={"ETag": _quoted(tag)})
 
     @app.get("/api/config/{name}/history", dependencies=api("reader"))
     def api_config_history(name: str):
         _known(name)
-        return [{"version": e.version, "saved_at": e.saved_at, "who": e.who} for e in store.list_history(name)]
+        return [{"version": e.version, "saved_at": e.saved_at, "who": e.who} for e in store.list_history(name, market=IN)]
 
     @app.post("/api/config/{name}/restore/{version}", dependencies=api("contributor", write=True))
     def api_config_restore(request: Request, name: str, version: str):
         _known(name)
         try:
-            tag = store.restore(name, version, who=request.state.user.name)
+            tag = store.restore(name, version, who=request.state.user.name, market=IN)
         except ConfigError as e:  # before ValueError: ConfigError is one
             return _problem(422, str(e), errors=e.errors)
         except StaleError as e:
@@ -124,7 +125,7 @@ def register(app: FastAPI, web: Web) -> None:
     @app.get("/api/state", dependencies=api("reader"))
     def api_state_all():
         out: Dict[str, Any] = {}
-        for source in STATE_SOURCES:
+        for source in store.state_sources(market=IN):
             try:
                 state = _state_json(source)
                 out[source] = {"last_success": state["last_success"], "last_attempt": state["last_attempt"]}
@@ -134,7 +135,7 @@ def register(app: FastAPI, web: Web) -> None:
 
     @app.get("/api/state/{source}", dependencies=api("reader"))
     def api_state_one(source: str):
-        if source not in STATE_SOURCES:
+        if source not in store.state_sources(market=IN):
             raise HTTPException(status_code=404, detail="no such source")
         try:
             return _state_json(source)
@@ -143,7 +144,7 @@ def register(app: FastAPI, web: Web) -> None:
 
     @app.post("/api/state/{source}/reset", dependencies=api("writer", write=True))
     async def api_state_reset(request: Request, source: str):
-        if source not in WINDOWED_SOURCES:
+        if source not in store.windowed_sources(market=IN):
             raise HTTPException(status_code=404, detail="no such source with loaded dates")
         try:
             body = await request.json()

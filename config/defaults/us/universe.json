@@ -1,0 +1,3030 @@
+{
+  "schema_version": 1,
+  "stocks": [
+    {
+      "ticker": "A",
+      "enabled": true,
+      "name": "Agilent Technologies",
+      "cik": "0001090872"
+    },
+    {
+      "ticker": "AAPL",
+      "enabled": true,
+      "name": "Apple Inc.",
+      "cik": "0000320193"
+    },
+    {
+      "ticker": "ABBV",
+      "enabled": true,
+      "name": "AbbVie",
+      "cik": "0001551152"
+    },
+    {
+      "ticker": "ABNB",
+      "enabled": true,
+      "name": "Airbnb",
+      "cik": "0001559720"
+    },
+    {
+      "ticker": "ABT",
+      "enabled": true,
+      "name": "Abbott Laboratories",
+      "cik": "0000001800"
+    },
+    {
+      "ticker": "ACGL",
+      "enabled": true,
+      "name": "Arch Capital Group",
+      "cik": "0000947484"
+    },
+    {
+      "ticker": "ACN",
+      "enabled": true,
+      "name": "Accenture",
+      "cik": "0001467373"
+    },
+    {
+      "ticker": "ADBE",
+      "enabled": true,
+      "name": "Adobe Inc.",
+      "cik": "0000796343"
+    },
+    {
+      "ticker": "ADI",
+      "enabled": true,
+      "name": "Analog Devices",
+      "cik": "0000006281"
+    },
+    {
+      "ticker": "ADM",
+      "enabled": true,
+      "name": "Archer Daniels Midland",
+      "cik": "0000007084"
+    },
+    {
+      "ticker": "ADP",
+      "enabled": true,
+      "name": "Automatic Data Processing",
+      "cik": "0000008670"
+    },
+    {
+      "ticker": "ADSK",
+      "enabled": true,
+      "name": "Autodesk",
+      "cik": "0000769397"
+    },
+    {
+      "ticker": "AEE",
+      "enabled": true,
+      "name": "Ameren",
+      "cik": "0001002910"
+    },
+    {
+      "ticker": "AEP",
+      "enabled": true,
+      "name": "American Electric Power",
+      "cik": "0000004904"
+    },
+    {
+      "ticker": "AFL",
+      "enabled": true,
+      "name": "Aflac",
+      "cik": "0000004977"
+    },
+    {
+      "ticker": "AIG",
+      "enabled": true,
+      "name": "American International Group",
+      "cik": "0000005272"
+    },
+    {
+      "ticker": "AIZ",
+      "enabled": true,
+      "name": "Assurant",
+      "cik": "0001267238"
+    },
+    {
+      "ticker": "AJG",
+      "enabled": true,
+      "name": "Arthur J. Gallagher & Co.",
+      "cik": "0000354190"
+    },
+    {
+      "ticker": "AKAM",
+      "enabled": true,
+      "name": "Akamai Technologies",
+      "cik": "0001086222"
+    },
+    {
+      "ticker": "ALB",
+      "enabled": true,
+      "name": "Albemarle Corporation",
+      "cik": "0000915913"
+    },
+    {
+      "ticker": "ALGN",
+      "enabled": true,
+      "name": "Align Technology",
+      "cik": "0001097149"
+    },
+    {
+      "ticker": "ALL",
+      "enabled": true,
+      "name": "Allstate",
+      "cik": "0000899051"
+    },
+    {
+      "ticker": "ALLE",
+      "enabled": true,
+      "name": "Allegion",
+      "cik": "0001579241"
+    },
+    {
+      "ticker": "AMAT",
+      "enabled": true,
+      "name": "Applied Materials",
+      "cik": "0000006951"
+    },
+    {
+      "ticker": "AMCR",
+      "enabled": true,
+      "name": "Amcor",
+      "cik": "0001748790"
+    },
+    {
+      "ticker": "AMD",
+      "enabled": true,
+      "name": "Advanced Micro Devices",
+      "cik": "0000002488"
+    },
+    {
+      "ticker": "AME",
+      "enabled": true,
+      "name": "Ametek",
+      "cik": "0001037868"
+    },
+    {
+      "ticker": "AMGN",
+      "enabled": true,
+      "name": "Amgen",
+      "cik": "0000318154"
+    },
+    {
+      "ticker": "AMP",
+      "enabled": true,
+      "name": "Ameriprise Financial",
+      "cik": "0000820027"
+    },
+    {
+      "ticker": "AMT",
+      "enabled": true,
+      "name": "American Tower",
+      "cik": "0001053507"
+    },
+    {
+      "ticker": "AMZN",
+      "enabled": true,
+      "name": "Amazon",
+      "cik": "0001018724"
+    },
+    {
+      "ticker": "ANET",
+      "enabled": true,
+      "name": "Arista Networks",
+      "cik": "0001596532"
+    },
+    {
+      "ticker": "AON",
+      "enabled": true,
+      "name": "Aon plc",
+      "cik": "0000315293"
+    },
+    {
+      "ticker": "AOS",
+      "enabled": true,
+      "name": "A. O. Smith",
+      "cik": "0000091142"
+    },
+    {
+      "ticker": "APA",
+      "enabled": true,
+      "name": "APA Corporation",
+      "cik": "0001841666"
+    },
+    {
+      "ticker": "APD",
+      "enabled": true,
+      "name": "Air Products",
+      "cik": "0000002969"
+    },
+    {
+      "ticker": "APH",
+      "enabled": true,
+      "name": "Amphenol",
+      "cik": "0000820313"
+    },
+    {
+      "ticker": "APO",
+      "enabled": true,
+      "name": "Apollo Global Management",
+      "cik": "0001858681"
+    },
+    {
+      "ticker": "APP",
+      "enabled": true,
+      "name": "AppLovin",
+      "cik": "0001751008"
+    },
+    {
+      "ticker": "APTV",
+      "enabled": true,
+      "name": "Aptiv",
+      "cik": "0001521332"
+    },
+    {
+      "ticker": "ARES",
+      "enabled": true,
+      "name": "Ares Management",
+      "cik": "0001176948"
+    },
+    {
+      "ticker": "ATO",
+      "enabled": true,
+      "name": "Atmos Energy",
+      "cik": "0000731802"
+    },
+    {
+      "ticker": "AVGO",
+      "enabled": true,
+      "name": "Broadcom",
+      "cik": "0001730168"
+    },
+    {
+      "ticker": "AVY",
+      "enabled": true,
+      "name": "Avery Dennison",
+      "cik": "0000008818"
+    },
+    {
+      "ticker": "AWK",
+      "enabled": true,
+      "name": "American Water Works",
+      "cik": "0001410636"
+    },
+    {
+      "ticker": "AXON",
+      "enabled": true,
+      "name": "Axon Enterprise",
+      "cik": "0001069183"
+    },
+    {
+      "ticker": "AXP",
+      "enabled": true,
+      "name": "American Express",
+      "cik": "0000004962"
+    },
+    {
+      "ticker": "AZO",
+      "enabled": true,
+      "name": "AutoZone",
+      "cik": "0000866787"
+    },
+    {
+      "ticker": "BA",
+      "enabled": true,
+      "name": "Boeing",
+      "cik": "0000012927"
+    },
+    {
+      "ticker": "BAC",
+      "enabled": true,
+      "name": "Bank of America",
+      "cik": "0000070858"
+    },
+    {
+      "ticker": "BALL",
+      "enabled": true,
+      "name": "Ball Corporation",
+      "cik": "0000009389"
+    },
+    {
+      "ticker": "BAX",
+      "enabled": true,
+      "name": "Baxter International",
+      "cik": "0000010456"
+    },
+    {
+      "ticker": "BBY",
+      "enabled": true,
+      "name": "Best Buy",
+      "cik": "0000764478"
+    },
+    {
+      "ticker": "BDX",
+      "enabled": true,
+      "name": "Becton Dickinson",
+      "cik": "0000010795"
+    },
+    {
+      "ticker": "BE",
+      "enabled": true,
+      "name": "Bloom Energy",
+      "cik": "0001664703"
+    },
+    {
+      "ticker": "BEN",
+      "enabled": true,
+      "name": "Franklin Resources",
+      "cik": "0000038777"
+    },
+    {
+      "ticker": "BF-B",
+      "enabled": true,
+      "name": "Brown–Forman",
+      "cik": "0000014693"
+    },
+    {
+      "ticker": "BG",
+      "enabled": true,
+      "name": "Bunge Global",
+      "cik": "0001996862"
+    },
+    {
+      "ticker": "BIIB",
+      "enabled": true,
+      "name": "Biogen",
+      "cik": "0000875045"
+    },
+    {
+      "ticker": "BKNG",
+      "enabled": true,
+      "name": "Booking Holdings",
+      "cik": "0001075531"
+    },
+    {
+      "ticker": "BKR",
+      "enabled": true,
+      "name": "Baker Hughes",
+      "cik": "0001701605"
+    },
+    {
+      "ticker": "BLK",
+      "enabled": true,
+      "name": "BlackRock",
+      "cik": "0002012383"
+    },
+    {
+      "ticker": "BMY",
+      "enabled": true,
+      "name": "Bristol Myers Squibb",
+      "cik": "0000014272"
+    },
+    {
+      "ticker": "BNY",
+      "enabled": true,
+      "name": "BNY Mellon",
+      "cik": "0001390777"
+    },
+    {
+      "ticker": "BR",
+      "enabled": true,
+      "name": "Broadridge Financial Solutions",
+      "cik": "0001383312"
+    },
+    {
+      "ticker": "BRK-B",
+      "enabled": true,
+      "name": "Berkshire Hathaway",
+      "cik": "0001067983"
+    },
+    {
+      "ticker": "BRO",
+      "enabled": true,
+      "name": "Brown & Brown",
+      "cik": "0000079282"
+    },
+    {
+      "ticker": "BSX",
+      "enabled": true,
+      "name": "Boston Scientific",
+      "cik": "0000885725"
+    },
+    {
+      "ticker": "BX",
+      "enabled": true,
+      "name": "Blackstone Inc.",
+      "cik": "0001393818"
+    },
+    {
+      "ticker": "BXP",
+      "enabled": true,
+      "name": "BXP, Inc.",
+      "cik": "0001037540"
+    },
+    {
+      "ticker": "C",
+      "enabled": true,
+      "name": "Citigroup",
+      "cik": "0000831001"
+    },
+    {
+      "ticker": "CAH",
+      "enabled": true,
+      "name": "Cardinal Health",
+      "cik": "0000721371"
+    },
+    {
+      "ticker": "CARR",
+      "enabled": true,
+      "name": "Carrier Global",
+      "cik": "0001783180"
+    },
+    {
+      "ticker": "CASY",
+      "enabled": true,
+      "name": "Casey's",
+      "cik": "0000726958"
+    },
+    {
+      "ticker": "CAT",
+      "enabled": true,
+      "name": "Caterpillar Inc.",
+      "cik": "0000018230"
+    },
+    {
+      "ticker": "CB",
+      "enabled": true,
+      "name": "Chubb Limited",
+      "cik": "0000896159"
+    },
+    {
+      "ticker": "CBOE",
+      "enabled": true,
+      "name": "Cboe Global Markets",
+      "cik": "0001374310"
+    },
+    {
+      "ticker": "CBRE",
+      "enabled": true,
+      "name": "CBRE Group",
+      "cik": "0001138118"
+    },
+    {
+      "ticker": "CCI",
+      "enabled": true,
+      "name": "Crown Castle",
+      "cik": "0001051470"
+    },
+    {
+      "ticker": "CCL",
+      "enabled": true,
+      "name": "Carnival Corporation",
+      "cik": "0000815097"
+    },
+    {
+      "ticker": "CDNS",
+      "enabled": true,
+      "name": "Cadence Design Systems",
+      "cik": "0000813672"
+    },
+    {
+      "ticker": "CDW",
+      "enabled": true,
+      "name": "CDW Corporation",
+      "cik": "0001402057"
+    },
+    {
+      "ticker": "CEG",
+      "enabled": true,
+      "name": "Constellation Energy",
+      "cik": "0001868275"
+    },
+    {
+      "ticker": "CF",
+      "enabled": true,
+      "name": "CF Industries",
+      "cik": "0001324404"
+    },
+    {
+      "ticker": "CFG",
+      "enabled": true,
+      "name": "Citizens Financial Group",
+      "cik": "0000759944"
+    },
+    {
+      "ticker": "CHD",
+      "enabled": true,
+      "name": "Church & Dwight",
+      "cik": "0000313927"
+    },
+    {
+      "ticker": "CHRW",
+      "enabled": true,
+      "name": "C.H. Robinson",
+      "cik": "0001043277"
+    },
+    {
+      "ticker": "CHTR",
+      "enabled": true,
+      "name": "Charter Communications",
+      "cik": "0001091667"
+    },
+    {
+      "ticker": "CI",
+      "enabled": true,
+      "name": "Cigna",
+      "cik": "0001739940"
+    },
+    {
+      "ticker": "CIEN",
+      "enabled": true,
+      "name": "Ciena",
+      "cik": "0000936395"
+    },
+    {
+      "ticker": "CINF",
+      "enabled": true,
+      "name": "Cincinnati Financial",
+      "cik": "0000020286"
+    },
+    {
+      "ticker": "CL",
+      "enabled": true,
+      "name": "Colgate-Palmolive",
+      "cik": "0000021665"
+    },
+    {
+      "ticker": "CLX",
+      "enabled": true,
+      "name": "Clorox",
+      "cik": "0000021076"
+    },
+    {
+      "ticker": "CMCSA",
+      "enabled": true,
+      "name": "Comcast",
+      "cik": "0001166691"
+    },
+    {
+      "ticker": "CME",
+      "enabled": true,
+      "name": "CME Group",
+      "cik": "0001156375"
+    },
+    {
+      "ticker": "CMG",
+      "enabled": true,
+      "name": "Chipotle Mexican Grill",
+      "cik": "0001058090"
+    },
+    {
+      "ticker": "CMI",
+      "enabled": true,
+      "name": "Cummins",
+      "cik": "0000026172"
+    },
+    {
+      "ticker": "CMS",
+      "enabled": true,
+      "name": "CMS Energy",
+      "cik": "0000811156"
+    },
+    {
+      "ticker": "CNC",
+      "enabled": true,
+      "name": "Centene Corporation",
+      "cik": "0001071739"
+    },
+    {
+      "ticker": "CNP",
+      "enabled": true,
+      "name": "CenterPoint Energy",
+      "cik": "0001130310"
+    },
+    {
+      "ticker": "COF",
+      "enabled": true,
+      "name": "Capital One",
+      "cik": "0000927628"
+    },
+    {
+      "ticker": "COHR",
+      "enabled": true,
+      "name": "Coherent Corp.",
+      "cik": "0000820318"
+    },
+    {
+      "ticker": "COIN",
+      "enabled": true,
+      "name": "Coinbase",
+      "cik": "0001679788"
+    },
+    {
+      "ticker": "COO",
+      "enabled": true,
+      "name": "Cooper Companies (The)",
+      "cik": "0000711404"
+    },
+    {
+      "ticker": "COP",
+      "enabled": true,
+      "name": "ConocoPhillips",
+      "cik": "0001163165"
+    },
+    {
+      "ticker": "COR",
+      "enabled": true,
+      "name": "Cencora",
+      "cik": "0001140859"
+    },
+    {
+      "ticker": "COST",
+      "enabled": true,
+      "name": "Costco",
+      "cik": "0000909832"
+    },
+    {
+      "ticker": "CPAY",
+      "enabled": true,
+      "name": "Corpay",
+      "cik": "0001175454"
+    },
+    {
+      "ticker": "CPRT",
+      "enabled": true,
+      "name": "Copart",
+      "cik": "0000900075"
+    },
+    {
+      "ticker": "CPT",
+      "enabled": true,
+      "name": "Camden Property Trust",
+      "cik": "0000906345"
+    },
+    {
+      "ticker": "CRH",
+      "enabled": true,
+      "name": "CRH plc",
+      "cik": "0000849395"
+    },
+    {
+      "ticker": "CRL",
+      "enabled": true,
+      "name": "Charles River Laboratories",
+      "cik": "0001100682"
+    },
+    {
+      "ticker": "CRM",
+      "enabled": true,
+      "name": "Salesforce",
+      "cik": "0001108524"
+    },
+    {
+      "ticker": "CRWD",
+      "enabled": true,
+      "name": "CrowdStrike",
+      "cik": "0001535527"
+    },
+    {
+      "ticker": "CSCO",
+      "enabled": true,
+      "name": "Cisco",
+      "cik": "0000858877"
+    },
+    {
+      "ticker": "CSGP",
+      "enabled": true,
+      "name": "CoStar Group",
+      "cik": "0001057352"
+    },
+    {
+      "ticker": "CSX",
+      "enabled": true,
+      "name": "CSX Corporation",
+      "cik": "0000277948"
+    },
+    {
+      "ticker": "CTAS",
+      "enabled": true,
+      "name": "Cintas",
+      "cik": "0000723254"
+    },
+    {
+      "ticker": "CTSH",
+      "enabled": true,
+      "name": "Cognizant",
+      "cik": "0001058290"
+    },
+    {
+      "ticker": "CVNA",
+      "enabled": true,
+      "name": "Carvana",
+      "cik": "0001690820"
+    },
+    {
+      "ticker": "CVS",
+      "enabled": true,
+      "name": "CVS Health",
+      "cik": "0000064803"
+    },
+    {
+      "ticker": "CVX",
+      "enabled": true,
+      "name": "Chevron Corporation",
+      "cik": "0000093410"
+    },
+    {
+      "ticker": "D",
+      "enabled": true,
+      "name": "Dominion Energy",
+      "cik": "0000715957"
+    },
+    {
+      "ticker": "DAL",
+      "enabled": true,
+      "name": "Delta Air Lines",
+      "cik": "0000027904"
+    },
+    {
+      "ticker": "DASH",
+      "enabled": true,
+      "name": "DoorDash",
+      "cik": "0001792789"
+    },
+    {
+      "ticker": "DD",
+      "enabled": true,
+      "name": "DuPont",
+      "cik": "0001666700"
+    },
+    {
+      "ticker": "DDOG",
+      "enabled": true,
+      "name": "Datadog",
+      "cik": "0001561550"
+    },
+    {
+      "ticker": "DE",
+      "enabled": true,
+      "name": "Deere & Company",
+      "cik": "0000315189"
+    },
+    {
+      "ticker": "DECK",
+      "enabled": true,
+      "name": "Deckers Brands",
+      "cik": "0000910521"
+    },
+    {
+      "ticker": "DELL",
+      "enabled": true,
+      "name": "Dell Technologies",
+      "cik": "0001571996"
+    },
+    {
+      "ticker": "DG",
+      "enabled": true,
+      "name": "Dollar General",
+      "cik": "0000029534"
+    },
+    {
+      "ticker": "DGX",
+      "enabled": true,
+      "name": "Quest Diagnostics",
+      "cik": "0001022079"
+    },
+    {
+      "ticker": "DHI",
+      "enabled": true,
+      "name": "D. R. Horton",
+      "cik": "0000882184"
+    },
+    {
+      "ticker": "DHR",
+      "enabled": true,
+      "name": "Danaher Corporation",
+      "cik": "0000313616"
+    },
+    {
+      "ticker": "DIS",
+      "enabled": true,
+      "name": "Walt Disney Company (The)",
+      "cik": "0001744489"
+    },
+    {
+      "ticker": "DLR",
+      "enabled": true,
+      "name": "Digital Realty",
+      "cik": "0001297996"
+    },
+    {
+      "ticker": "DLTR",
+      "enabled": true,
+      "name": "Dollar Tree",
+      "cik": "0000935703"
+    },
+    {
+      "ticker": "DOC",
+      "enabled": true,
+      "name": "Healthpeak Properties",
+      "cik": "0000765880"
+    },
+    {
+      "ticker": "DOV",
+      "enabled": true,
+      "name": "Dover Corporation",
+      "cik": "0000029905"
+    },
+    {
+      "ticker": "DOW",
+      "enabled": true,
+      "name": "Dow Inc.",
+      "cik": "0001751788"
+    },
+    {
+      "ticker": "DPZ",
+      "enabled": true,
+      "name": "Domino's",
+      "cik": "0001286681"
+    },
+    {
+      "ticker": "DRI",
+      "enabled": true,
+      "name": "Darden Restaurants",
+      "cik": "0000940944"
+    },
+    {
+      "ticker": "DTE",
+      "enabled": true,
+      "name": "DTE Energy",
+      "cik": "0000936340"
+    },
+    {
+      "ticker": "DUK",
+      "enabled": true,
+      "name": "Duke Energy",
+      "cik": "0001326160"
+    },
+    {
+      "ticker": "DVA",
+      "enabled": true,
+      "name": "DaVita",
+      "cik": "0000927066"
+    },
+    {
+      "ticker": "DVN",
+      "enabled": true,
+      "name": "Devon Energy",
+      "cik": "0001090012"
+    },
+    {
+      "ticker": "DXCM",
+      "enabled": true,
+      "name": "Dexcom",
+      "cik": "0001093557"
+    },
+    {
+      "ticker": "EBAY",
+      "enabled": true,
+      "name": "eBay Inc.",
+      "cik": "0001065088"
+    },
+    {
+      "ticker": "ECHO",
+      "enabled": true,
+      "name": "EchoStar",
+      "cik": "0001415404"
+    },
+    {
+      "ticker": "ECL",
+      "enabled": true,
+      "name": "Ecolab",
+      "cik": "0000031462"
+    },
+    {
+      "ticker": "ED",
+      "enabled": true,
+      "name": "Consolidated Edison",
+      "cik": "0001047862"
+    },
+    {
+      "ticker": "EFX",
+      "enabled": true,
+      "name": "Equifax",
+      "cik": "0000033185"
+    },
+    {
+      "ticker": "EG",
+      "enabled": true,
+      "name": "Everest Group",
+      "cik": "0001095073"
+    },
+    {
+      "ticker": "EIX",
+      "enabled": true,
+      "name": "Edison International",
+      "cik": "0000827052"
+    },
+    {
+      "ticker": "EL",
+      "enabled": true,
+      "name": "Estée Lauder Companies (The)",
+      "cik": "0001001250"
+    },
+    {
+      "ticker": "ELV",
+      "enabled": true,
+      "name": "Elevance Health",
+      "cik": "0001156039"
+    },
+    {
+      "ticker": "EME",
+      "enabled": true,
+      "name": "Emcor",
+      "cik": "0000105634"
+    },
+    {
+      "ticker": "EMR",
+      "enabled": true,
+      "name": "Emerson Electric",
+      "cik": "0000032604"
+    },
+    {
+      "ticker": "EOG",
+      "enabled": true,
+      "name": "EOG Resources",
+      "cik": "0000821189"
+    },
+    {
+      "ticker": "EQIX",
+      "enabled": true,
+      "name": "Equinix",
+      "cik": "0001101239"
+    },
+    {
+      "ticker": "EQT",
+      "enabled": true,
+      "name": "EQT Corporation",
+      "cik": "0000033213"
+    },
+    {
+      "ticker": "ERIE",
+      "enabled": true,
+      "name": "Erie Indemnity",
+      "cik": "0000922621"
+    },
+    {
+      "ticker": "ES",
+      "enabled": true,
+      "name": "Eversource Energy",
+      "cik": "0000072741"
+    },
+    {
+      "ticker": "ESS",
+      "enabled": true,
+      "name": "Essex Property Trust",
+      "cik": "0000920522"
+    },
+    {
+      "ticker": "ETN",
+      "enabled": true,
+      "name": "Eaton Corporation",
+      "cik": "0001551182"
+    },
+    {
+      "ticker": "ETR",
+      "enabled": true,
+      "name": "Entergy",
+      "cik": "0000065984"
+    },
+    {
+      "ticker": "EVRG",
+      "enabled": true,
+      "name": "Evergy",
+      "cik": "0001711269"
+    },
+    {
+      "ticker": "EW",
+      "enabled": true,
+      "name": "Edwards Lifesciences",
+      "cik": "0001099800"
+    },
+    {
+      "ticker": "EXC",
+      "enabled": true,
+      "name": "Exelon",
+      "cik": "0001109357"
+    },
+    {
+      "ticker": "EXE",
+      "enabled": true,
+      "name": "Expand Energy",
+      "cik": "0000895126"
+    },
+    {
+      "ticker": "EXPD",
+      "enabled": true,
+      "name": "Expeditors International",
+      "cik": "0000746515"
+    },
+    {
+      "ticker": "EXPE",
+      "enabled": true,
+      "name": "Expedia Group",
+      "cik": "0001324424"
+    },
+    {
+      "ticker": "EXR",
+      "enabled": true,
+      "name": "Extra Space Storage",
+      "cik": "0001289490"
+    },
+    {
+      "ticker": "F",
+      "enabled": true,
+      "name": "Ford Motor Company",
+      "cik": "0000037996"
+    },
+    {
+      "ticker": "FANG",
+      "enabled": true,
+      "name": "Diamondback Energy",
+      "cik": "0001539838"
+    },
+    {
+      "ticker": "FAST",
+      "enabled": true,
+      "name": "Fastenal",
+      "cik": "0000815556"
+    },
+    {
+      "ticker": "FCX",
+      "enabled": true,
+      "name": "Freeport-McMoRan",
+      "cik": "0000831259"
+    },
+    {
+      "ticker": "FDS",
+      "enabled": true,
+      "name": "FactSet",
+      "cik": "0001013237"
+    },
+    {
+      "ticker": "FDX",
+      "enabled": true,
+      "name": "FedEx",
+      "cik": "0001048911"
+    },
+    {
+      "ticker": "FDXF",
+      "enabled": true,
+      "name": "FedEx Freight",
+      "cik": "0002082247"
+    },
+    {
+      "ticker": "FE",
+      "enabled": true,
+      "name": "FirstEnergy",
+      "cik": "0001031296"
+    },
+    {
+      "ticker": "FERG",
+      "enabled": true,
+      "name": "Ferguson Enterprises",
+      "cik": "0002011641"
+    },
+    {
+      "ticker": "FFIV",
+      "enabled": true,
+      "name": "F5, Inc.",
+      "cik": "0001048695"
+    },
+    {
+      "ticker": "FICO",
+      "enabled": true,
+      "name": "Fair Isaac",
+      "cik": "0000814547"
+    },
+    {
+      "ticker": "FIS",
+      "enabled": true,
+      "name": "Fidelity National Information Services",
+      "cik": "0001136893"
+    },
+    {
+      "ticker": "FISV",
+      "enabled": true,
+      "name": "Fiserv",
+      "cik": "0000798354"
+    },
+    {
+      "ticker": "FITB",
+      "enabled": true,
+      "name": "Fifth Third Bancorp",
+      "cik": "0000035527"
+    },
+    {
+      "ticker": "FIX",
+      "enabled": true,
+      "name": "Comfort Systems USA",
+      "cik": "0001035983"
+    },
+    {
+      "ticker": "FLEX",
+      "enabled": true,
+      "name": "Flex Ltd.",
+      "cik": "0000866374"
+    },
+    {
+      "ticker": "FOX",
+      "enabled": true,
+      "name": "Fox Corporation (Class B)",
+      "cik": "0001754301"
+    },
+    {
+      "ticker": "FOXA",
+      "enabled": true,
+      "name": "Fox Corporation (Class A)",
+      "cik": "0001754301"
+    },
+    {
+      "ticker": "FRT",
+      "enabled": true,
+      "name": "Federal Realty Investment Trust",
+      "cik": "0000034903"
+    },
+    {
+      "ticker": "FSLR",
+      "enabled": true,
+      "name": "First Solar",
+      "cik": "0001274494"
+    },
+    {
+      "ticker": "FTNT",
+      "enabled": true,
+      "name": "Fortinet",
+      "cik": "0001262039"
+    },
+    {
+      "ticker": "FTV",
+      "enabled": true,
+      "name": "Fortive",
+      "cik": "0001659166"
+    },
+    {
+      "ticker": "GD",
+      "enabled": true,
+      "name": "General Dynamics",
+      "cik": "0000040533"
+    },
+    {
+      "ticker": "GDDY",
+      "enabled": true,
+      "name": "GoDaddy",
+      "cik": "0001609711"
+    },
+    {
+      "ticker": "GE",
+      "enabled": true,
+      "name": "GE Aerospace",
+      "cik": "0000040545"
+    },
+    {
+      "ticker": "GEHC",
+      "enabled": true,
+      "name": "GE HealthCare",
+      "cik": "0001932393"
+    },
+    {
+      "ticker": "GEN",
+      "enabled": true,
+      "name": "Gen Digital",
+      "cik": "0000849399"
+    },
+    {
+      "ticker": "GEV",
+      "enabled": true,
+      "name": "GE Vernova",
+      "cik": "0001996810"
+    },
+    {
+      "ticker": "GILD",
+      "enabled": true,
+      "name": "Gilead Sciences",
+      "cik": "0000882095"
+    },
+    {
+      "ticker": "GIS",
+      "enabled": true,
+      "name": "General Mills",
+      "cik": "0000040704"
+    },
+    {
+      "ticker": "GL",
+      "enabled": true,
+      "name": "Globe Life",
+      "cik": "0000320335"
+    },
+    {
+      "ticker": "GLW",
+      "enabled": true,
+      "name": "Corning Inc.",
+      "cik": "0000024741"
+    },
+    {
+      "ticker": "GM",
+      "enabled": true,
+      "name": "General Motors",
+      "cik": "0001467858"
+    },
+    {
+      "ticker": "GNRC",
+      "enabled": true,
+      "name": "Generac",
+      "cik": "0001474735"
+    },
+    {
+      "ticker": "GOOG",
+      "enabled": true,
+      "name": "Alphabet Inc. (Class C)",
+      "cik": "0001652044"
+    },
+    {
+      "ticker": "GOOGL",
+      "enabled": true,
+      "name": "Alphabet Inc. (Class A)",
+      "cik": "0001652044"
+    },
+    {
+      "ticker": "GPC",
+      "enabled": true,
+      "name": "Genuine Parts Company",
+      "cik": "0000040987"
+    },
+    {
+      "ticker": "GPN",
+      "enabled": true,
+      "name": "Global Payments",
+      "cik": "0001123360"
+    },
+    {
+      "ticker": "GRMN",
+      "enabled": true,
+      "name": "Garmin",
+      "cik": "0001121788"
+    },
+    {
+      "ticker": "GS",
+      "enabled": true,
+      "name": "Goldman Sachs",
+      "cik": "0000886982"
+    },
+    {
+      "ticker": "GWW",
+      "enabled": true,
+      "name": "W. W. Grainger",
+      "cik": "0000277135"
+    },
+    {
+      "ticker": "HAL",
+      "enabled": true,
+      "name": "Halliburton",
+      "cik": "0000045012"
+    },
+    {
+      "ticker": "HAS",
+      "enabled": true,
+      "name": "Hasbro",
+      "cik": "0000046080"
+    },
+    {
+      "ticker": "HBAN",
+      "enabled": true,
+      "name": "Huntington Bancshares",
+      "cik": "0000049196"
+    },
+    {
+      "ticker": "HCA",
+      "enabled": true,
+      "name": "HCA Healthcare",
+      "cik": "0000860730"
+    },
+    {
+      "ticker": "HD",
+      "enabled": true,
+      "name": "Home Depot (The)",
+      "cik": "0000354950"
+    },
+    {
+      "ticker": "HIG",
+      "enabled": true,
+      "name": "Hartford (The)",
+      "cik": "0000874766"
+    },
+    {
+      "ticker": "HII",
+      "enabled": true,
+      "name": "Huntington Ingalls Industries",
+      "cik": "0001501585"
+    },
+    {
+      "ticker": "HLT",
+      "enabled": true,
+      "name": "Hilton Worldwide",
+      "cik": "0001585689"
+    },
+    {
+      "ticker": "HON",
+      "enabled": true,
+      "name": "Honeywell Technologies",
+      "cik": "0000773840"
+    },
+    {
+      "ticker": "HONA",
+      "enabled": true,
+      "name": "Honeywell Aerospace",
+      "cik": "0002089271"
+    },
+    {
+      "ticker": "HOOD",
+      "enabled": true,
+      "name": "Robinhood Markets",
+      "cik": "0001783879"
+    },
+    {
+      "ticker": "HPE",
+      "enabled": true,
+      "name": "Hewlett Packard Enterprise",
+      "cik": "0001645590"
+    },
+    {
+      "ticker": "HPQ",
+      "enabled": true,
+      "name": "HP Inc.",
+      "cik": "0000047217"
+    },
+    {
+      "ticker": "HRL",
+      "enabled": true,
+      "name": "Hormel Foods",
+      "cik": "0000048465"
+    },
+    {
+      "ticker": "HSIC",
+      "enabled": true,
+      "name": "Henry Schein",
+      "cik": "0001000228"
+    },
+    {
+      "ticker": "HST",
+      "enabled": true,
+      "name": "Host Hotels & Resorts",
+      "cik": "0001070750"
+    },
+    {
+      "ticker": "HSY",
+      "enabled": true,
+      "name": "Hershey Company (The)",
+      "cik": "0000047111"
+    },
+    {
+      "ticker": "HUBB",
+      "enabled": true,
+      "name": "Hubbell Incorporated",
+      "cik": "0000048898"
+    },
+    {
+      "ticker": "HUM",
+      "enabled": true,
+      "name": "Humana",
+      "cik": "0000049071"
+    },
+    {
+      "ticker": "HWM",
+      "enabled": true,
+      "name": "Howmet Aerospace",
+      "cik": "0000004281"
+    },
+    {
+      "ticker": "IBKR",
+      "enabled": true,
+      "name": "Interactive Brokers",
+      "cik": "0001381197"
+    },
+    {
+      "ticker": "IBM",
+      "enabled": true,
+      "name": "IBM",
+      "cik": "0000051143"
+    },
+    {
+      "ticker": "ICE",
+      "enabled": true,
+      "name": "Intercontinental Exchange",
+      "cik": "0001571949"
+    },
+    {
+      "ticker": "IDXX",
+      "enabled": true,
+      "name": "Idexx Laboratories",
+      "cik": "0000874716"
+    },
+    {
+      "ticker": "IEX",
+      "enabled": true,
+      "name": "IDEX Corporation",
+      "cik": "0000832101"
+    },
+    {
+      "ticker": "IFF",
+      "enabled": true,
+      "name": "International Flavors & Fragrances",
+      "cik": "0000051253"
+    },
+    {
+      "ticker": "ILMN",
+      "enabled": true,
+      "name": "Illumina, Inc.",
+      "cik": "0001110803"
+    },
+    {
+      "ticker": "INCY",
+      "enabled": true,
+      "name": "Incyte",
+      "cik": "0000879169"
+    },
+    {
+      "ticker": "INTC",
+      "enabled": true,
+      "name": "Intel",
+      "cik": "0000050863"
+    },
+    {
+      "ticker": "INTU",
+      "enabled": true,
+      "name": "Intuit",
+      "cik": "0000896878"
+    },
+    {
+      "ticker": "INVH",
+      "enabled": true,
+      "name": "Invitation Homes",
+      "cik": "0001687229"
+    },
+    {
+      "ticker": "IP",
+      "enabled": true,
+      "name": "International Paper",
+      "cik": "0000051434"
+    },
+    {
+      "ticker": "IQV",
+      "enabled": true,
+      "name": "IQVIA",
+      "cik": "0001478242"
+    },
+    {
+      "ticker": "IR",
+      "enabled": true,
+      "name": "Ingersoll Rand",
+      "cik": "0001699150"
+    },
+    {
+      "ticker": "IRM",
+      "enabled": true,
+      "name": "Iron Mountain",
+      "cik": "0001020569"
+    },
+    {
+      "ticker": "ISRG",
+      "enabled": true,
+      "name": "Intuitive Surgical",
+      "cik": "0001035267"
+    },
+    {
+      "ticker": "IT",
+      "enabled": true,
+      "name": "Gartner",
+      "cik": "0000749251"
+    },
+    {
+      "ticker": "ITW",
+      "enabled": true,
+      "name": "Illinois Tool Works",
+      "cik": "0000049826"
+    },
+    {
+      "ticker": "IVZ",
+      "enabled": true,
+      "name": "Invesco",
+      "cik": "0000914208"
+    },
+    {
+      "ticker": "J",
+      "enabled": true,
+      "name": "Jacobs Solutions",
+      "cik": "0000052988"
+    },
+    {
+      "ticker": "JBHT",
+      "enabled": true,
+      "name": "J.B. Hunt",
+      "cik": "0000728535"
+    },
+    {
+      "ticker": "JBL",
+      "enabled": true,
+      "name": "Jabil",
+      "cik": "0000898293"
+    },
+    {
+      "ticker": "JCI",
+      "enabled": true,
+      "name": "Johnson Controls",
+      "cik": "0000833444"
+    },
+    {
+      "ticker": "JKHY",
+      "enabled": true,
+      "name": "Jack Henry & Associates",
+      "cik": "0000779152"
+    },
+    {
+      "ticker": "JNJ",
+      "enabled": true,
+      "name": "Johnson & Johnson",
+      "cik": "0000200406"
+    },
+    {
+      "ticker": "JPM",
+      "enabled": true,
+      "name": "JPMorgan Chase",
+      "cik": "0000019617"
+    },
+    {
+      "ticker": "KDP",
+      "enabled": true,
+      "name": "Keurig Dr Pepper",
+      "cik": "0001418135"
+    },
+    {
+      "ticker": "KEY",
+      "enabled": true,
+      "name": "KeyCorp",
+      "cik": "0000091576"
+    },
+    {
+      "ticker": "KEYS",
+      "enabled": true,
+      "name": "Keysight Technologies",
+      "cik": "0001601046"
+    },
+    {
+      "ticker": "KHC",
+      "enabled": true,
+      "name": "Kraft Heinz",
+      "cik": "0001637459"
+    },
+    {
+      "ticker": "KIM",
+      "enabled": true,
+      "name": "Kimco Realty",
+      "cik": "0000879101"
+    },
+    {
+      "ticker": "KKR",
+      "enabled": true,
+      "name": "KKR & Co.",
+      "cik": "0001404912"
+    },
+    {
+      "ticker": "KLAC",
+      "enabled": true,
+      "name": "KLA Corporation",
+      "cik": "0000319201"
+    },
+    {
+      "ticker": "KMB",
+      "enabled": true,
+      "name": "Kimberly-Clark",
+      "cik": "0000055785"
+    },
+    {
+      "ticker": "KMI",
+      "enabled": true,
+      "name": "Kinder Morgan",
+      "cik": "0001506307"
+    },
+    {
+      "ticker": "KO",
+      "enabled": true,
+      "name": "Coca-Cola Company (The)",
+      "cik": "0000021344"
+    },
+    {
+      "ticker": "KR",
+      "enabled": true,
+      "name": "Kroger",
+      "cik": "0000056873"
+    },
+    {
+      "ticker": "L",
+      "enabled": true,
+      "name": "Loews Corporation",
+      "cik": "0000060086"
+    },
+    {
+      "ticker": "LDOS",
+      "enabled": true,
+      "name": "Leidos",
+      "cik": "0001336920"
+    },
+    {
+      "ticker": "LEN",
+      "enabled": true,
+      "name": "Lennar",
+      "cik": "0000920760"
+    },
+    {
+      "ticker": "LH",
+      "enabled": true,
+      "name": "Labcorp",
+      "cik": "0000920148"
+    },
+    {
+      "ticker": "LHX",
+      "enabled": true,
+      "name": "L3Harris",
+      "cik": "0000202058"
+    },
+    {
+      "ticker": "LII",
+      "enabled": true,
+      "name": "Lennox International",
+      "cik": "0001069202"
+    },
+    {
+      "ticker": "LIN",
+      "enabled": true,
+      "name": "Linde plc",
+      "cik": "0001707925"
+    },
+    {
+      "ticker": "LITE",
+      "enabled": true,
+      "name": "Lumentum",
+      "cik": "0001633978"
+    },
+    {
+      "ticker": "LLY",
+      "enabled": true,
+      "name": "Lilly (Eli)",
+      "cik": "0000059478"
+    },
+    {
+      "ticker": "LMT",
+      "enabled": true,
+      "name": "Lockheed Martin",
+      "cik": "0000936468"
+    },
+    {
+      "ticker": "LNG",
+      "enabled": true,
+      "name": "Cheniere Energy",
+      "cik": "0000003570"
+    },
+    {
+      "ticker": "LNT",
+      "enabled": true,
+      "name": "Alliant Energy",
+      "cik": "0000352541"
+    },
+    {
+      "ticker": "LOW",
+      "enabled": true,
+      "name": "Lowe's",
+      "cik": "0000060667"
+    },
+    {
+      "ticker": "LRCX",
+      "enabled": true,
+      "name": "Lam Research",
+      "cik": "0000707549"
+    },
+    {
+      "ticker": "LULU",
+      "enabled": true,
+      "name": "Lululemon Athletica",
+      "cik": "0001397187"
+    },
+    {
+      "ticker": "LUV",
+      "enabled": true,
+      "name": "Southwest Airlines",
+      "cik": "0000092380"
+    },
+    {
+      "ticker": "LVS",
+      "enabled": true,
+      "name": "Las Vegas Sands",
+      "cik": "0001300514"
+    },
+    {
+      "ticker": "LYB",
+      "enabled": true,
+      "name": "LyondellBasell",
+      "cik": "0001489393"
+    },
+    {
+      "ticker": "LYV",
+      "enabled": true,
+      "name": "Live Nation Entertainment",
+      "cik": "0001335258"
+    },
+    {
+      "ticker": "MA",
+      "enabled": true,
+      "name": "Mastercard",
+      "cik": "0001141391"
+    },
+    {
+      "ticker": "MAA",
+      "enabled": true,
+      "name": "Mid-America Apartment Communities",
+      "cik": "0000912595"
+    },
+    {
+      "ticker": "MAR",
+      "enabled": true,
+      "name": "Marriott International",
+      "cik": "0001048286"
+    },
+    {
+      "ticker": "MAS",
+      "enabled": true,
+      "name": "Masco",
+      "cik": "0000062996"
+    },
+    {
+      "ticker": "MCD",
+      "enabled": true,
+      "name": "McDonald's",
+      "cik": "0000063908"
+    },
+    {
+      "ticker": "MCHP",
+      "enabled": true,
+      "name": "Microchip Technology",
+      "cik": "0000827054"
+    },
+    {
+      "ticker": "MCK",
+      "enabled": true,
+      "name": "McKesson",
+      "cik": "0000927653"
+    },
+    {
+      "ticker": "MCO",
+      "enabled": true,
+      "name": "Moody's Corporation",
+      "cik": "0001059556"
+    },
+    {
+      "ticker": "MDLZ",
+      "enabled": true,
+      "name": "Mondelez International",
+      "cik": "0001103982"
+    },
+    {
+      "ticker": "MDT",
+      "enabled": true,
+      "name": "Medtronic",
+      "cik": "0001613103"
+    },
+    {
+      "ticker": "MET",
+      "enabled": true,
+      "name": "MetLife",
+      "cik": "0001099219"
+    },
+    {
+      "ticker": "META",
+      "enabled": true,
+      "name": "Meta Platforms",
+      "cik": "0001326801"
+    },
+    {
+      "ticker": "MGM",
+      "enabled": true,
+      "name": "MGM Resorts",
+      "cik": "0000789570"
+    },
+    {
+      "ticker": "MKC",
+      "enabled": true,
+      "name": "McCormick & Company",
+      "cik": "0000063754"
+    },
+    {
+      "ticker": "MLM",
+      "enabled": true,
+      "name": "Martin Marietta Materials",
+      "cik": "0000916076"
+    },
+    {
+      "ticker": "MMM",
+      "enabled": true,
+      "name": "3M",
+      "cik": "0000066740"
+    },
+    {
+      "ticker": "MNST",
+      "enabled": true,
+      "name": "Monster Beverage",
+      "cik": "0000865752"
+    },
+    {
+      "ticker": "MO",
+      "enabled": true,
+      "name": "Altria",
+      "cik": "0000764180"
+    },
+    {
+      "ticker": "MPC",
+      "enabled": true,
+      "name": "Marathon Petroleum",
+      "cik": "0001510295"
+    },
+    {
+      "ticker": "MPWR",
+      "enabled": true,
+      "name": "Monolithic Power Systems",
+      "cik": "0001280452"
+    },
+    {
+      "ticker": "MRK",
+      "enabled": true,
+      "name": "Merck & Co.",
+      "cik": "0000310158"
+    },
+    {
+      "ticker": "MRNA",
+      "enabled": true,
+      "name": "Moderna",
+      "cik": "0001682852"
+    },
+    {
+      "ticker": "MRSH",
+      "enabled": true,
+      "name": "Marsh McLennan",
+      "cik": "0000062709"
+    },
+    {
+      "ticker": "MRVL",
+      "enabled": true,
+      "name": "Marvell Technology",
+      "cik": "0001835632"
+    },
+    {
+      "ticker": "MS",
+      "enabled": true,
+      "name": "Morgan Stanley",
+      "cik": "0000895421"
+    },
+    {
+      "ticker": "MSCI",
+      "enabled": true,
+      "name": "MSCI",
+      "cik": "0001408198"
+    },
+    {
+      "ticker": "MSFT",
+      "enabled": true,
+      "name": "Microsoft",
+      "cik": "0000789019"
+    },
+    {
+      "ticker": "MSI",
+      "enabled": true,
+      "name": "Motorola Solutions",
+      "cik": "0000068505"
+    },
+    {
+      "ticker": "MTB",
+      "enabled": true,
+      "name": "M&T Bank",
+      "cik": "0000036270"
+    },
+    {
+      "ticker": "MTD",
+      "enabled": true,
+      "name": "Mettler Toledo",
+      "cik": "0001037646"
+    },
+    {
+      "ticker": "MU",
+      "enabled": true,
+      "name": "Micron Technology",
+      "cik": "0000723125"
+    },
+    {
+      "ticker": "NCLH",
+      "enabled": true,
+      "name": "Norwegian Cruise Line Holdings",
+      "cik": "0001513761"
+    },
+    {
+      "ticker": "NDAQ",
+      "enabled": true,
+      "name": "Nasdaq, Inc.",
+      "cik": "0001120193"
+    },
+    {
+      "ticker": "NDSN",
+      "enabled": true,
+      "name": "Nordson Corporation",
+      "cik": "0000072331"
+    },
+    {
+      "ticker": "NEE",
+      "enabled": true,
+      "name": "NextEra Energy",
+      "cik": "0000753308"
+    },
+    {
+      "ticker": "NEM",
+      "enabled": true,
+      "name": "Newmont",
+      "cik": "0001164727"
+    },
+    {
+      "ticker": "NFLX",
+      "enabled": true,
+      "name": "Netflix",
+      "cik": "0001065280"
+    },
+    {
+      "ticker": "NI",
+      "enabled": true,
+      "name": "NiSource",
+      "cik": "0001111711"
+    },
+    {
+      "ticker": "NKE",
+      "enabled": true,
+      "name": "Nike, Inc.",
+      "cik": "0000320187"
+    },
+    {
+      "ticker": "NOC",
+      "enabled": true,
+      "name": "Northrop Grumman",
+      "cik": "0001133421"
+    },
+    {
+      "ticker": "NOW",
+      "enabled": true,
+      "name": "ServiceNow",
+      "cik": "0001373715"
+    },
+    {
+      "ticker": "NRG",
+      "enabled": true,
+      "name": "NRG Energy",
+      "cik": "0001013871"
+    },
+    {
+      "ticker": "NSC",
+      "enabled": true,
+      "name": "Norfolk Southern",
+      "cik": "0000702165"
+    },
+    {
+      "ticker": "NTAP",
+      "enabled": true,
+      "name": "NetApp",
+      "cik": "0001002047"
+    },
+    {
+      "ticker": "NTRS",
+      "enabled": true,
+      "name": "Northern Trust",
+      "cik": "0000073124"
+    },
+    {
+      "ticker": "NUE",
+      "enabled": true,
+      "name": "Nucor",
+      "cik": "0000073309"
+    },
+    {
+      "ticker": "NVDA",
+      "enabled": true,
+      "name": "Nvidia",
+      "cik": "0001045810"
+    },
+    {
+      "ticker": "NVR",
+      "enabled": true,
+      "name": "NVR, Inc.",
+      "cik": "0000906163"
+    },
+    {
+      "ticker": "NWS",
+      "enabled": true,
+      "name": "News Corp (Class B)",
+      "cik": "0001564708"
+    },
+    {
+      "ticker": "NWSA",
+      "enabled": true,
+      "name": "News Corp (Class A)",
+      "cik": "0001564708"
+    },
+    {
+      "ticker": "NXPI",
+      "enabled": true,
+      "name": "NXP Semiconductors",
+      "cik": "0001413447"
+    },
+    {
+      "ticker": "O",
+      "enabled": true,
+      "name": "Realty Income",
+      "cik": "0000726728"
+    },
+    {
+      "ticker": "ODFL",
+      "enabled": true,
+      "name": "Old Dominion",
+      "cik": "0000878927"
+    },
+    {
+      "ticker": "OKE",
+      "enabled": true,
+      "name": "Oneok",
+      "cik": "0001039684"
+    },
+    {
+      "ticker": "OKTA",
+      "enabled": true,
+      "name": "Okta, Inc.",
+      "cik": "0001660134"
+    },
+    {
+      "ticker": "OMC",
+      "enabled": true,
+      "name": "Omnicom Group",
+      "cik": "0000029989"
+    },
+    {
+      "ticker": "ON",
+      "enabled": true,
+      "name": "ON Semiconductor",
+      "cik": "0001097864"
+    },
+    {
+      "ticker": "ORCL",
+      "enabled": true,
+      "name": "Oracle Corporation",
+      "cik": "0001341439"
+    },
+    {
+      "ticker": "ORLY",
+      "enabled": true,
+      "name": "O'Reilly Automotive",
+      "cik": "0000898173"
+    },
+    {
+      "ticker": "OTIS",
+      "enabled": true,
+      "name": "Otis Worldwide",
+      "cik": "0001781335"
+    },
+    {
+      "ticker": "OXY",
+      "enabled": true,
+      "name": "Occidental Petroleum",
+      "cik": "0000797468"
+    },
+    {
+      "ticker": "P",
+      "enabled": true,
+      "name": "Everpure",
+      "cik": "0001474432"
+    },
+    {
+      "ticker": "PANW",
+      "enabled": true,
+      "name": "Palo Alto Networks",
+      "cik": "0001327567"
+    },
+    {
+      "ticker": "PAYX",
+      "enabled": true,
+      "name": "Paychex",
+      "cik": "0000723531"
+    },
+    {
+      "ticker": "PCAR",
+      "enabled": true,
+      "name": "Paccar",
+      "cik": "0000075362"
+    },
+    {
+      "ticker": "PCG",
+      "enabled": true,
+      "name": "PG&E Corporation",
+      "cik": "0001004980"
+    },
+    {
+      "ticker": "PEG",
+      "enabled": true,
+      "name": "Public Service Enterprise Group",
+      "cik": "0000788784"
+    },
+    {
+      "ticker": "PEP",
+      "enabled": true,
+      "name": "PepsiCo",
+      "cik": "0000077476"
+    },
+    {
+      "ticker": "PFE",
+      "enabled": true,
+      "name": "Pfizer",
+      "cik": "0000078003"
+    },
+    {
+      "ticker": "PFG",
+      "enabled": true,
+      "name": "Principal Financial Group",
+      "cik": "0001126328"
+    },
+    {
+      "ticker": "PG",
+      "enabled": true,
+      "name": "Procter & Gamble",
+      "cik": "0000080424"
+    },
+    {
+      "ticker": "PGR",
+      "enabled": true,
+      "name": "Progressive Corporation",
+      "cik": "0000080661"
+    },
+    {
+      "ticker": "PH",
+      "enabled": true,
+      "name": "Parker Hannifin",
+      "cik": "0000076334"
+    },
+    {
+      "ticker": "PHM",
+      "enabled": true,
+      "name": "PulteGroup",
+      "cik": "0000822416"
+    },
+    {
+      "ticker": "PKG",
+      "enabled": true,
+      "name": "Packaging Corporation of America",
+      "cik": "0000075677"
+    },
+    {
+      "ticker": "PLD",
+      "enabled": true,
+      "name": "Prologis",
+      "cik": "0001045609"
+    },
+    {
+      "ticker": "PLTR",
+      "enabled": true,
+      "name": "Palantir Technologies",
+      "cik": "0001321655"
+    },
+    {
+      "ticker": "PM",
+      "enabled": true,
+      "name": "Philip Morris International",
+      "cik": "0001413329"
+    },
+    {
+      "ticker": "PNC",
+      "enabled": true,
+      "name": "PNC Financial Services",
+      "cik": "0000713676"
+    },
+    {
+      "ticker": "PNR",
+      "enabled": true,
+      "name": "Pentair",
+      "cik": "0000077360"
+    },
+    {
+      "ticker": "PNW",
+      "enabled": true,
+      "name": "Pinnacle West Capital",
+      "cik": "0000764622"
+    },
+    {
+      "ticker": "PODD",
+      "enabled": true,
+      "name": "Insulet Corporation",
+      "cik": "0001145197"
+    },
+    {
+      "ticker": "PPG",
+      "enabled": true,
+      "name": "PPG Industries",
+      "cik": "0000079879"
+    },
+    {
+      "ticker": "PPL",
+      "enabled": true,
+      "name": "PPL Corporation",
+      "cik": "0000922224"
+    },
+    {
+      "ticker": "PRU",
+      "enabled": true,
+      "name": "Prudential Financial",
+      "cik": "0001137774"
+    },
+    {
+      "ticker": "PSA",
+      "enabled": true,
+      "name": "Public Storage",
+      "cik": "0001393311"
+    },
+    {
+      "ticker": "PSX",
+      "enabled": true,
+      "name": "Phillips 66",
+      "cik": "0001534701"
+    },
+    {
+      "ticker": "PTC",
+      "enabled": true,
+      "name": "PTC Inc.",
+      "cik": "0000857005"
+    },
+    {
+      "ticker": "PWR",
+      "enabled": true,
+      "name": "Quanta Services",
+      "cik": "0001050915"
+    },
+    {
+      "ticker": "PYPL",
+      "enabled": true,
+      "name": "PayPal",
+      "cik": "0001633917"
+    },
+    {
+      "ticker": "Q",
+      "enabled": true,
+      "name": "Qnity Electronics",
+      "cik": "0002058873"
+    },
+    {
+      "ticker": "QCOM",
+      "enabled": true,
+      "name": "Qualcomm",
+      "cik": "0000804328"
+    },
+    {
+      "ticker": "RCL",
+      "enabled": true,
+      "name": "Royal Caribbean Group",
+      "cik": "0000884887"
+    },
+    {
+      "ticker": "RDDT",
+      "enabled": true,
+      "name": "Reddit",
+      "cik": "0001713445"
+    },
+    {
+      "ticker": "REG",
+      "enabled": true,
+      "name": "Regency Centers",
+      "cik": "0000910606"
+    },
+    {
+      "ticker": "REGN",
+      "enabled": true,
+      "name": "Regeneron Pharmaceuticals",
+      "cik": "0000872589"
+    },
+    {
+      "ticker": "RF",
+      "enabled": true,
+      "name": "Regions Financial Corporation",
+      "cik": "0001281761"
+    },
+    {
+      "ticker": "RJF",
+      "enabled": true,
+      "name": "Raymond James Financial",
+      "cik": "0000720005"
+    },
+    {
+      "ticker": "RKT",
+      "enabled": true,
+      "name": "Rocket Companies",
+      "cik": "0001805284"
+    },
+    {
+      "ticker": "RL",
+      "enabled": true,
+      "name": "Ralph Lauren Corporation",
+      "cik": "0001037038"
+    },
+    {
+      "ticker": "RMD",
+      "enabled": true,
+      "name": "ResMed",
+      "cik": "0000943819"
+    },
+    {
+      "ticker": "ROIV",
+      "enabled": true,
+      "name": "Roivant Sciences",
+      "cik": "0001635088"
+    },
+    {
+      "ticker": "ROK",
+      "enabled": true,
+      "name": "Rockwell Automation",
+      "cik": "0001024478"
+    },
+    {
+      "ticker": "ROL",
+      "enabled": true,
+      "name": "Rollins, Inc.",
+      "cik": "0000084839"
+    },
+    {
+      "ticker": "ROP",
+      "enabled": true,
+      "name": "Roper Technologies",
+      "cik": "0000882835"
+    },
+    {
+      "ticker": "ROST",
+      "enabled": true,
+      "name": "Ross Stores",
+      "cik": "0000745732"
+    },
+    {
+      "ticker": "RSG",
+      "enabled": true,
+      "name": "Republic Services",
+      "cik": "0001060391"
+    },
+    {
+      "ticker": "RTX",
+      "enabled": true,
+      "name": "RTX Corporation",
+      "cik": "0000101829"
+    },
+    {
+      "ticker": "RVTY",
+      "enabled": true,
+      "name": "Revvity",
+      "cik": "0000031791"
+    },
+    {
+      "ticker": "SBAC",
+      "enabled": true,
+      "name": "SBA Communications",
+      "cik": "0001034054"
+    },
+    {
+      "ticker": "SBUX",
+      "enabled": true,
+      "name": "Starbucks",
+      "cik": "0000829224"
+    },
+    {
+      "ticker": "SCHW",
+      "enabled": true,
+      "name": "Charles Schwab Corporation",
+      "cik": "0000316709"
+    },
+    {
+      "ticker": "SHW",
+      "enabled": true,
+      "name": "Sherwin-Williams",
+      "cik": "0000089800"
+    },
+    {
+      "ticker": "SJM",
+      "enabled": true,
+      "name": "J.M. Smucker Company (The)",
+      "cik": "0000091419"
+    },
+    {
+      "ticker": "SKYD",
+      "enabled": true,
+      "name": "Skydance",
+      "cik": "0002041610"
+    },
+    {
+      "ticker": "SLB",
+      "enabled": true,
+      "name": "Schlumberger",
+      "cik": "0000087347"
+    },
+    {
+      "ticker": "SMCI",
+      "enabled": true,
+      "name": "Supermicro",
+      "cik": "0001375365"
+    },
+    {
+      "ticker": "SN",
+      "enabled": true,
+      "name": "SharkNinja",
+      "cik": "0001957132"
+    },
+    {
+      "ticker": "SNA",
+      "enabled": true,
+      "name": "Snap-on",
+      "cik": "0000091440"
+    },
+    {
+      "ticker": "SNDK",
+      "enabled": true,
+      "name": "Sandisk",
+      "cik": "0002023554"
+    },
+    {
+      "ticker": "SNPS",
+      "enabled": true,
+      "name": "Synopsys",
+      "cik": "0000883241"
+    },
+    {
+      "ticker": "SO",
+      "enabled": true,
+      "name": "Southern Company",
+      "cik": "0000092122"
+    },
+    {
+      "ticker": "SOLV",
+      "enabled": true,
+      "name": "Solventum",
+      "cik": "0001964738"
+    },
+    {
+      "ticker": "SPG",
+      "enabled": true,
+      "name": "Simon Property Group",
+      "cik": "0001063761"
+    },
+    {
+      "ticker": "SPGI",
+      "enabled": true,
+      "name": "S&P Global",
+      "cik": "0000064040"
+    },
+    {
+      "ticker": "SRE",
+      "enabled": true,
+      "name": "Sempra",
+      "cik": "0001032208"
+    },
+    {
+      "ticker": "STE",
+      "enabled": true,
+      "name": "Steris",
+      "cik": "0001757898"
+    },
+    {
+      "ticker": "STLD",
+      "enabled": true,
+      "name": "Steel Dynamics",
+      "cik": "0001022671"
+    },
+    {
+      "ticker": "STT",
+      "enabled": true,
+      "name": "State Street Corporation",
+      "cik": "0000093751"
+    },
+    {
+      "ticker": "STX",
+      "enabled": true,
+      "name": "Seagate Technology",
+      "cik": "0001137789"
+    },
+    {
+      "ticker": "STZ",
+      "enabled": true,
+      "name": "Constellation Brands",
+      "cik": "0000016918"
+    },
+    {
+      "ticker": "SW",
+      "enabled": true,
+      "name": "Smurfit Westrock",
+      "cik": "0002005951"
+    },
+    {
+      "ticker": "SWK",
+      "enabled": true,
+      "name": "Stanley Black & Decker",
+      "cik": "0000093556"
+    },
+    {
+      "ticker": "SWKS",
+      "enabled": true,
+      "name": "Skyworks Solutions",
+      "cik": "0000004127"
+    },
+    {
+      "ticker": "SYF",
+      "enabled": true,
+      "name": "Synchrony Financial",
+      "cik": "0001601712"
+    },
+    {
+      "ticker": "SYK",
+      "enabled": true,
+      "name": "Stryker Corporation",
+      "cik": "0000310764"
+    },
+    {
+      "ticker": "SYY",
+      "enabled": true,
+      "name": "Sysco",
+      "cik": "0000096021"
+    },
+    {
+      "ticker": "T",
+      "enabled": true,
+      "name": "AT&T",
+      "cik": "0000732717"
+    },
+    {
+      "ticker": "TDG",
+      "enabled": true,
+      "name": "TransDigm Group",
+      "cik": "0001260221"
+    },
+    {
+      "ticker": "TDY",
+      "enabled": true,
+      "name": "Teledyne Technologies",
+      "cik": "0001094285"
+    },
+    {
+      "ticker": "TEL",
+      "enabled": true,
+      "name": "TE Connectivity",
+      "cik": "0001385157"
+    },
+    {
+      "ticker": "TER",
+      "enabled": true,
+      "name": "Teradyne",
+      "cik": "0000097210"
+    },
+    {
+      "ticker": "TFC",
+      "enabled": true,
+      "name": "Truist Financial",
+      "cik": "0000092230"
+    },
+    {
+      "ticker": "TGT",
+      "enabled": true,
+      "name": "Target Corporation",
+      "cik": "0000027419"
+    },
+    {
+      "ticker": "TJX",
+      "enabled": true,
+      "name": "TJX Companies",
+      "cik": "0000109198"
+    },
+    {
+      "ticker": "TKO",
+      "enabled": true,
+      "name": "TKO Group Holdings",
+      "cik": "0001973266"
+    },
+    {
+      "ticker": "TMO",
+      "enabled": true,
+      "name": "Thermo Fisher Scientific",
+      "cik": "0000097745"
+    },
+    {
+      "ticker": "TMUS",
+      "enabled": true,
+      "name": "T-Mobile US",
+      "cik": "0001283699"
+    },
+    {
+      "ticker": "TPL",
+      "enabled": true,
+      "name": "Texas Pacific Land Corporation",
+      "cik": "0001811074"
+    },
+    {
+      "ticker": "TPR",
+      "enabled": true,
+      "name": "Tapestry, Inc.",
+      "cik": "0001116132"
+    },
+    {
+      "ticker": "TRGP",
+      "enabled": true,
+      "name": "Targa Resources",
+      "cik": "0001389170"
+    },
+    {
+      "ticker": "TRMB",
+      "enabled": true,
+      "name": "Trimble Inc.",
+      "cik": "0000864749"
+    },
+    {
+      "ticker": "TROW",
+      "enabled": true,
+      "name": "T. Rowe Price",
+      "cik": "0001113169"
+    },
+    {
+      "ticker": "TRV",
+      "enabled": true,
+      "name": "Travelers Companies (The)",
+      "cik": "0000086312"
+    },
+    {
+      "ticker": "TSCO",
+      "enabled": true,
+      "name": "Tractor Supply",
+      "cik": "0000916365"
+    },
+    {
+      "ticker": "TSLA",
+      "enabled": true,
+      "name": "Tesla, Inc.",
+      "cik": "0001318605"
+    },
+    {
+      "ticker": "TSN",
+      "enabled": true,
+      "name": "Tyson Foods",
+      "cik": "0000100493"
+    },
+    {
+      "ticker": "TT",
+      "enabled": true,
+      "name": "Trane Technologies",
+      "cik": "0001466258"
+    },
+    {
+      "ticker": "TTWO",
+      "enabled": true,
+      "name": "Take-Two Interactive",
+      "cik": "0000946581"
+    },
+    {
+      "ticker": "TWLO",
+      "enabled": true,
+      "name": "Twilio",
+      "cik": "0001447669"
+    },
+    {
+      "ticker": "TXN",
+      "enabled": true,
+      "name": "Texas Instruments",
+      "cik": "0000097476"
+    },
+    {
+      "ticker": "TXT",
+      "enabled": true,
+      "name": "Textron",
+      "cik": "0000217346"
+    },
+    {
+      "ticker": "TYL",
+      "enabled": true,
+      "name": "Tyler Technologies",
+      "cik": "0000860731"
+    },
+    {
+      "ticker": "UAL",
+      "enabled": true,
+      "name": "United Airlines Holdings",
+      "cik": "0000100517"
+    },
+    {
+      "ticker": "UBER",
+      "enabled": true,
+      "name": "Uber",
+      "cik": "0001543151"
+    },
+    {
+      "ticker": "UDR",
+      "enabled": true,
+      "name": "UDR, Inc.",
+      "cik": "0000074208"
+    },
+    {
+      "ticker": "UHS",
+      "enabled": true,
+      "name": "Universal Health Services",
+      "cik": "0000352915"
+    },
+    {
+      "ticker": "ULTA",
+      "enabled": true,
+      "name": "Ulta Beauty",
+      "cik": "0001403568"
+    },
+    {
+      "ticker": "UNH",
+      "enabled": true,
+      "name": "UnitedHealth Group",
+      "cik": "0000731766"
+    },
+    {
+      "ticker": "UNP",
+      "enabled": true,
+      "name": "Union Pacific Corporation",
+      "cik": "0000100885"
+    },
+    {
+      "ticker": "UPS",
+      "enabled": true,
+      "name": "United Parcel Service",
+      "cik": "0001090727"
+    },
+    {
+      "ticker": "URI",
+      "enabled": true,
+      "name": "United Rentals",
+      "cik": "0001067701"
+    },
+    {
+      "ticker": "USB",
+      "enabled": true,
+      "name": "U.S. Bancorp",
+      "cik": "0000036104"
+    },
+    {
+      "ticker": "V",
+      "enabled": true,
+      "name": "Visa Inc.",
+      "cik": "0001403161"
+    },
+    {
+      "ticker": "VEEV",
+      "enabled": true,
+      "name": "Veeva Systems",
+      "cik": "0001393052"
+    },
+    {
+      "ticker": "VICI",
+      "enabled": true,
+      "name": "Vici Properties",
+      "cik": "0001705696"
+    },
+    {
+      "ticker": "VLO",
+      "enabled": true,
+      "name": "Valero Energy",
+      "cik": "0001035002"
+    },
+    {
+      "ticker": "VLTO",
+      "enabled": true,
+      "name": "Veralto",
+      "cik": "0001967680"
+    },
+    {
+      "ticker": "VMC",
+      "enabled": true,
+      "name": "Vulcan Materials Company",
+      "cik": "0001396009"
+    },
+    {
+      "ticker": "VMRK",
+      "enabled": true,
+      "name": "Vivmark Residential",
+      "cik": "0000906107"
+    },
+    {
+      "ticker": "VRSK",
+      "enabled": true,
+      "name": "Verisk Analytics",
+      "cik": "0001442145"
+    },
+    {
+      "ticker": "VRSN",
+      "enabled": true,
+      "name": "Verisign",
+      "cik": "0001014473"
+    },
+    {
+      "ticker": "VRT",
+      "enabled": true,
+      "name": "Vertiv",
+      "cik": "0001674101"
+    },
+    {
+      "ticker": "VRTX",
+      "enabled": true,
+      "name": "Vertex Pharmaceuticals",
+      "cik": "0000875320"
+    },
+    {
+      "ticker": "VST",
+      "enabled": true,
+      "name": "Vistra Corp.",
+      "cik": "0001692819"
+    },
+    {
+      "ticker": "VTR",
+      "enabled": true,
+      "name": "Ventas",
+      "cik": "0000740260"
+    },
+    {
+      "ticker": "VTRS",
+      "enabled": true,
+      "name": "Viatris",
+      "cik": "0001792044"
+    },
+    {
+      "ticker": "VYLR",
+      "enabled": true,
+      "name": "Vylor",
+      "cik": "0002128626"
+    },
+    {
+      "ticker": "VZ",
+      "enabled": true,
+      "name": "Verizon",
+      "cik": "0000732712"
+    },
+    {
+      "ticker": "WAB",
+      "enabled": true,
+      "name": "Wabtec",
+      "cik": "0000943452"
+    },
+    {
+      "ticker": "WAT",
+      "enabled": true,
+      "name": "Waters Corporation",
+      "cik": "0001000697"
+    },
+    {
+      "ticker": "WDAY",
+      "enabled": true,
+      "name": "Workday, Inc.",
+      "cik": "0001327811"
+    },
+    {
+      "ticker": "WDC",
+      "enabled": true,
+      "name": "Western Digital",
+      "cik": "0000106040"
+    },
+    {
+      "ticker": "WEC",
+      "enabled": true,
+      "name": "WEC Energy Group",
+      "cik": "0000783325"
+    },
+    {
+      "ticker": "WELL",
+      "enabled": true,
+      "name": "Welltower",
+      "cik": "0000766704"
+    },
+    {
+      "ticker": "WFC",
+      "enabled": true,
+      "name": "Wells Fargo",
+      "cik": "0000072971"
+    },
+    {
+      "ticker": "WM",
+      "enabled": true,
+      "name": "Waste Management",
+      "cik": "0000823768"
+    },
+    {
+      "ticker": "WMB",
+      "enabled": true,
+      "name": "Williams Companies",
+      "cik": "0000107263"
+    },
+    {
+      "ticker": "WMT",
+      "enabled": true,
+      "name": "Walmart",
+      "cik": "0000104169"
+    },
+    {
+      "ticker": "WRB",
+      "enabled": true,
+      "name": "W. R. Berkley Corporation",
+      "cik": "0000011544"
+    },
+    {
+      "ticker": "WSM",
+      "enabled": true,
+      "name": "Williams-Sonoma, Inc.",
+      "cik": "0000719955"
+    },
+    {
+      "ticker": "WST",
+      "enabled": true,
+      "name": "West Pharmaceutical Services",
+      "cik": "0000105770"
+    },
+    {
+      "ticker": "WTW",
+      "enabled": true,
+      "name": "Willis Towers Watson",
+      "cik": "0001140536"
+    },
+    {
+      "ticker": "WY",
+      "enabled": true,
+      "name": "Weyerhaeuser",
+      "cik": "0000106535"
+    },
+    {
+      "ticker": "WYNN",
+      "enabled": true,
+      "name": "Wynn Resorts",
+      "cik": "0001174922"
+    },
+    {
+      "ticker": "XEL",
+      "enabled": true,
+      "name": "Xcel Energy",
+      "cik": "0000072903"
+    },
+    {
+      "ticker": "XOM",
+      "enabled": true,
+      "name": "ExxonMobil",
+      "cik": "0002115436"
+    },
+    {
+      "ticker": "XYL",
+      "enabled": true,
+      "name": "Xylem Inc.",
+      "cik": "0001524472"
+    },
+    {
+      "ticker": "XYZ",
+      "enabled": true,
+      "name": "Block, Inc.",
+      "cik": "0001512673"
+    },
+    {
+      "ticker": "YUM",
+      "enabled": true,
+      "name": "Yum! Brands",
+      "cik": "0001041061"
+    },
+    {
+      "ticker": "ZBH",
+      "enabled": true,
+      "name": "Zimmer Biomet",
+      "cik": "0001136869"
+    },
+    {
+      "ticker": "ZBRA",
+      "enabled": true,
+      "name": "Zebra Technologies",
+      "cik": "0000877212"
+    },
+    {
+      "ticker": "ZTS",
+      "enabled": true,
+      "name": "Zoetis",
+      "cik": "0001555280"
+    }
+  ],
+  "indices": [
+    {
+      "ticker": "^GSPC",
+      "enabled": true,
+      "name": "S&P 500"
+    }
+  ]
+}

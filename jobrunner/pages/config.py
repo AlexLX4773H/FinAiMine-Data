@@ -14,7 +14,8 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from config import store
-from config.store import CONFIG_NAMES, STATE_SOURCES, WINDOWED_SOURCES, ConfigError, KeyRange, StaleError
+from config.markets import IN
+from config.store import CONFIG_NAMES, ConfigError, KeyRange, StaleError
 from etl.run_state import today_ist, wanted_start
 from jobrunner.jobs import validate_params
 from jobrunner.pages import Web
@@ -61,7 +62,7 @@ def _weekdays_behind(last: date, today: date) -> int:
 
 def _state_keys(source: str) -> Dict[str, KeyRange]:
     try:
-        return store.load_state(source).keys
+        return store.load_state(source, market=IN).keys
     except (ConfigError, OSError):
         return {}
 
@@ -109,8 +110,8 @@ def _file_view(name: str, posted: Optional[Tuple[str, str]]) -> Dict[str, Any]:
     """The file as it is on disk (with its summary, or its problems), and the editor's text and ETag."""
     view: Dict[str, Any] = {"name": name, "summary": None, "file_errors": []}
     try:
-        store.ensure_seeded()  # a deleted file comes back from the defaults, as it would for a job
-        text, tag = store.read_text(name)
+        store.ensure_seeded(market=IN)  # a deleted file comes back from the defaults, as it would for a job
+        text, tag = store.read_text(name, market=IN)
     except ConfigError as e:
         text, tag, view["file_errors"] = "", "", e.errors
     except OSError as e:
@@ -118,7 +119,7 @@ def _file_view(name: str, posted: Optional[Tuple[str, str]]) -> Dict[str, Any]:
         view["file_errors"] = [{"loc": "", "msg": f"could not read the file: {e.strerror or e}"}]
     if text:
         try:
-            view["summary"] = SUMMARIES[name](store.validate_text(name, text))
+            view["summary"] = SUMMARIES[name](store.validate_text(name, text, market=IN))
         except ConfigError as e:
             view["file_errors"] = e.errors
     view["text"], view["etag"] = posted if posted is not None else (text, tag)
@@ -128,12 +129,12 @@ def _file_view(name: str, posted: Optional[Tuple[str, str]]) -> Dict[str, Any]:
 def _state_view() -> List[Dict[str, Any]]:
     today = today_ist()
     out = []
-    for source in STATE_SOURCES:
-        entry: Dict[str, Any] = {"source": source, "windowed": source in WINDOWED_SOURCES, "state": None,
+    for source in store.state_sources(market=IN):
+        entry: Dict[str, Any] = {"source": source, "windowed": source in store.windowed_sources(market=IN), "state": None,
                                  "error": None, "key_rows": []}
         try:
-            if store.has_state(source):
-                state = store.load_state(source)
+            if store.has_state(source, market=IN):
+                state = store.load_state(source, market=IN)
                 entry["state"] = state
                 entry["key_rows"] = [(key, kr, _weekdays_behind(kr.last_date, today))
                                  for key, kr in sorted(state.keys.items())]
@@ -144,12 +145,12 @@ def _state_view() -> List[Dict[str, Any]]:
 
 
 def _history_view(version: Optional[Tuple[str, str]]) -> Dict[str, Any]:
-    history = [(name, store.list_history(name)) for name in CONFIG_NAMES]
+    history = [(name, store.list_history(name, market=IN)) for name in CONFIG_NAMES]
     shown = None
     if version is not None:
         name, version_id = version
         entry = next((e for e in dict(history)[name] if e.version == version_id), None)
-        shown = {"name": name, "version": version_id, "entry": entry, "text": store.read_history(name, version_id)}
+        shown = {"name": name, "version": version_id, "entry": entry, "text": store.read_history(name, version_id, market=IN)}
     return {"history": history, "shown": shown}
 
 
@@ -165,7 +166,7 @@ def register(app: FastAPI, web: Web) -> None:
         context: Dict[str, Any] = {
             "active": "/config", "tab": tab, "tabs": TABS, "notice": notice, "problem": problem,
             "errors": errors or [], "queued_run": queued_run,
-            "host_path": web.settings.host_config_dir or str(store.root()),
+            "host_path": web.settings.host_config_dir or str(store.root(market=IN)),
         }
         if tab in CONFIG_NAMES:
             context["file"] = _file_view(tab, posted)
@@ -197,7 +198,7 @@ def register(app: FastAPI, web: Web) -> None:
         known_name(name)
         text = _clean_text(text)
         try:
-            store.validate_text(name, text)
+            store.validate_text(name, text, market=IN)
         except ConfigError as e:
             return page(request, name, posted=(text, etag), problem=NOT_VALID_MSG.format(n=len(e.errors)),
                         errors=e.errors)
@@ -208,7 +209,7 @@ def register(app: FastAPI, web: Web) -> None:
         known_name(name)
         text = _clean_text(text)
         try:
-            store.save_text(name, text, if_match=etag, who=request.state.user.name)
+            store.save_text(name, text, if_match=etag, who=request.state.user.name, market=IN)
         except ConfigError as e:
             return page(request, name, 400, posted=(text, etag), problem=NOT_SAVED_MSG.format(n=len(e.errors)),
                         errors=e.errors)
@@ -220,7 +221,7 @@ def register(app: FastAPI, web: Web) -> None:
     def config_version(request: Request, name: str, version: str):
         known_name(name)
         try:
-            store.read_history(name, version)
+            store.read_history(name, version, market=IN)
         except ValueError:
             raise HTTPException(status_code=404, detail="No such version") from None
         return page(request, "history", version=(name, version))
@@ -229,7 +230,7 @@ def register(app: FastAPI, web: Web) -> None:
     def config_restore(request: Request, name: str, version: str):
         known_name(name)
         try:
-            store.restore(name, version, who=request.state.user.name)
+            store.restore(name, version, who=request.state.user.name, market=IN)
         except ConfigError as e:  # before ValueError: ConfigError is one
             return page(request, "history", 400, problem=NOT_RESTORED_MSG.format(n=len(e.errors)), errors=e.errors)
         except StaleError:
@@ -240,7 +241,7 @@ def register(app: FastAPI, web: Web) -> None:
 
     @app.post("/config/state/{source}/reset", dependencies=web.need("writer", csrf=True))
     async def config_reset(request: Request, source: str):
-        if source not in WINDOWED_SOURCES:
+        if source not in store.windowed_sources(market=IN):
             raise HTTPException(status_code=404, detail="No such source")
         form = await request.form()
         keys = [str(k).strip() for k in form.getlist("keys") if str(k).strip()]

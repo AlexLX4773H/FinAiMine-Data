@@ -127,10 +127,10 @@ def test_newer_schema_version_is_refused(cfg):
         store.validate_text("ingestion", '{"schema_version": 2}')
 
 
-def test_file_over_256_kb_is_refused(cfg):
-    big = _universe(stocks=", ".join('{"ticker": "T%d.NS", "name": "%s"}' % (i, "x" * 80) for i in range(3000)))
+def test_file_over_512_kb_is_refused(cfg):
+    big = _universe(stocks=", ".join('{"ticker": "T%d.NS", "name": "%s"}' % (i, "x" * 80) for i in range(5000)))
     assert len(big.encode()) > store.MAX_BYTES
-    with pytest.raises(store.ConfigError, match="256 KB"):
+    with pytest.raises(store.ConfigError, match="512 KB"):
         store.validate_text("universe", big)
 
 

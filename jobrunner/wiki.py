@@ -12,7 +12,8 @@ from markupsafe import Markup
 
 from workspace.catalog import workspace_paths
 from config import settings as cfg
-from etl.run_state import BOOTSTRAP
+from config.markets import IN
+from etl.run_state import bootstrap_tables
 from etl.table_ddl import medallion_ddls
 from jobrunner import notebooks
 from jobrunner.config import Settings
@@ -575,11 +576,12 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         access(create, [*active, *backups], [*active, *backups])
         access(_id("job", f"backup_{layer}_tables"), active, backups)
         access(_id("job", f"restore_{layer}_tables"), backups, active)
-    access("job:rebuild_state", [spec[0] for spec in BOOTSTRAP.values()])
+    tables = bootstrap_tables(IN)
+    access("job:rebuild_state", [spec[0] for spec in tables.values()])
     for source in ("yahoo_finance", "nse_bhavcopy", "news_feeds", "newsapi", "fmp", "amfi"):
         link("job:check_sources", "External sources", _id("source", source))
         link(_id("source", source), "Source checks", "job:check_sources")
-    for source, (key, _, _) in BOOTSTRAP.items():
+    for source, (key, _, _) in tables.items():
         access(_id("job", f"ingest_{source}"), [key])
     access("job:qa_checks", ["silver_prices", "silver_fundamentals", "gold_stock_features", "gold_predictions", "gold_prediction_guesses", "gold_prediction_outcomes"])
     access("job:delta_maintenance", cfg.TABLE_PATHS, cfg.TABLE_PATHS)

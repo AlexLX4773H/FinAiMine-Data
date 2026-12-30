@@ -60,4 +60,4 @@ def test_rebuild_rewrites_the_state_from_the_table(cfg):
 
 def test_rebuild_with_no_source_does_every_windowed_source(cfg):
     assert run_state_cli.main(["rebuild"]) == 0
-    assert all(store.has_state(source) for source in store.WINDOWED_SOURCES)
+    assert all(store.has_state(source) for source in store.windowed_sources())

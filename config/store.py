@@ -22,15 +22,14 @@ from typing import Annotated, Dict, List, Literal, Mapping, Optional, Tuple
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from config import settings
+from config.markets import Market, US
 
 logger = logging.getLogger(__name__)
 
 CONFIG_NAMES = ("universe", "ingestion", "scoring")
-STATE_SOURCES = ("prices", "intraday", "bhavcopy", "mutual_funds", "news", "fundamentals", "nse_filings",
-                 "instruments", "logos", "transform_silver", "transform_gold", "train", "qa")
-WINDOWED_SOURCES = ("prices", "intraday", "bhavcopy", "mutual_funds")
 HISTORY_KEEP = 20
-MAX_BYTES = 256 * 1024
+MAX_STOCKS = 1000
+MAX_BYTES = 512 * 1024
 SCHEMA_VERSION = 1
 DEFAULTS_DIR = Path(__file__).resolve().parent / "defaults"
 
@@ -111,6 +110,17 @@ class Stock(_Entry):
         return v
 
 
+class USStock(Stock):
+    cik: str | None = Field(default=None, pattern=r"^[0-9]{1,10}$")
+
+    @field_validator("ticker")
+    @classmethod
+    def _share_class(cls, v: str) -> str:
+        if "." in v:
+            raise ValueError("use '-' instead of '.' in US tickers (for example BRK-B)")
+        return v
+
+
 class Index(_Entry):
     ticker: str
 
@@ -152,16 +162,23 @@ def _no_duplicates(values: List[str], what: str) -> None:
         seen.add(v)
 
 
-class Universe(_Versioned):
-    stocks: List[Stock] = Field(default_factory=list, max_length=500)
+class _Equities(_Versioned):
+    stocks: List[Stock] = Field(default_factory=list, max_length=MAX_STOCKS)
     indices: List[Index] = Field(default_factory=list, max_length=20)
-    mutual_funds: List[Fund] = Field(default_factory=list, max_length=200)
 
     @field_validator("stocks", "indices")
     @classmethod
     def _unique_tickers(cls, v):
         _no_duplicates([e.ticker for e in v], "ticker")
         return v
+
+
+class USUniverse(_Equities):
+    stocks: List[USStock] = Field(default_factory=list, max_length=MAX_STOCKS)
+
+
+class Universe(_Equities):
+    mutual_funds: List[Fund] = Field(default_factory=list, max_length=200)
 
     @field_validator("mutual_funds")
     @classmethod
@@ -205,10 +222,23 @@ class Sources(_Strict):
     logos: SourceSwitch = Field(default_factory=SourceSwitch)
 
 
+class USSources(_Strict):
+    prices: SourceSwitch = Field(default_factory=SourceSwitch)
+    intraday: IntradaySource = Field(default_factory=IntradaySource)
+    news: NewsSource = Field(default_factory=NewsSource)
+    fundamentals: SourceSwitch = Field(default_factory=SourceSwitch)
+    sec_filings: SourceSwitch = Field(default_factory=SourceSwitch)
+    logos: SourceSwitch = Field(default_factory=SourceSwitch)
+
+
 class Ingestion(_Versioned):
     backfill_years: int = Field(10, ge=1, le=20)
     overlap_days: int = Field(5, ge=0, le=30)
     sources: Sources = Field(default_factory=Sources)
+
+
+class USIngestion(Ingestion):
+    sources: USSources = Field(default_factory=USSources)
 
 
 class Profile(_Strict):
@@ -246,6 +276,7 @@ class Scoring(_Versioned):
 
 
 MODELS = {"universe": Universe, "ingestion": Ingestion, "scoring": Scoring}
+US_MODELS = {"universe": USUniverse, "ingestion": USIngestion, "scoring": Scoring}
 
 
 class KeyRange(_Strict):
@@ -286,27 +317,49 @@ class HistoryEntry:
 
 
 # ------------------------------------------------------------------ paths and errors
-def root() -> Path:
-    return Path(settings.CONFIG_STORE_PATH)
+def _market(market: Market | None) -> Market:
+    return market or settings.MARKET_PROFILE
 
 
-def _config_path(name: str, root_path: Optional[Path] = None) -> Path:
+def state_sources(market: Market | None = None) -> tuple[str, ...]:
+    if _market(market) == US:
+        return ("prices", "intraday", "news", "fundamentals", "sec_filings", "instruments", "logos",
+                "fx_rates", "transform_silver", "transform_gold", "train", "qa")
+    return ("prices", "intraday", "bhavcopy", "mutual_funds", "news", "fundamentals", "nse_filings",
+            "instruments", "logos", "fx_rates", "transform_silver", "transform_gold", "train", "qa")
+
+
+def windowed_sources(market: Market | None = None) -> tuple[str, ...]:
+    if _market(market) == US:
+        return ("prices", "intraday")
+    return ("prices", "intraday", "bhavcopy", "mutual_funds")
+
+
+def root(market: Market | None = None) -> Path:
+    return Path(settings.CONFIG_STORE_PATH) / _market(market).config_subdir
+
+
+def _label(filename: str, market: Market | None) -> str:
+    return (Path(_market(market).config_subdir) / filename).as_posix()
+
+
+def _config_path(name: str, root_path: Path) -> Path:
     if name not in CONFIG_NAMES:
         raise ValueError(f"unknown config file: {name!r}")
-    return (root() if root_path is None else root_path) / f"{name}.json"
+    return root_path / f"{name}.json"
 
 
-def _state_path(source: str) -> Path:
-    if source not in STATE_SOURCES:
+def _state_path(source: str, market: Market | None) -> Path:
+    if source not in state_sources(market):
         raise ValueError(f"unknown run-state source: {source!r}")
-    return root() / "state" / f"{source}.json"
+    return root(market) / "state" / f"{source}.json"
 
 
-def _history_dir(root_path: Optional[Path] = None) -> Path:
-    return (root() if root_path is None else root_path) / ".history"
+def _history_dir(root_path: Path) -> Path:
+    return root_path / ".history"
 
 
-def etag_of(data: bytes) -> str:
+def etag_of(data: bytes, market: Market | None = None) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
@@ -332,7 +385,7 @@ def _schema_errors(e: ValidationError) -> List[Dict[str, str]]:
 
 def _parse(label: str, name: str, model, text: str):
     if len(text.encode("utf-8")) > MAX_BYTES:
-        raise _error(label, name, [{"loc": "", "msg": "the file is larger than 256 KB"}])
+        raise _error(label, name, [{"loc": "", "msg": f"the file is larger than {MAX_BYTES // 1024} KB"}])
     try:
         data = json.loads(text)
     except json.JSONDecodeError as e:
@@ -343,7 +396,7 @@ def _parse(label: str, name: str, model, text: str):
         raise _error(label, name, _schema_errors(e)) from None
 
 
-def write_atomic(path: Path, data: bytes) -> None:
+def write_atomic(path: Path, data: bytes, market: Market | None = None) -> None:
     """Write via a temp file in the same folder, fsync, then os.replace: a reader never sees half a file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp-{secrets.token_hex(4)}")
@@ -359,33 +412,35 @@ def write_atomic(path: Path, data: bytes) -> None:
 
 
 # ------------------------------------------------------------------ config files
-def validate_text(name: str, text: str):
+def validate_text(name: str, text: str, market: Market | None = None):
     """The checked model for a config file's text. ConfigError names the line/column or each field."""
-    _config_path(name)
-    return _parse(f"{name}.json", name, MODELS[name], text)
+    _config_path(name, root(market))
+    models = US_MODELS if _market(market) == US else MODELS
+    return _parse(_label(f"{name}.json", market), name, models[name], text)
 
 
-def read_text(name: str, *, root_path: Optional[Path] = None) -> Tuple[str, str]:
+def read_text(name: str, *, root_path: Optional[Path] = None, market: Market | None = None) -> Tuple[str, str]:
     """(text, ETag) of a config file as it is on disk, unchecked."""
-    data = _config_path(name, root_path).read_bytes()
+    data = _config_path(name, root_path or root(market)).read_bytes()
     return data.decode("utf-8-sig"), etag_of(data)
 
 
-def _warn_legacy_env(name: str) -> None:
+def _warn_legacy_env(name: str, market: Market | None) -> None:
     for var, target in LEGACY_ENV.items():
-        noted = (var, str(root()))
+        noted = (var, str(root(market)))
         if target == name and (os.environ.get(var) or "").strip() and noted not in _LEGACY_NOTED:
             _LEGACY_NOTED.add(noted)
-            logger.warning("%s is set but ignored: this now comes from %s.", var, _config_path(name))
+            logger.warning("%s is set but ignored: this now comes from %s.", var, _config_path(name, root(market)))
 
 
-def load(name: str):
+def load(name: str, market: Market | None = None):
     """The checked contents of a config file, seeding the store first if the file is missing."""
-    if not _config_path(name).exists():
-        ensure_seeded()
-    _warn_legacy_env(name)
-    text, _ = read_text(name)
-    return validate_text(name, text)
+    if not _config_path(name, root(market)).exists():
+        ensure_seeded(market=market)
+    if _market(market) != US:
+        _warn_legacy_env(name, market)
+    text, _ = read_text(name, market=market)
+    return validate_text(name, text, market=market)
 
 
 def _clean_who(who: str) -> str:
@@ -393,25 +448,27 @@ def _clean_who(who: str) -> str:
     return cleaned or "unknown"
 
 
-def _prune_history(name: str, root_path: Optional[Path] = None) -> None:
+def _prune_history(name: str, root_path: Path) -> None:
     entries = list_history(name, root_path=root_path)
     for old in entries[HISTORY_KEEP:]:
         (_history_dir(root_path) / old.version).unlink(missing_ok=True)
 
 
-def save_text(name: str, text: str, *, if_match: str, who: str, root_path: Optional[Path] = None) -> str:
+def save_text(name: str, text: str, *, if_match: str, who: str,
+              root_path: Optional[Path] = None, market: Market | None = None) -> str:
     """Check, then replace a config file if it is still the version `if_match` names. Returns the new ETag.
 
     The replaced version is kept in .history/. Raises ConfigError (nothing written) or StaleError (nothing written).
     """
-    validate_text(name, text)
+    validate_text(name, text, market=market)
+    root_path = root_path or root(market)
     path = _config_path(name, root_path)
     data = text.encode("utf-8")
     with _SAVE_LOCK:
         current = path.read_bytes() if path.exists() else None
         current_tag = etag_of(current) if current is not None else ""
         if (if_match or "") != current_tag:
-            raise StaleError(f"{name}.json changed since it was read")
+            raise StaleError(f"{_label(name, market)}.json changed since it was read")
         if current is not None:
             stamp = datetime.now(timezone.utc).strftime(_STAMP_FORMAT)
             write_atomic(_history_dir(root_path) / f"{name}.{stamp}.{_clean_who(who)}.json", current)
@@ -420,8 +477,9 @@ def save_text(name: str, text: str, *, if_match: str, who: str, root_path: Optio
     return etag_of(data)
 
 
-def list_history(name: str, *, root_path: Optional[Path] = None) -> List[HistoryEntry]:
+def list_history(name: str, *, root_path: Optional[Path] = None, market: Market | None = None) -> List[HistoryEntry]:
     """The kept versions of a config file, newest first."""
+    root_path = root_path or root(market)
     _config_path(name, root_path)
     folder = _history_dir(root_path)
     if not folder.is_dir():
@@ -437,23 +495,23 @@ def list_history(name: str, *, root_path: Optional[Path] = None) -> List[History
     return entries
 
 
-def read_history(name: str, version: str) -> str:
+def read_history(name: str, version: str, market: Market | None = None) -> str:
     """The text of one kept version. ValueError for anything that isn't a kept version of this file."""
-    _config_path(name)
+    _config_path(name, root(market))
     m = _VERSION_RE.match(version or "")
     if not m or m.group(1) != name:
         raise ValueError(f"unknown version: {version!r}")
-    path = _history_dir() / version
+    path = _history_dir(root(market)) / version
     if not path.is_file():
         raise ValueError(f"unknown version: {version!r}")
     return path.read_bytes().decode("utf-8-sig")
 
 
-def restore(name: str, version: str, *, who: str) -> str:
+def restore(name: str, version: str, *, who: str, market: Market | None = None) -> str:
     """Save a kept version back as the current file (checked like any save). Returns the new ETag."""
-    text = read_history(name, version)
-    _, tag = read_text(name)
-    return save_text(name, text, if_match=tag, who=f"restore-{who}")
+    text = read_history(name, version, market=market)
+    _, tag = read_text(name, market=market)
+    return save_text(name, text, if_match=tag, who=f"restore-{who}", market=market)
 
 
 # ------------------------------------------------------------------ seeding
@@ -461,8 +519,11 @@ def _truthy(raw: str) -> bool:
     return raw.strip().lower() in {"1", "true", "yes"}
 
 
-def _seed_data(name: str, env: Mapping[str, str]) -> dict:
-    data = json.loads((DEFAULTS_DIR / f"{name}.json").read_text(encoding="utf-8"))
+def _seed_data(name: str, env: Mapping[str, str], market: Market | None) -> dict:
+    path = DEFAULTS_DIR / _market(market).config_subdir / f"{name}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if _market(market) == US:
+        return data
     if name == "universe":
         known = {e["ticker"]: e.get("name") for e in data["stocks"] + data["indices"]}
         tickers = [t.strip().upper() for t in (env.get("TRACKED_TICKERS") or "").split(",") if t.strip()]
@@ -471,60 +532,62 @@ def _seed_data(name: str, env: Mapping[str, str]) -> dict:
                 return {"ticker": t, "enabled": True, **({"name": known[t]} if known.get(t) else {})}
             data["stocks"] = [entry(t) for t in tickers if not t.startswith("^")]
             data["indices"] = [entry(t) for t in tickers if t.startswith("^")]
-            _LEGACY_NOTED.add(("TRACKED_TICKERS", str(root())))
+            _LEGACY_NOTED.add(("TRACKED_TICKERS", str(root(market))))
             logger.info("Seeded universe.json stocks and indices from TRACKED_TICKERS.")
         codes = [c.strip() for c in (env.get("TRACKED_MF_SCHEMES") or "").split(",") if c.strip()]
         if codes:
             data["mutual_funds"] = [{"scheme_code": c, "enabled": True} for c in codes]
-            _LEGACY_NOTED.add(("TRACKED_MF_SCHEMES", str(root())))
+            _LEGACY_NOTED.add(("TRACKED_MF_SCHEMES", str(root(market))))
             logger.info("Seeded universe.json mutual funds from TRACKED_MF_SCHEMES.")
     if name == "ingestion" and (env.get("GOOGLE_NEWS_RSS_ENABLED") or "").strip():
         data["sources"]["news"]["google_news_rss"] = _truthy(env["GOOGLE_NEWS_RSS_ENABLED"])
-        _LEGACY_NOTED.add(("GOOGLE_NEWS_RSS_ENABLED", str(root())))
+        _LEGACY_NOTED.add(("GOOGLE_NEWS_RSS_ENABLED", str(root(market))))
         logger.info("Seeded ingestion.json google_news_rss from GOOGLE_NEWS_RSS_ENABLED.")
     return data
 
 
-def ensure_seeded(env: Mapping[str, str] = os.environ) -> List[str]:
+def ensure_seeded(env: Mapping[str, str] = os.environ, market: Market | None = None) -> List[str]:
     """Create each missing config file from config/defaults/ (taking the old .env lists once). Never overwrites."""
     created = []
     for name in CONFIG_NAMES:
-        path = _config_path(name)
+        path = _config_path(name, root(market))
         if path.exists():
             continue
-        text = json.dumps(_seed_data(name, env), indent=2, ensure_ascii=False) + "\n"
-        validate_text(name, text)
+        text = json.dumps(_seed_data(name, env, market), indent=2, ensure_ascii=False) + "\n"
+        validate_text(name, text, market=market)
         write_atomic(path, text.encode("utf-8"))
         created.append(name)
     return created
 
 
 # ------------------------------------------------------------------ convenience
-def tracked_tickers(universe: Optional[Universe] = None) -> List[str]:
+def tracked_tickers(universe: Universe | USUniverse | None = None, market: Market | None = None) -> List[str]:
     """Enabled stocks, then enabled indices."""
-    u = universe or load("universe")
+    u = universe or load("universe", market=market)
     return [s.ticker for s in u.stocks if s.enabled] + [i.ticker for i in u.indices if i.enabled]
 
 
-def tracked_schemes(universe: Optional[Universe] = None) -> List[str]:
-    u = universe or load("universe")
+def tracked_schemes(universe: Universe | USUniverse | None = None, market: Market | None = None) -> List[str]:
+    u = universe or load("universe", market=market)
+    if isinstance(u, USUniverse):
+        return []
     return [f.scheme_code for f in u.mutual_funds if f.enabled]
 
 
 # ------------------------------------------------------------------ run state
-def has_state(source: str) -> bool:
+def has_state(source: str, market: Market | None = None) -> bool:
     """Whether a source has a state file (an empty one still counts: every key was reset)."""
-    return _state_path(source).exists()
+    return _state_path(source, market).exists()
 
 
-def load_state(source: str) -> SourceState:
+def load_state(source: str, market: Market | None = None) -> SourceState:
     """A source's run state; empty when there is none yet."""
-    path = _state_path(source)
+    path = _state_path(source, market)
     if not path.exists():
         return SourceState(source=source)
-    return _parse(f"state/{source}.json", source, SourceState, path.read_bytes().decode("utf-8-sig"))
+    return _parse(_label(f"state/{source}.json", market), source, SourceState, path.read_bytes().decode("utf-8-sig"))
 
 
-def save_state(source: str, state: SourceState) -> None:
+def save_state(source: str, state: SourceState, market: Market | None = None) -> None:
     """Write a source's run state (jobs only: they hold the writer lock)."""
-    write_atomic(_state_path(source), (state.model_dump_json(indent=2) + "\n").encode("utf-8"))
+    write_atomic(_state_path(source, market), (state.model_dump_json(indent=2) + "\n").encode("utf-8"))

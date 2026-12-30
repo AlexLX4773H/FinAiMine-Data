@@ -41,7 +41,7 @@ ETL modules pass pandas frames and table paths from `config.settings.TABLE_PATHS
 What to collect lives in JSON files under `CONFIG_STORE_PATH` (`./config_store` in dev, git-ignored; `/data/config` in Docker): `universe.json`, `ingestion.json` and `scoring.json`, which are pydantic models with `extra="forbid"`, seeded from `config/defaults/`. Next to them are `state/<source>.json` and `.history/`. Code reads them through `store.load(name)`, `store.tracked_tickers()` and `store.tracked_schemes()`. `config.settings` no longer has `TRACKED_*` or `GOOGLE_NEWS_RSS_ENABLED`, and `.env` keeps only machine settings and secrets.
 - **People write config** through the Config page, SMB or the API. App and API saves go through `store.save_text` with the file's ETag (atomic write, and the replaced version goes to `.history/`).
 - **Only jobs write `state/`**, under the writer lock. `run_state.plan_windows` and `apply_results` decide each key's fetch window from its `last_date`. A watermark only moves to dates present in the loaded rows.
-- **Adding a source:** add it to `STATE_SOURCES` (also to `WINDOWED_SOURCES` and `run_state.BOOTSTRAP` if it loads by date), and wrap its work in `run_state.recording(source, run_id)`.
+- **Adding a source:** add it to `store.state_sources(market)` for each applicable market (also to `store.windowed_sources(market)` and `run_state._BOOTSTRAP_TABLES` if it uses per-key windows), and wrap its work in `run_state.recording(source, run_id)`.
 - Tests get an empty store per test from an autouse fixture in `tests/conftest.py`.
 
 ### Job app (`jobrunner/`)

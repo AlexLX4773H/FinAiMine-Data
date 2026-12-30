@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "active_profile": "default",
+  "profiles": {
+    "default": {
+      "description": "Balanced: trend and momentum, checked by sentiment",
+      "weights": {
+        "momentum": 0.2941,
+        "trend": 0.2353,
+        "rsi": 0.1177,
+        "volatility": 0.1177,
+        "sentiment": 0.1176,
+        "value": 0.1176
+      }
+    }
+  }
+}

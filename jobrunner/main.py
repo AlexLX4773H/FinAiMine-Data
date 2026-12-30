@@ -32,6 +32,7 @@ from starlette.concurrency import run_in_threadpool
 
 from config import settings as cfg
 from config import store
+from config.markets import IN
 from jobrunner.accounts_delta import AccountsMirrorWorker, check_mirror_before_db_init
 from jobrunner.auth import (DASHBOARD_ONLY_MSG, DATA_HOST_ROLE_MSG, OUTCOME_FAILURE, OUTCOME_NEITHER,
                             OUTCOME_SUCCESS, WRONG_LOGIN_MSG, CsrfError, InvalidToken, LoginRateLimiter,
@@ -214,11 +215,11 @@ def _key_state(name: str) -> str:
 def _store_summary() -> list:
     """The Settings page's rows about the config store; a file with errors is reported, not raised."""
     try:
-        tracked = str(len(store.tracked_tickers()))
+        tracked = str(len(store.tracked_tickers(market=IN)))
     except (store.ConfigError, OSError):
         tracked = "universe.json has errors (see Config)"
     try:
-        google = "on" if store.load("ingestion").sources.news.google_news_rss else "off"
+        google = "on" if store.load("ingestion", market=IN).sources.news.google_news_rss else "off"
     except (store.ConfigError, OSError):
         google = "ingestion.json has errors (see Config)"
     return [("Tracked tickers", tracked), ("Google News RSS", google)]
@@ -257,11 +258,11 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     except Exception:
         logger.warning("Could not seed username reservations from %s", settings.user_state_db_path, exc_info=True)
     try:  # the config files exist before the first page or job reads them
-        created = store.ensure_seeded()
+        created = store.ensure_seeded(market=IN)
         if created:
-            logger.info("Created %s in %s from the defaults.", ", ".join(f"{n}.json" for n in created), store.root())
+            logger.info("Created %s in %s from the defaults.", ", ".join(f"{n}.json" for n in created), store.root(market=IN))
     except (OSError, store.ConfigError):
-        logger.warning("Could not create the config files in %s", store.root(), exc_info=True)
+        logger.warning("Could not create the config files in %s", store.root(market=IN), exc_info=True)
     if queue is None:
         queue = RunQueue(db, settings)
     if scheduler is None:
@@ -328,7 +329,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                                  job_notebook=lambda spec: inspect_job(spec, settings.repo_dir),
                                  links={"master": settings.link_master, "history": settings.link_history,
                                         "live": settings.link_live},
-                                 role_label=lambda role: ROLE_LABELS[role], windowed_sources=store.WINDOWED_SOURCES)
+                                 role_label=lambda role: ROLE_LABELS[role], windowed_sources=store.windowed_sources(market=IN))
     limiter = LoginRateLimiter()
     signup_limiter = SignupRateLimiter()
     app.state.settings = settings
