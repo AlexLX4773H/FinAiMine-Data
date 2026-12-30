@@ -22,7 +22,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from config import store as config_store
 from config.markets import IN
-from jobrunner.auth import check_expected_user, make_platform_need, origin_allowed as _auth_origin_allowed
+from jobrunner.auth import (check_expected_account, check_expected_user, make_platform_need,
+                            origin_allowed as _auth_origin_allowed)
 from jobrunner.config import Settings
 from jobrunner.country import Country, country, india_only, require_us, today_ist, us_country
 from jobrunner.host_policy import is_dashboard_host
@@ -165,6 +166,7 @@ def require_json_write(request: Request) -> None:
     if not origin_allowed(request):
         raise HTTPException(403, "Origin not allowed.")
     check_expected_user(request)
+    check_expected_account(request)
 
 
 def _check_key(key: str, request: Request) -> None:
@@ -226,6 +228,8 @@ def register(app: FastAPI, web: Web) -> None:
         request: Request,
         store: StateStore = Depends(get_state_store),
     ) -> Response:
+        check_expected_user(request)
+        check_expected_account(request)
         _check_key(key, request)
         value_json, version = store.get_json(request.state.user.name, key)
         # The stored text goes out as it is: pydantic would re-serialise the value and give up on deep nesting.

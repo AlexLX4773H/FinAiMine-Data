@@ -27,6 +27,7 @@ from jobrunner.db import Db
 from jobrunner.main import create_app
 from jobrunner.platform.warehouse import Warehouse
 from jobrunner.ui_session import (
+    EXPECTED_ACCOUNT_HEADER,
     EXPECTED_USER_HEADER,
     SESSION_SCOPE_HEADER,
     UI_SESSION_COOKIE,
@@ -799,3 +800,18 @@ def test_client_ip_header_scopes_all_three_login_handlers(dual_settings, fake_qu
     # Different /64 is unaffected.
     assert on_client.post("/login", data={"username": "alice", "password": "wrong-password-1", "csrf_token": ws_csrf},
                           headers={"CF-Connecting-IP": "2001:db8:abcd:0013::1"}, follow_redirects=False).status_code == 401
+
+
+def test_saved_state_belongs_to_the_account_the_page_was_opened_with(dual_app):
+    """A name can be given to a new person; the permanent account id can't."""
+    client = TestClient(dual_app)
+    _login_ui(client, "bob", BOB_PASSWORD)
+    bob_id = dual_app.state.db.get_user("bob").account_id
+    path, write = "/api/me/state/watchlist", {**UI_HDR, "Origin": UI_ORIGIN}
+    body = {"value": {"items": []}, "version": 0}
+    for wrong in ({EXPECTED_ACCOUNT_HEADER: "0" * 32}, {EXPECTED_USER_HEADER: "alice", EXPECTED_ACCOUNT_HEADER: bob_id}):
+        assert client.get(path, headers={**UI_HDR, **wrong}).status_code == 412
+        assert client.put(path, json=body, headers={**write, **wrong}).status_code == 412
+    right = {EXPECTED_USER_HEADER: "bob", EXPECTED_ACCOUNT_HEADER: bob_id}
+    assert client.put(path, json=body, headers={**write, **right}).status_code == 200
+    assert client.get(path, headers={**UI_HDR, **right}).json()["version"] == 1
