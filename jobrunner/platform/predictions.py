@@ -14,6 +14,7 @@ import pandas as pd
 import pyarrow.compute as pc
 from pyarrow.dataset import field
 
+from config.markets import IN
 from jobrunner.platform.calc import iso_dates, num, pct, round_price, round_value
 from jobrunner.platform.logos import logos_for
 from jobrunner.platform.schemas import (
@@ -466,7 +467,7 @@ def get_board(wh: Warehouse) -> PredictionsBoard:
                 id=info.id,
                 label=info.label,
                 version=info.version,
-                description=info.description,
+                description=info.description if wh.market == IN else info.description_abroad or info.description,
                 active=info.active,
                 scores=scores,
             )
@@ -666,7 +667,7 @@ def get_stock_predictions(
 def forecasts_for(wh: Warehouse, ticker: str) -> list[StockForecast]:
     """Latest guess per horizon for the default model and one ticker ([] when none)."""
     snap = load_prediction_snapshot(wh)
-    return wh.memo("stock_forecasts", (snap, ticker), lambda: _forecasts(snap, ticker))
+    return wh.memo("stock_forecasts", (snap.tables.versions(PREDICTION_TABLES), ticker), lambda: _forecasts(snap, ticker))
 
 
 def _forecasts(snap: PredictionSnapshot, ticker: str) -> list[StockForecast]:

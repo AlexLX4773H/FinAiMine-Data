@@ -189,7 +189,7 @@ def test_signup_flow_validation_role_injection_and_limits(tmp_path, fake_queue, 
     ).status_code == 303  # 10th attempt succeeds and logs sam2 in!
     assert app.state.users.get("sam2").role == "viewer"  # role injection ignored even if supplied
     assert app.state.users.get("sam2").created_via == "signup"
-    assert c.get("/ui/whoami").json() == {"user": "sam2", "role": "viewer", "predictions": False}
+    assert c.get("/ui/whoami").json() == {"user": "sam2", "role": "viewer", "predictions": False, "us_access": False}
     assert "chat_allowed" not in c.get("/ui/whoami").json()
 
     # Signed-in GET/POST signup redirects to dashboard home without switching.

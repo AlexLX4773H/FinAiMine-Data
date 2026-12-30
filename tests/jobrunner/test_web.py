@@ -177,8 +177,8 @@ def test_old_one_password_cookie_is_logged_out(client, settings):
 
 def test_whoami(client, client_as):
     assert client.get("/api/whoami").status_code == 401
-    assert client_as("admin").get("/api/whoami").json() == {"user": "admin", "role": "admin"}
-    assert client_as("writer").get("/api/whoami").json() == {"user": "writer1", "role": "writer"}
+    assert client_as("admin").get("/api/whoami").json() == {"user": "admin", "role": "admin", "us_access": True}
+    assert client_as("writer").get("/api/whoami").json() == {"user": "writer1", "role": "writer", "us_access": True}
 
 
 def test_revoked_session_htmx_poll_redirects_to_login(app, client_as):

@@ -1,15 +1,17 @@
 """Non-chat platform API routes mounted directly on the job runner app (port 8090).
 
 Serves /api/me, /api/me/state/{key}, /api/market/overview, /api/search, /api/stocks*,
-/api/index/nifty50/history, /api/news, and /api/funds* using jobrunner's local session
-cookie (no whoami hop, no API tokens), local Delta warehouse, local config store, and
+/api/index/*/history, /api/news, /api/predictions/* and /api/funds* using jobrunner's local
+session cookie (no whoami hop, no API tokens), local Delta warehouse, local config store, and
 per-user SQLite state under settings.state_dir.
+
+Market data comes from the country in ``market=in|us`` (India when left out), which ``jobrunner.country``
+reads, checks and turns into that country's tables. Funds are India's alone.
 """
 
 import json
-from datetime import date, datetime
+from datetime import date
 from typing import Literal
-from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
@@ -22,8 +24,8 @@ from config import store as config_store
 from config.markets import IN
 from jobrunner.auth import check_expected_user, make_platform_need, origin_allowed as _auth_origin_allowed
 from jobrunner.config import Settings
+from jobrunner.country import Country, country, india_only, require_us, today_ist, us_country
 from jobrunner.host_policy import is_dashboard_host
-from jobrunner.intraday_live import IntradayLiveService
 from jobrunner.pages import Web
 from jobrunner.ui_session import SCOPE_UI, SESSION_SCOPE_HEADER
 from jobrunner.platform.company_financials import build_financial_performance, build_shareholding
@@ -59,12 +61,14 @@ from jobrunner.platform.schemas import (
     StockIntraday,
     StockPredictionsResponse,
     StocksResponse,
+    USShareholdingResponse,
 )
 from jobrunner.platform.search import search
 from jobrunner.platform.state_store import (
     KEY_RE,
     MAX_VALUE_BYTES,
     MAX_VALUE_DEPTH,
+    US_KEY_PREFIX,
     StateStore,
     VersionConflict,
     nesting_depth,
@@ -73,7 +77,9 @@ from jobrunner.platform.state_store import (
 from jobrunner.platform.stock_rows import build_detail, build_nifty_history, build_stock_history, build_stocks_response, normalise_symbol
 from jobrunner.platform.universe import Universe, load_universe
 from jobrunner.platform.warehouse import Warehouse
-from jobrunner.users import sees_predictions
+from jobrunner.users import sees_predictions, sees_us
+
+__all__ = ["PrivateNoStore", "register", "today_ist"]
 
 PRIVATE_PATH = "/api/me"
 PRIVATE_EXACT_PATHS = frozenset({
@@ -82,6 +88,7 @@ PRIVATE_EXACT_PATHS = frozenset({
 })
 PRIVATE_PREFIXES = (
     "/api/me/", "/api/market/", "/api/stocks/", "/api/funds/calculator/", "/api/tracking/", "/api/predictions/",
+    "/api/index/sp500/",
     "/ui/", "/account", "/users/",
 )
 MAX_BODY_BYTES = 512 * 1024
@@ -128,20 +135,11 @@ def get_state_store(request: Request) -> StateStore:
     return request.app.state.state_store
 
 
-def get_intraday_live(request: Request) -> IntradayLiveService:
-    return request.app.state.intraday_live
-
-
 def get_universe(request: Request) -> Universe:
     root = request.app.state.config_store_path
     if root is None:
         root = config_store.root(market=IN)
     return load_universe(root, get_warehouse(request))
-
-
-def today_ist() -> date:
-    """Today's date in India (a dependency so tests can pin it)."""
-    return datetime.now(ZoneInfo("Asia/Kolkata")).date()
 
 
 def own_origin(request: Request) -> str:
@@ -169,9 +167,11 @@ def require_json_write(request: Request) -> None:
     check_expected_user(request)
 
 
-def _check_key(key: str) -> None:
+def _check_key(key: str, request: Request) -> None:
     if not KEY_RE.fullmatch(key):
         raise HTTPException(400, "Unknown state key.")
+    if key.startswith(US_KEY_PREFIX):
+        require_us(request)
 
 
 def _declared_length(request: Request) -> int:
@@ -193,6 +193,9 @@ def register(app: FastAPI, web: Web) -> None:
     platform_need = make_platform_need(web.users)
     signed_in = platform_need("viewer")
     json_write = [*platform_need("viewer"), Depends(require_json_write)]
+    of_country = [*platform_need("viewer"), Depends(country)]
+    of_us = [*platform_need("viewer"), Depends(us_country)]
+    of_india = [*platform_need("viewer"), Depends(india_only)]
 
     # ------------------------------------------------------------ /api/me and saved UI state
     def _workspace_url(request: Request, user, settings: Settings) -> str | None:
@@ -214,6 +217,7 @@ def register(app: FastAPI, web: Web) -> None:
             predictions=sees_predictions(user, settings),
             workspace_url=_workspace_url(request, user, settings),
             account_id=user.account_id,
+            us_access=sees_us(user),
         )
 
     @app.get("/api/me/state/{key:path}", responses={200: {"model": StateOut}}, dependencies=signed_in)
@@ -222,7 +226,7 @@ def register(app: FastAPI, web: Web) -> None:
         request: Request,
         store: StateStore = Depends(get_state_store),
     ) -> Response:
-        _check_key(key)
+        _check_key(key, request)
         value_json, version = store.get_json(request.state.user.name, key)
         # The stored text goes out as it is: pydantic would re-serialise the value and give up on deep nesting.
         body = f'{{"key":{json.dumps(key)},"value":{value_json},"version":{version}}}'
@@ -239,7 +243,7 @@ def register(app: FastAPI, web: Web) -> None:
         request: Request,
         store: StateStore = Depends(get_state_store),
     ):
-        _check_key(key)
+        _check_key(key, request)
         if _declared_length(request) > MAX_BODY_BYTES:
             raise HTTPException(413, TOO_LARGE)
         chunks: list[bytes] = []
@@ -276,91 +280,88 @@ def register(app: FastAPI, web: Web) -> None:
         return StatePutOut(key=key, version=version)
 
     # ------------------------------------------------------------ /api/market
-    @app.get("/api/market/overview", response_model=MarketOverview, dependencies=signed_in)
+    @app.get("/api/market/overview", response_model=MarketOverview, dependencies=of_country)
     def market_overview(
         request: Request,
-        wh: Warehouse = Depends(get_warehouse),
-        uni: Universe = Depends(get_universe),
+        c: Country = Depends(country),
         settings: Settings = Depends(get_settings),
     ) -> MarketOverview:
         return build_market_overview(
-            wh, uni, settings, include_predictions=sees_predictions(request.state.user, settings)
+            c.warehouse, c.universe, settings, include_predictions=sees_predictions(request.state.user, settings)
         )
 
     # ------------------------------------------------------------ /api/search
-    @app.get("/api/search", response_model=SearchResponse, dependencies=signed_in)
+    @app.get("/api/search", response_model=SearchResponse, dependencies=of_country)
     def search_all(
         q: str | None = Query(None, max_length=100),
-        wh: Warehouse = Depends(get_warehouse),
-        uni: Universe = Depends(get_universe),
+        c: Country = Depends(country),
         settings: Settings = Depends(get_settings),
     ) -> SearchResponse:
-        return search(wh, uni, settings, q)
+        return search(c.warehouse, c.universe, settings, q)
 
     # ------------------------------------------------------------ /api/stocks
-    @app.get("/api/stocks", response_model=StocksResponse, dependencies=signed_in)
+    @app.get("/api/stocks", response_model=StocksResponse, dependencies=of_country)
     def list_stocks(
         request: Request,
-        wh: Warehouse = Depends(get_warehouse),
-        uni: Universe = Depends(get_universe),
+        c: Country = Depends(country),
         settings: Settings = Depends(get_settings),
     ) -> StocksResponse:
         return build_stocks_response(
-            wh, uni, settings, include_predictions=sees_predictions(request.state.user, settings)
+            c.warehouse, c.universe, settings, include_predictions=sees_predictions(request.state.user, settings)
         )
 
-    @app.get("/api/stocks/{symbol}", response_model=StockDetail, dependencies=signed_in)
+    @app.get("/api/stocks/{symbol}", response_model=StockDetail, dependencies=of_country)
     def stock_detail(
         symbol: str,
         request: Request,
-        wh: Warehouse = Depends(get_warehouse),
-        uni: Universe = Depends(get_universe),
+        c: Country = Depends(country),
         settings: Settings = Depends(get_settings),
     ) -> StockDetail:
         detail = build_detail(
-            wh, uni, settings, symbol, include_predictions=sees_predictions(request.state.user, settings)
+            c.warehouse, c.universe, settings, symbol, include_predictions=sees_predictions(request.state.user, settings)
         )
         if detail is None:
             raise _not_tracked_stock(symbol)
         return detail
 
-    @app.get("/api/stocks/{symbol}/history", response_model=StockHistory, dependencies=signed_in)
+    @app.get("/api/stocks/{symbol}/history", response_model=StockHistory, dependencies=of_country)
     def stock_history(
         symbol: str,
         start: date | None = Query(None, alias="from"),
         end: date | None = Query(None, alias="to"),
-        wh: Warehouse = Depends(get_warehouse),
-        uni: Universe = Depends(get_universe),
+        c: Country = Depends(country),
         settings: Settings = Depends(get_settings),
     ) -> StockHistory:
-        history = build_stock_history(wh, uni, settings, symbol, start, end)
+        history = build_stock_history(c.warehouse, c.universe, settings, symbol, start, end)
         if history is None:
             raise _not_tracked_stock(symbol)
         return history
 
-    @app.get("/api/stocks/{symbol}/intraday", response_model=StockIntraday, dependencies=signed_in)
-    async def stock_intraday(
+    @app.get("/api/stocks/{symbol}/intraday", response_model=StockIntraday, dependencies=of_country)
+    def stock_intraday(
         symbol: str,
         sessions: int = Query(1),
-        uni: Universe = Depends(get_universe),
-        live: IntradayLiveService = Depends(get_intraday_live),
+        c: Country = Depends(country),
     ) -> StockIntraday:
         if sessions not in (1, 2, 5):
             raise HTTPException(422, "sessions must be 1, 2, or 5")
         wanted = normalise_symbol(symbol)
-        stock = next((x for x in uni.stocks if x.symbol == wanted), None)
+        stock = next((x for x in c.universe.stocks if x.symbol == wanted), None)
         if stock is None:
             raise _not_tracked_stock(symbol)
-        return await run_in_threadpool(live.get, stock.ticker, sessions, symbol=stock.symbol)
+        return c.live.get(stock.ticker, sessions, symbol=stock.symbol)
 
-    @app.get("/api/stocks/{symbol}/shareholding", response_model=ShareholdingResponse, dependencies=signed_in)
+    @app.get(
+        "/api/stocks/{symbol}/shareholding",
+        response_model=ShareholdingResponse | USShareholdingResponse,
+        dependencies=of_country,
+    )
     def stock_shareholding(
         symbol: str,
         limit: int = Query(20, ge=1, le=48),
-        wh: Warehouse = Depends(get_warehouse),
-        uni: Universe = Depends(get_universe),
-    ) -> ShareholdingResponse:
-        result = build_shareholding(wh, uni, symbol, limit=limit)
+        c: Country = Depends(country),
+    ) -> ShareholdingResponse | USShareholdingResponse:
+        result = build_shareholding(c.warehouse, c.universe, symbol, limit=limit)
         if result is None:
             raise _not_tracked_stock(symbol)
         return result
@@ -368,14 +369,13 @@ def register(app: FastAPI, web: Web) -> None:
     @app.get(
         "/api/stocks/{symbol}/financial-performance",
         response_model=FinancialPerformanceResponse,
-        dependencies=signed_in,
+        dependencies=of_country,
     )
     def stock_financial_performance(
         symbol: str,
-        wh: Warehouse = Depends(get_warehouse),
-        uni: Universe = Depends(get_universe),
+        c: Country = Depends(country),
     ) -> FinancialPerformanceResponse:
-        result = build_financial_performance(wh, uni, symbol)
+        result = build_financial_performance(c.warehouse, c.universe, symbol)
         if result is None:
             raise _not_tracked_stock(symbol)
         return result
@@ -389,8 +389,16 @@ def register(app: FastAPI, web: Web) -> None:
     ) -> IndexHistory:
         return build_nifty_history(wh, start, end)
 
+    @app.get("/api/index/sp500/history", response_model=IndexHistory, dependencies=of_us)
+    def sp500_history(
+        start: date | None = Query(None, alias="from"),
+        end: date | None = Query(None, alias="to"),
+        c: Country = Depends(us_country),
+    ) -> IndexHistory:
+        return build_nifty_history(c.warehouse, start, end)
+
     # ------------------------------------------------------------ /api/news
-    @app.get("/api/news", response_model=NewsResponse, dependencies=signed_in)
+    @app.get("/api/news", response_model=NewsResponse, dependencies=of_country)
     def news(
         symbols: str | None = None,
         sentiment: Sentiment | Literal[""] | None = None,
@@ -399,21 +407,19 @@ def register(app: FastAPI, web: Web) -> None:
         end: date | None = Query(None, alias="to"),
         cursor: str | None = None,
         limit: int = Query(30, ge=1, le=100),
-        wh: Warehouse = Depends(get_warehouse),
-        uni: Universe = Depends(get_universe),
-        today: date = Depends(today_ist),
+        c: Country = Depends(country),
     ) -> NewsResponse:
         try:
             return query_news(
-                wh, uni,
+                c.warehouse, c.universe,
                 symbols=(symbols or "").split(","), sentiment=sentiment, source=source,
-                start=start, end=end, cursor=cursor, limit=limit, today=today,
+                start=start, end=end, cursor=cursor, limit=limit, today=c.today,
             )
         except BadCursor:
             raise HTTPException(400, "Bad cursor.") from None
 
-    # ------------------------------------------------------------ /api/funds
-    @app.get("/api/funds", response_model=FundsResponse, dependencies=signed_in)
+    # ------------------------------------------------------------ /api/funds (India only)
+    @app.get("/api/funds", response_model=FundsResponse, dependencies=of_india)
     def list_funds(
         wh: Warehouse = Depends(get_warehouse),
         uni: Universe = Depends(get_universe),
@@ -422,7 +428,7 @@ def register(app: FastAPI, web: Web) -> None:
 
     register_fund_calculator(app, web)
 
-    @app.get("/api/funds/{code}", response_model=FundDetail, dependencies=signed_in)
+    @app.get("/api/funds/{code}", response_model=FundDetail, dependencies=of_india)
     def fund_detail(
         code: str,
         wh: Warehouse = Depends(get_warehouse),
@@ -433,7 +439,7 @@ def register(app: FastAPI, web: Web) -> None:
             raise _not_tracked_fund(code)
         return detail
 
-    @app.get("/api/funds/{code}/nav", response_model=FundNav, dependencies=signed_in)
+    @app.get("/api/funds/{code}/nav", response_model=FundNav, dependencies=of_india)
     def fund_nav(
         code: str,
         start: date | None = Query(None, alias="from"),
@@ -451,43 +457,41 @@ def register(app: FastAPI, web: Web) -> None:
         if not sees_predictions(request.state.user, settings):
             raise HTTPException(403, "Predictions are not enabled for this account.")
 
-    @app.get("/api/predictions/board", response_model=PredictionsBoard, dependencies=signed_in)
+    @app.get("/api/predictions/board", response_model=PredictionsBoard, dependencies=of_country)
     def predictions_board(
         request: Request,
-        wh: Warehouse = Depends(get_warehouse),
+        c: Country = Depends(country),
         settings: Settings = Depends(get_settings),
     ) -> PredictionsBoard:
         _require_predictions(request, settings)
-        return get_board(wh)
+        return get_board(c.warehouse)
 
-    @app.get("/api/predictions/latest", response_model=PredictionsLatest, dependencies=signed_in)
+    @app.get("/api/predictions/latest", response_model=PredictionsLatest, dependencies=of_country)
     def predictions_latest(
         request: Request,
         model: str | None = None,
         horizon: str | None = None,
-        wh: Warehouse = Depends(get_warehouse),
-        uni: Universe = Depends(get_universe),
+        c: Country = Depends(country),
         settings: Settings = Depends(get_settings),
     ) -> PredictionsLatest:
         _require_predictions(request, settings)
         try:
-            return get_latest(wh, uni, model=model, horizon=horizon)
+            return get_latest(c.warehouse, c.universe, model=model, horizon=horizon)
         except UnknownPredictionParam as exc:
             raise HTTPException(422, str(exc)) from None
 
-    @app.get("/api/predictions/stocks/{symbol}", response_model=StockPredictionsResponse, dependencies=signed_in)
+    @app.get("/api/predictions/stocks/{symbol}", response_model=StockPredictionsResponse, dependencies=of_country)
     def predictions_stock(
         symbol: str,
         request: Request,
         model: str | None = None,
         horizon: str | None = None,
-        wh: Warehouse = Depends(get_warehouse),
-        uni: Universe = Depends(get_universe),
+        c: Country = Depends(country),
         settings: Settings = Depends(get_settings),
     ) -> StockPredictionsResponse:
         _require_predictions(request, settings)
         try:
-            result = get_stock_predictions(wh, uni, symbol, model=model, horizon=horizon)
+            result = get_stock_predictions(c.warehouse, c.universe, symbol, model=model, horizon=horizon)
         except UnknownPredictionParam as exc:
             raise HTTPException(422, str(exc)) from None
         if result is None:

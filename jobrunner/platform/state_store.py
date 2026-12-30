@@ -12,7 +12,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-KEY_RE = re.compile(r"^(watchlist|layouts|formulas|prefs|drawings:[A-Z0-9&-]{1,20})$")
+US_KEY_PREFIX = "us:"
+# Formulas work on any stock, so they are the one key without a US twin.
+KEY_RE = re.compile(r"^((us:)?(watchlist|layouts|prefs|drawings:[A-Z0-9&-]{1,20})|formulas)$")
 MAX_VALUE_BYTES = 256 * 1024
 MAX_VALUE_DEPTH = 64
 

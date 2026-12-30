@@ -62,6 +62,7 @@ VIEWER_ROUTES = frozenset({
     ("GET", "/api/stocks/{symbol}/history"),
     ("GET", "/api/stocks/{symbol}/intraday"),
     ("GET", "/api/index/nifty50/history"),
+    ("GET", "/api/index/sp500/history"),  # and US access (test_us_platform_api.py)
     ("GET", "/api/news"),
     ("GET", "/api/funds"),
     ("GET", "/api/funds/{code}"),
@@ -110,7 +111,7 @@ EXPECTED_ROLES = {
     ("PUT", "/api/config/{name}"): C, ("POST", "/api/config/{name}/restore/{version}"): C,
     ("POST", "/api/state/{source}/reset"): W,
     **{("GET", p): V for p in ["/api/me", "/api/me/state/{key:path}", "/api/me/profile", "/api/market/overview", "/api/search",
-        "/api/stocks", "/api/stocks/{symbol}", "/api/stocks/{symbol}/history", "/api/stocks/{symbol}/intraday", "/api/index/nifty50/history",
+        "/api/stocks", "/api/stocks/{symbol}", "/api/stocks/{symbol}/history", "/api/stocks/{symbol}/intraday", "/api/index/nifty50/history", "/api/index/sp500/history",
         "/api/stocks/{symbol}/shareholding", "/api/stocks/{symbol}/financial-performance",
         "/api/news", "/api/funds", "/api/funds/{code}", "/api/funds/{code}/nav", "/api/funds/calculator/search",
         "/api/tracking/search", "/api/tracking/requests",
@@ -226,7 +227,7 @@ def test_viewer_workspace_login_and_switch_are_refused_without_leaking_or_counti
         follow_redirects=False,
     )
     assert sw_refused.status_code == 403 and "This account can only use the dashboard." in sw_refused.text
-    assert reader.get("/api/whoami").json() == {"user": "reader1", "role": "reader"}
+    assert reader.get("/api/whoami").json() == {"user": "reader1", "role": "reader", "us_access": False}
 
     # Demoted reader can still log out via workspace /logout.
     app.state.users.set_role("reader1", "viewer")
@@ -241,7 +242,7 @@ def test_viewer_workspace_login_and_switch_are_refused_without_leaking_or_counti
         follow_redirects=False,
     )
     assert ui_in.status_code in (200, 303) and UI_SESSION_COOKIE in anon.cookies
-    assert anon.get("/ui/whoami").json() == {"user": "viewer1", "role": "viewer", "predictions": False}
+    assert anon.get("/ui/whoami").json() == {"user": "viewer1", "role": "viewer", "predictions": False, "us_access": False}
     token = anon.get("/ui/csrf").json()["csrf_token"]
     assert anon.post("/ui/logout", headers={"X-CSRF-Token": token, "Accept": "application/json"}).status_code == 200
     assert anon.get("/ui/whoami").status_code == 401

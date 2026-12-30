@@ -78,12 +78,13 @@ COLUMNS: dict[str, tuple[str, ...]] = {
     ),
     "silver_fundamentals": (
         "ticker", "period", "revenue", "net_income", "eps", "pe_ratio", "market_cap", "debt_to_equity",
-        "pb_ratio", "dividend_yield", "profit_margin",
+        "pb_ratio", "dividend_yield", "profit_margin", "source",
     ),
     "silver_mutual_funds": ("scheme_code", "scheme_name", "date", "nav"),
     "silver_company_logos": ("ticker", "logo_url"),
     "silver_shareholding": _FILING + (
         "quarter_end", "promoters_pct", "dii_pct", "fii_pct", "public_pct", "mutual_funds_pct", "government_pct",
+        "as_of_date", "insiders_pct", "institutions_pct",  # the US table's own columns
     ),
     "silver_financial_results": _FILING + (
         "period_start", "period_end", "period_type", "consolidated", "total_income", "profit",
@@ -91,7 +92,7 @@ COLUMNS: dict[str, tuple[str, ...]] = {
     ),
     "silver_company_profile": (
         "ticker", "as_of_date", "_ingested_at", "sector", "industry", "basic_industry",
-        "issued_shares", "face_value", "market_cap",
+        "issued_shares", "face_value", "market_cap", "source",
     ),
     "silver_fund_nav_cache": ("scheme_code", "date", "nav", "source", "fetched_at", "_ingested_at"),
     "silver_fx_rates": ("rate_date", "base", "quote", "rate"),
@@ -298,16 +299,19 @@ class Warehouse:
 
     def derived(
         self, keys: tuple[str, ...], name: str, builder: Callable[..., T], extra: Hashable = (),
-        *, feature_history: bool = False,
+        *, feature_history: bool = False, versioned: bool = False,
     ) -> T:
         """``builder(*frames)`` over the tables ``keys``, cached until any of their versions (or ``extra``) changes.
 
         Only the winning builder reads frames. It owns them, and its result is shared.
         The versions in the token are those of the very frames the builder is given.
-        With feature_history, the builder gets a FeatureHistory for gold_stock_features.
+        With feature_history, the builder gets a FeatureHistory for gold_stock_features. With versioned, it also
+        gets the tables' versions as ``versions``, to put in what it builds: a memo of something worked out from
+        that value can then use them in its token instead of the value, which would keep an old one alive.
         """
         entries = [self._entry(key) for key in keys]
-        token = (tuple(entry.version for entry in entries), extra, feature_history)
+        versions = tuple(entry.version for entry in entries)
+        token = (versions, extra, feature_history)
 
         def build():
             frames = []
@@ -316,7 +320,7 @@ class Warehouse:
                     frames.append(_feature_history(entry))
                 else:
                     frames.append(_read(key, entry))
-            return builder(*frames)
+            return builder(*frames, versions=versions) if versioned else builder(*frames)
 
         return self.memo((keys, name), token, build)
 

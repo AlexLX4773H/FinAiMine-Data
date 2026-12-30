@@ -365,7 +365,7 @@ def test_prediction_random_differential(tmp_path, monkeypatch):
     eager = _with_results(g, o)
     by_id = {r["guess_id"].strip(): r for r in o.to_dict("records")}
     scores = {k: _live_score(group) for k, group in eager.groupby(["model_id", "horizon"])}
-    ref = SimpleNamespace(guesses=eager, outcomes_by_guess=by_id, live_scores=scores, as_of=g.as_of_date.max(),
+    ref = SimpleNamespace(tables=SimpleNamespace(versions=lambda keys: "reference"), guesses=eager, outcomes_by_guess=by_id, live_scores=scores, as_of=g.as_of_date.max(),
                           models=tuple(pred.known_models(["other"])), backtests=pd.DataFrame())
     batches = Warehouse.batches
 

@@ -32,7 +32,7 @@ from starlette.concurrency import run_in_threadpool
 
 from config import settings as cfg
 from config import store
-from config.markets import IN
+from config.markets import IN, US
 from jobrunner.accounts_delta import AccountsMirrorWorker, check_mirror_before_db_init
 from jobrunner.auth import (DASHBOARD_ONLY_MSG, DATA_HOST_ROLE_MSG, OUTCOME_FAILURE, OUTCOME_NEITHER,
                             OUTCOME_SUCCESS, WRONG_LOGIN_MSG, CsrfError, InvalidToken, LoginRateLimiter,
@@ -40,6 +40,7 @@ from jobrunner.auth import (DASHBOARD_ONLY_MSG, DATA_HOST_ROLE_MSG, OUTCOME_FAIL
                             csrf_token, forbidden_message, make_need, make_ui_need, origin_allowed, require_csrf,
                             require_ui_csrf, ui_csrf_token)
 from jobrunner.config import Settings, load_settings
+from jobrunner.country import UsAnswerGuard
 from jobrunner.host_policy import (HostPolicyMiddleware, InternalCORSMiddleware, is_dashboard_host, is_data_host,
                                    is_public_host)
 from jobrunner.intraday_live import IntradayLiveService
@@ -86,7 +87,7 @@ from jobrunner.scheduler import JobScheduler, format_ist
 from jobrunner.spark_status import fetch_cluster_status
 from jobrunner.sql_engine import SqlEngine
 from jobrunner.tables import fmt_size
-from jobrunner.users import ROLE_LABELS, PasswordBusyError, TOO_MANY_ATTEMPTS_MSG, Users, sees_predictions
+from jobrunner.users import ROLE_LABELS, PasswordBusyError, TOO_MANY_ATTEMPTS_MSG, Users, sees_predictions, sees_us
 
 logger = logging.getLogger(__name__)
 
@@ -238,6 +239,8 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                sql_engine=None, warehouse: Optional[Warehouse] = None,
                state_store: Optional[StateStore] = None, config_store_path: Optional[Path] = None,
                intraday_live: Optional[IntradayLiveService] = None,
+               us_warehouse: Optional[Warehouse] = None,
+               us_intraday_live: Optional[IntradayLiveService] = None,
                start_background: bool = True) -> FastAPI:
     settings = settings or load_settings()
     if db is None:
@@ -263,6 +266,10 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             logger.info("Created %s in %s from the defaults.", ", ".join(f"{n}.json" for n in created), store.root(market=IN))
     except (OSError, store.ConfigError):
         logger.warning("Could not create the config files in %s", store.root(market=IN), exc_info=True)
+    try:  # on its own: trouble with the US files must not touch India's
+        store.ensure_seeded(market=US)
+    except (OSError, store.ConfigError):
+        logger.warning("Could not create the US config files in %s", store.root(market=US), exc_info=True)
     if queue is None:
         queue = RunQueue(db, settings)
     if scheduler is None:
@@ -271,6 +278,9 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         sql_engine = SqlEngine(db, settings)  # starts no kernel until the first query
     mirror_worker = AccountsMirrorWorker(db, settings.accounts_delta_path)
     live_service = intraday_live if intraday_live is not None else IntradayLiveService()
+    # One budget for both: Yahoo sees one caller. The night's US job loads what this one doesn't fetch after the close.
+    us_live_service = us_intraday_live if us_intraday_live is not None else IntradayLiveService(
+        market=US, budget=live_service.budget, fetch_when_closed=False)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -288,13 +298,17 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                                'set user: "0:0" on finaimine-jobs.')
             mirror_worker.start()
             live_service.start()
+            us_live_service.start()
             await queue.start()
             scheduler.start()
             await sql_engine.start()
         try:
             yield
         finally:
-            await run_in_threadpool(live_service.shutdown)
+            try:
+                await run_in_threadpool(live_service.shutdown)
+            finally:
+                await run_in_threadpool(us_live_service.shutdown)
             if start_background:
                 await sql_engine.stop()
                 scheduler.shutdown()
@@ -344,6 +358,12 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     app.state.state_store = state_store if state_store is not None else StateStore(settings.user_state_db_path)
     app.state.config_store_path = Path(config_store_path) if config_store_path is not None else None
     app.state.intraday_live = live_service
+    # The US beside India's (see jobrunner.country). Nothing here opens a table; the first US request does.
+    app.state.us_warehouse = (
+        us_warehouse if us_warehouse is not None else Warehouse(app.state.warehouse.root, market=US))
+    app.state.us_config_store_path = (
+        app.state.config_store_path / US.config_subdir if app.state.config_store_path is not None else None)
+    app.state.us_intraday_live = us_live_service
     need = make_need(users, lambda raw: tokens.resolve(db, raw))
     ui_need = make_ui_need(users)
 
@@ -359,6 +379,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return response
 
     app.add_middleware(platform_routes.PrivateNoStore)
+    app.add_middleware(UsAnswerGuard)
     app.add_middleware(
         InternalCORSMiddleware,
         allow_origins=list(settings.return_origins),
@@ -544,7 +565,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             return JSONResponse({"detail": "login required"}, status_code=401)
         if is_data_host(request) and not user.can("contributor"):
             return JSONResponse({"detail": DATA_HOST_ROLE_MSG}, status_code=403)
-        return {"user": user.name, "role": user.role}
+        return {"user": user.name, "role": user.role, "us_access": sees_us(user)}
 
     def _workspace_login_next(request: Request, raw: Optional[str]) -> Optional[str]:
         if is_data_host(request):
@@ -640,7 +661,8 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         user = users.resolve_readonly(ui_session(request), scope=SCOPE_UI)
         if user is None:
             return JSONResponse({"detail": "login required"}, status_code=401)
-        return {"user": user.name, "role": user.role, "predictions": sees_predictions(user, settings)}
+        return {"user": user.name, "role": user.role, "predictions": sees_predictions(user, settings),
+                "us_access": sees_us(user)}
 
     @app.get("/ui/csrf", dependencies=ui_need("viewer"))
     def ui_csrf(request: Request):

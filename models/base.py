@@ -32,6 +32,7 @@ class Forecaster(ABC):
     label: str
     version: str
     description: str
+    description_abroad: str | None = None  # the same for countries without India's ownership filings
 
     @abstractmethod
     def fit(self, train_frame: pd.DataFrame, horizon_sessions: int) -> None:

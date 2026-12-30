@@ -4,13 +4,14 @@ Serves tracked stocks from ``bronze_prices_intraday`` with an in-memory live ove
 - Refreshes once per minute only while someone views a 1/2/5-session chart during open market hours.
 - Fetches once after close when a wanted session is over and not yet FINAL (``_ingested_at``
   after ``market.final`` that day).
-- Single-flight per ticker, global rate cap (30 calls/min), 10 s timeout, and back-off (1, 2, 5, 15 min).
+- Single-flight per ticker, one rate cap (30 calls/min) for every country together, 10 s timeout, and back-off (1, 2, 5, 15 min).
 - Holiday / no bars 15 minutes after the open: cooldown (15 min), showing the latest stored sessions instead.
 - Batches finished bars (bar end at least 60 s ago) into one Delta merge every 5 minutes, when a
   session becomes FINAL, and on shutdown. Forming bars stay in memory only.
 
 One service serves one country. The web process runs one per country, so the market is always passed on
-from here and never taken from the process's settings.
+from here and never taken from the process's settings. They share one ``YahooBudget``. The US one is made with
+``fetch_when_closed=False``: outside its market hours it shows what is stored and leaves the rest to the night's job.
 """
 
 from collections import deque
@@ -100,6 +101,25 @@ def default_fetcher(ticker: str, start: date, end: date) -> Optional[pd.DataFram
     )
 
 
+class YahooBudget:
+    """How many calls to Yahoo all live services may start together in a minute."""
+
+    def __init__(self, per_min: int = GLOBAL_CAP_PER_MIN) -> None:
+        self._per_min = per_min
+        self._lock = threading.Lock()
+        self._call_times: deque[float] = deque()
+
+    def reserve(self, now_mono: float) -> Optional[float]:
+        """Take one call; return the seconds to wait when none is left, else None."""
+        with self._lock:
+            while self._call_times and (now_mono - self._call_times[0]) >= GLOBAL_WINDOW_S:
+                self._call_times.popleft()
+            if len(self._call_times) >= self._per_min:
+                return max(1.0, GLOBAL_WINDOW_S - (now_mono - self._call_times[0]))
+            self._call_times.append(now_mono)
+            return None
+
+
 class _FetchTimeout(TimeoutError):
     """A fetch that timed out; its error is already recorded."""
 
@@ -122,7 +142,7 @@ class _TickerState:
 
 
 class IntradayLiveService:
-    """One shared instance per country in the web process (India's is ``app.state.intraday_live``)."""
+    """One shared instance per country in the web process (``app.state.intraday_live`` and ``us_intraday_live``)."""
 
     def __init__(
         self,
@@ -139,8 +159,12 @@ class IntradayLiveService:
         timeout_s: float = FETCH_TIMEOUT_S,
         flush_interval_s: float = FLUSH_INTERVAL_S,
         market: Market = IN,
+        budget: Optional[YahooBudget] = None,
+        fetch_when_closed: bool = True,
     ) -> None:
-        self._market = market
+        self.market = self._market = market
+        self.budget = budget if budget is not None else YahooBudget(global_cap_per_min)
+        self.fetch_when_closed = fetch_when_closed
         table_paths = cfg.table_paths_for(market)
         self._fetcher = fetcher or default_fetcher
         self._now_fn = now_fn
@@ -150,14 +174,11 @@ class IntradayLiveService:
         self._prices_path = Path(prices_path if prices_path is not None else table_paths["bronze_prices"])
         self._lock_path = Path(lock_path) if lock_path is not None else None
         self._refresh_interval_s = refresh_interval_s
-        self._global_cap = global_cap_per_min
         self._timeout_s = timeout_s
         self._flush_interval_s = flush_interval_s
 
         self._states_lock = threading.Lock()
         self._states: dict[str, _TickerState] = {}
-        self._cap_lock = threading.Lock()
-        self._call_times: deque[float] = deque()
         self._pending_lock = threading.Lock()
         self._pending: dict[tuple[str, int, int], dict[str, object]] = {}
         self._flush_lock = threading.Lock()
@@ -243,16 +264,6 @@ class IntradayLiveService:
             and now_mono < st.holiday_until_mono
         )
 
-    def _reserve_call_slot(self, now_mono: float) -> Optional[float]:
-        """Reserve one slot in the global 30/min window; return wait seconds if capped, else None."""
-        with self._cap_lock:
-            while self._call_times and (now_mono - self._call_times[0]) >= GLOBAL_WINDOW_S:
-                self._call_times.popleft()
-            if len(self._call_times) >= self._global_cap:
-                return max(1.0, GLOBAL_WINDOW_S - (now_mono - self._call_times[0]))
-            self._call_times.append(now_mono)
-            return None
-
     def _record_error(self, st: _TickerState, now_utc: datetime, now_mono: float) -> None:
         st.error_count += 1
         step = BACKOFF_STEPS_S[min(st.error_count - 1, len(BACKOFF_STEPS_S) - 1)]
@@ -292,6 +303,8 @@ class IntradayLiveService:
         market_open: bool,
     ) -> Optional[tuple[date, date, bool]]:
         """Return ``(start, end, include_today_live)`` or None if no Yahoo call is needed."""
+        if not market_open and not self.fetch_when_closed:
+            return None
         today_iso = today.isoformat()
         unfinal_closed = [
             date.fromisoformat(d)
@@ -586,7 +599,7 @@ class IntradayLiveService:
                                 plan = self._plan_fetch(st, wanted, final_map, today, now_utc, now_mono, market_open)
                                 if plan is not None:
                                     start, end, include_today = plan
-                                    wait_s = self._reserve_call_slot(now_mono)
+                                    wait_s = self.budget.reserve(now_mono)
                                     if wait_s is not None:
                                         capped = True
                                         delayed_until = now_utc + timedelta(seconds=wait_s)

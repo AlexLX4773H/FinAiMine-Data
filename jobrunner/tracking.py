@@ -1,4 +1,8 @@
-"""Yahoo lookup and per-user tracking requests. Only configuration enables ingestion."""
+"""Yahoo lookup and per-user tracking requests. Only configuration enables ingestion.
+
+Each country has its own requests table and its own universe.json. Functions here take the requests table (India's is
+the job database itself) and the matching config folder; the table says which country it is.
+"""
 import hmac
 import json
 import logging
@@ -7,7 +11,7 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
 
 import yfinance as yf
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -16,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from config import store
-from config.markets import IN
+from config.markets import IN, Market
 from config.store import ConfigError
 from jobrunner.auth import (
     STALE_ACCOUNT_MSG,
@@ -24,12 +28,18 @@ from jobrunner.auth import (
     check_expected_user,
     origin_allowed as _auth_origin_allowed,
 )
+from jobrunner.country import Country, country
 from jobrunner.db import Db, RequestedSymbol, StaleAccountError, TrackingRequestRow
+from jobrunner.tracking_store import TrackingTable
 from jobrunner.ui_session import platform_session_scope, session_for_scope
 
 logger = logging.getLogger(__name__)
 
 ALLOWED_QUOTE_TYPES = frozenset({"EQUITY", "ETF", "MUTUALFUND"})
+# Yahoo's codes for the US exchanges (NASDAQ's three tiers, NYSE, NYSE American, NYSE Arca, Cboe). Over-the-counter
+# shares have others. The code is used because Yahoo's display names change.
+US_EXCHANGES = frozenset({"NMS", "NGM", "NCM", "NYQ", "ASE", "PCX", "BTS"})
+US_QUOTE_TYPES = frozenset({"EQUITY", "ETF"})
 # A fund found through AMFI's list is requested as AMFI-<scheme code>, so enabling it needs nobody to look the code up.
 AMFI_SYMBOL_RE = re.compile(r"^AMFI-([0-9]{3,8})$")
 SYMBOL_RE = re.compile(r"^[A-Z0-9][A-Z0-9.&\-]{0,31}$")
@@ -91,13 +101,6 @@ def _own_origin(request: Request) -> str:
 def _allowed_origins(request: Request) -> Tuple[str, ...]:
     settings = getattr(request.app.state, "settings", None)
     return tuple(getattr(settings, "return_origins", ()) or ())
-
-
-def _get_db(request: Request) -> Db:
-    db = getattr(request.app.state, "db", None)
-    if db is None:
-        raise RuntimeError("app.state.db is not configured")
-    return db
 
 
 # ------------------------------------------------------------------ auth and CSRF
@@ -178,7 +181,18 @@ def _normalize_quote(raw: Any) -> Optional[Dict[str, str]]:
     }
 
 
-def _yahoo_search(query: str, max_results: int = SEARCH_MAX_RESULTS) -> List[Dict[str, str]]:
+def _normalize_us_quote(raw: Any) -> Optional[Dict[str, str]]:
+    item = _normalize_quote(raw)
+    if item is None or item["type"] not in US_QUOTE_TYPES or raw.get("exchange") not in US_EXCHANGES:
+        return None
+    return None if "." in item["symbol"] else item  # a dot starts another country's suffix
+
+
+def _yahoo_search(
+    query: str,
+    max_results: int = SEARCH_MAX_RESULTS,
+    normalize: Callable[[Any], Optional[Dict[str, str]]] = _normalize_quote,
+) -> List[Dict[str, str]]:
     result = yf.Search(
         query,
         max_results=max_results,
@@ -196,7 +210,7 @@ def _yahoo_search(query: str, max_results: int = SEARCH_MAX_RESULTS) -> List[Dic
     seen = set()
     items: List[Dict[str, str]] = []
     for raw in raw_quotes:
-        item = _normalize_quote(raw)
+        item = normalize(raw)
         if item is None or item["symbol"] in seen:
             continue
         seen.add(item["symbol"])
@@ -211,6 +225,18 @@ def _find_authoritative_quote(symbol: str) -> Optional[Dict[str, str]]:
     return None
 
 
+def _search(market: Market, query: str) -> List[Dict[str, str]]:
+    if market == IN:
+        return _yahoo_search(query, SEARCH_MAX_RESULTS)
+    return _yahoo_search(query, SEARCH_MAX_RESULTS, _normalize_us_quote)
+
+
+def _find_quote(market: Market, symbol: str) -> Optional[Dict[str, str]]:
+    if market == IN:
+        return _find_authoritative_quote(symbol)
+    return next((item for item in _search(market, symbol) if item["symbol"] == symbol), None)
+
+
 # ------------------------------------------------------------------ universe membership
 @dataclass(frozen=True)
 class _UniverseSnapshot:
@@ -223,11 +249,15 @@ class _UniverseSnapshot:
     fund_codes_by_symbol: Tuple[Tuple[str, str], ...] = ()
 
 
-def _enabled_symbols_from(universe: store.Universe) -> FrozenSet[str]:
+def _funds(universe: store.Universe | store.USUniverse) -> List[store.Fund]:
+    return getattr(universe, "mutual_funds", [])  # the US list has none
+
+
+def _enabled_symbols_from(universe: store.Universe | store.USUniverse) -> FrozenSet[str]:
     tickers = [s.ticker.strip().upper() for s in universe.stocks if s.enabled]
     tickers.extend(i.ticker.strip().upper() for i in universe.indices if i.enabled)
-    tickers.extend(f.yahoo_symbol for f in universe.mutual_funds if f.enabled and f.yahoo_symbol)
-    tickers.extend(f"AMFI-{f.scheme_code}" for f in universe.mutual_funds if f.enabled)
+    tickers.extend(f.yahoo_symbol for f in _funds(universe) if f.enabled and f.yahoo_symbol)
+    tickers.extend(f"AMFI-{f.scheme_code}" for f in _funds(universe) if f.enabled)
     return frozenset(tickers)
 
 
@@ -242,19 +272,22 @@ def _history_stamp(version: str) -> Optional[datetime]:
 
 
 def config_root(request: Request) -> Path:
+    """India's config folder; a page that serves both countries uses ``Country.config_root``."""
     return getattr(request.app.state, "config_store_path", None) or store.root(market=IN)
 
 
-def _load_universe_snapshot(root_path=None, *, include_history: bool = True) -> _UniverseSnapshot:
+def _load_universe_snapshot(
+    root_path=None, *, include_history: bool = True, market: Market = IN
+) -> _UniverseSnapshot:
     """Read universe.json (and optionally its kept .history snapshots) without ever writing or seeding files."""
-    root = root_path if root_path is not None else store.root(market=IN)
+    root = root_path if root_path is not None else store.root(market=market)
     path = root / "universe.json"
     if not path.exists():
         return _UniverseSnapshot(exists=False, valid=True, enabled_symbols=frozenset(), file_mtime=None, history=())
     try:
         file_mtime = path.stat().st_mtime
         text = path.read_bytes().decode("utf-8-sig")
-        universe = store.validate_text("universe", text, market=IN)
+        universe = store.validate_text("universe", text, market=market)
         enabled = _enabled_symbols_from(universe)
     except (OSError, UnicodeDecodeError, ConfigError) as exc:
         logger.warning("Could not read universe.json while resolving tracking status: %s", exc)
@@ -276,7 +309,7 @@ def _load_universe_snapshot(root_path=None, *, include_history: bool = True) -> 
         for replaced_at, child in dated_files:
             try:
                 hist_text = child.read_bytes().decode("utf-8-sig")
-                hist_universe = store.validate_text("universe", hist_text, market=IN)
+                hist_universe = store.validate_text("universe", hist_text, market=market)
                 history.append((replaced_at, _enabled_symbols_from(hist_universe), True))
             except (OSError, UnicodeDecodeError, ValueError, ConfigError):
                 history.append((replaced_at, frozenset(), False))
@@ -289,7 +322,7 @@ def _load_universe_snapshot(root_path=None, *, include_history: bool = True) -> 
         file_mtime=file_mtime,
         history=tuple(history),
         fund_codes_by_symbol=tuple((fund.yahoo_symbol, fund.scheme_code)
-                                   for fund in universe.mutual_funds if fund.yahoo_symbol),
+                                   for fund in _funds(universe) if fund.yahoo_symbol),
     )
 
 
@@ -379,7 +412,7 @@ def _declared_length(request: Request) -> int:
 
 
 def _refresh_membership(
-    db: Db, symbols: List[str], snapshot: _UniverseSnapshot
+    db: TrackingTable, symbols: List[str], snapshot: _UniverseSnapshot
 ) -> Dict[str, Tuple[bool, Optional[str]]]:
     now_dt = _utc_now()
     now_iso = _iso_seconds(now_dt)
@@ -419,12 +452,12 @@ def classify_request_status(
     return "pending"
 
 
-def pending_requested_count(db: Db, root: Path) -> int:
+def pending_requested_count(db: TrackingTable, root: Path) -> int:
     """Count distinct pending requested symbols without writing to Delta or config."""
     rows = db.list_requested_symbols()
     if not rows:
         return 0
-    snapshot = _load_universe_snapshot(root, include_history=False)
+    snapshot = _load_universe_snapshot(root, include_history=False, market=db.market)
     if not (snapshot.exists and snapshot.valid):
         return 0
     return sum(
@@ -440,11 +473,11 @@ def pending_requested_count(db: Db, root: Path) -> int:
 
 
 def workspace_requests(
-    db: Db, root: Path
+    db: TrackingTable, root: Path
 ) -> Tuple[List[RequestedSymbol], Dict[str, Tuple[bool, Optional[str]]], Dict[str, str], bool]:
     with _MEMBERSHIP_LOCK:
         rows = db.list_requested_symbols()
-        snapshot = _load_universe_snapshot(root)
+        snapshot = _load_universe_snapshot(root, market=db.market)
         statuses = _refresh_membership(db, [row.symbol for row in rows], snapshot)
     codes = dict(snapshot.fund_codes_by_symbol)
     codes.update((row.symbol, match.group(1)) for row in rows if (match := AMFI_SYMBOL_RE.match(row.symbol)))
@@ -523,7 +556,7 @@ def record_requests(
     return {symbol: (state, symbol in created) for symbol, state in states.items()}
 
 
-def _enable_entry(data: Dict[str, Any], universe: store.Universe, row: RequestedSymbol, code: str) -> bool:
+def _enable_entry(data: Dict[str, Any], universe: store.Universe | store.USUniverse, row: RequestedSymbol, code: str) -> bool:
     """Enable the selected entry while preserving the original configuration fields."""
     if row.type in {"EQUITY", "ETF"}:
         entries = data.setdefault("stocks", [])
@@ -536,7 +569,7 @@ def _enable_entry(data: Dict[str, Any], universe: store.Universe, row: Requested
         entries.append({"ticker": row.symbol, "name": row.name[:80], "enabled": True})
         return True
 
-    if row.type != "MUTUALFUND":
+    if row.type != "MUTUALFUND" or isinstance(universe, store.USUniverse):
         raise ValueError("This instrument type is unsupported.")
     listed = AMFI_SYMBOL_RE.match(row.symbol)
     if listed:
@@ -571,21 +604,21 @@ def _enable_entry(data: Dict[str, Any], universe: store.Universe, row: Requested
     return True
 
 
-def enable_requested_symbol(db: Db, root: Path, row: RequestedSymbol, *, who: str, scheme_code: str) -> None:
+def enable_requested_symbol(db: TrackingTable, root: Path, row: RequestedSymbol, *, who: str, scheme_code: str) -> None:
     with _MEMBERSHIP_LOCK:
-        text, etag = store.read_text("universe", root_path=root, market=IN)
-        universe = store.validate_text("universe", text, market=IN)
+        text, etag = store.read_text("universe", root_path=root, market=db.market)
+        universe = store.validate_text("universe", text, market=db.market)
         data = json.loads(text)
         if _enable_entry(data, universe, row, scheme_code.strip()):
             store.save_text(
                 "universe", json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-                if_match=etag, who=who, root_path=root, market=IN,
+                if_match=etag, who=who, root_path=root, market=db.market,
             )
-        _refresh_membership(db, [row.symbol], _load_universe_snapshot(root))
+        _refresh_membership(db, [row.symbol], _load_universe_snapshot(root, market=db.market))
 
 
 def enable_requested_symbols(
-    db: Db,
+    db: TrackingTable,
     root: Path,
     rows: List[RequestedSymbol],
     *,
@@ -597,8 +630,8 @@ def enable_requested_symbols(
     Returns (changed_count, total_count). Raises BatchValidationError before mutating anything.
     """
     with _MEMBERSHIP_LOCK:
-        text, etag = store.read_text("universe", root_path=root, market=IN)
-        current_universe = store.validate_text("universe", text, market=IN)
+        text, etag = store.read_text("universe", root_path=root, market=db.market)
+        current_universe = store.validate_text("universe", text, market=db.market)
         data = json.loads(text)
         errors: List[str] = []
         changed_count = 0
@@ -607,7 +640,7 @@ def enable_requested_symbols(
             try:
                 changed = _enable_entry(candidate_data, current_universe, row, scheme_codes.get(row.symbol, "").strip())
                 if changed:
-                    current_universe = store.validate_text("universe", json.dumps(candidate_data), market=IN)
+                    current_universe = store.validate_text("universe", json.dumps(candidate_data), market=db.market)
                     data = candidate_data
                     changed_count += 1
             except (ConfigError, ValueError) as exc:
@@ -617,14 +650,14 @@ def enable_requested_symbols(
         if changed_count > 0:
             store.save_text(
                 "universe", json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-                if_match=etag, who=who, root_path=root, market=IN,
+                if_match=etag, who=who, root_path=root, market=db.market,
             )
-        _refresh_membership(db, [row.symbol for row in rows], _load_universe_snapshot(root))
+        _refresh_membership(db, [row.symbol for row in rows], _load_universe_snapshot(root, market=db.market))
         return changed_count, len(rows)
 
 
 def review_requested_symbols(
-    db: Db,
+    db: TrackingTable,
     root: Path,
     rows: List[RequestedSymbol],
     *,
@@ -637,7 +670,7 @@ def review_requested_symbols(
     if status not in {"rejected", "on_hold"}:
         raise ValueError("Unsupported review action.")
     with _MEMBERSHIP_LOCK:
-        snapshot = _load_universe_snapshot(root)
+        snapshot = _load_universe_snapshot(root, market=db.market)
         if not snapshot.exists or not snapshot.valid:
             raise FileNotFoundError("The universe file is unavailable.")
         enabled = [row.symbol for row in rows if row.symbol in snapshot.enabled_symbols]
@@ -654,21 +687,23 @@ def review_requested_symbols(
 router = APIRouter(prefix="/api/tracking", tags=["tracking"])
 
 
-@router.get("/search", dependencies=[Depends(_require_user)])
-async def search_tracking(q: str = Query(..., min_length=1, max_length=MAX_QUERY_LENGTH)) -> List[Dict[str, str]]:
+@router.get("/search", dependencies=[Depends(_require_user), Depends(country)])
+async def search_tracking(
+    q: str = Query(..., min_length=1, max_length=MAX_QUERY_LENGTH), c: Country = Depends(country)
+) -> List[Dict[str, str]]:
     cleaned = q.strip()
     if not cleaned:
         raise HTTPException(status_code=422, detail="Search query must not be empty.")
     try:
-        return await run_in_threadpool(_yahoo_search, cleaned, SEARCH_MAX_RESULTS)
+        return await run_in_threadpool(_search, c.market, cleaned)
     except Exception as exc:
         logger.warning("Yahoo Finance search failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=502, detail="Yahoo Finance search failed. Try again shortly.") from None
 
 
-@router.get("/requests", dependencies=[Depends(_require_user)])
-def list_tracking_requests(request: Request) -> List[Dict[str, Any]]:
-    db = _get_db(request)
+@router.get("/requests", dependencies=[Depends(_require_user), Depends(country)])
+def list_tracking_requests(request: Request, c: Country = Depends(country)) -> List[Dict[str, Any]]:
+    db = c.tracking
     user = request.state.user
     with _MEMBERSHIP_LOCK:
         try:
@@ -679,7 +714,7 @@ def list_tracking_requests(request: Request) -> List[Dict[str, Any]]:
             raise HTTPException(status_code=412, detail=STALE_ACCOUNT_MSG) from None
         if not rows:
             return []
-        snapshot = _load_universe_snapshot(config_root(request))
+        snapshot = _load_universe_snapshot(c.config_root, market=c.market)
         if not snapshot.valid:
             return [_row_out(row) for row in rows]
         resolved = _refresh_membership(db, [row.symbol for row in rows], snapshot)
@@ -691,9 +726,9 @@ def list_tracking_requests(request: Request) -> List[Dict[str, Any]]:
 
 @router.post(
     "/requests",
-    dependencies=[Depends(_require_user), Depends(_require_tracking_write)],
+    dependencies=[Depends(_require_user), Depends(country), Depends(_require_tracking_write)],
 )
-async def create_tracking_request(request: Request) -> JSONResponse:
+async def create_tracking_request(request: Request, c: Country = Depends(country)) -> JSONResponse:
     if _declared_length(request) > MAX_REQUEST_BODY_BYTES:
         raise HTTPException(status_code=413, detail="Request body is too large.")
     chunks: List[bytes] = []
@@ -713,32 +748,33 @@ async def create_tracking_request(request: Request) -> JSONResponse:
         raise HTTPException(status_code=422, detail="Invalid symbol.")
 
     try:
-        quote = await run_in_threadpool(_find_authoritative_quote, symbol)
+        quote = await run_in_threadpool(_find_quote, c.market, symbol)
     except Exception as exc:
         logger.warning("Yahoo Finance validation failed for %s (%s)", symbol, type(exc).__name__)
         raise HTTPException(status_code=502, detail="Yahoo Finance lookup failed. Try again shortly.") from None
 
     if quote is None:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Symbol {symbol} was not found as a stock, ETF, or mutual fund on Yahoo Finance.",
+        found_as = (
+            "a stock, ETF, or mutual fund on Yahoo Finance" if c.market == IN else "a stock or ETF on a US exchange"
         )
+        raise HTTPException(status_code=422, detail=f"Symbol {symbol} was not found as {found_as}.")
 
     try:
-        row, created = await run_in_threadpool(_record_request, request, quote)
+        row, created = await run_in_threadpool(_record_request, c, quote)
     except StaleAccountError:
         raise HTTPException(status_code=412, detail=STALE_ACCOUNT_MSG) from None
     return JSONResponse(_row_out(row), status_code=201 if created else 200)
 
 
-def _record_request(request: Request, quote: Dict[str, str]) -> Tuple[TrackingRequestRow, bool]:
-    db = _get_db(request)
+def _record_request(c: Country, quote: Dict[str, str]) -> Tuple[TrackingRequestRow, bool]:
+    db = c.tracking
     canonical = quote["symbol"]
-    user = request.state.user
+    user = c.request.state.user
     with _MEMBERSHIP_LOCK:
+        c.check_access_again()  # Yahoo may have taken a while
         now_dt = _utc_now()
         now_iso = _iso_seconds(now_dt)
-        snapshot = _load_universe_snapshot(config_root(request))
+        snapshot = _load_universe_snapshot(c.config_root, market=c.market)
         prev = db.get_symbol_tracking_states([canonical]).get(canonical)
         prev_cfg, prev_cfg_at, prev_chk = prev if prev is not None else (None, None, None)
         configured, configured_at = _resolve_symbol_membership(canonical, prev_cfg, prev_cfg_at, prev_chk, snapshot, now_dt)

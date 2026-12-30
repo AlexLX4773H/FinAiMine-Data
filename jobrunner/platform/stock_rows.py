@@ -8,20 +8,22 @@ Numbers are rounded here, at the response boundary; ``jobrunner.platform.calc`` 
 Missing is ``None``, never 0. "Nifty" in names here and in the API means the index of the warehouse's
 market: the Nifty 50, or the S&P 500 for the US.
 
-The snapshot is built once per set of table versions and the stock views once per snapshot,
-universe and spike ratio (``Warehouse.derived`` / ``Warehouse.memo``). Both are shared between
+The snapshot is built once per set of table versions and the stock views once per those versions,
+universe and spike ratio (``Warehouse.derived`` / ``Warehouse.memo``). A memo's token names ``Snapshot.versions``,
+never the snapshot: a token that holds an old snapshot keeps all of its rows in memory. Both are shared between
 requests: nothing here or in a caller may mutate them.
 """
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from functools import partial
+from functools import lru_cache, partial
 from types import MappingProxyType
 
 import numpy as np
 import pandas as pd
 
+from config.markets import Market
 from jobrunner.config import Settings
 from jobrunner.platform.calc import (
     dated,
@@ -130,11 +132,22 @@ def _calendar(features: pd.DataFrame, latest: str | None, index_ticker: str) -> 
     return pd.Index(sorted(sessions), dtype=object)
 
 
+@lru_cache(maxsize=20_000)
+def _day(iso: str) -> date:
+    """One session's date. Every stock has the same ones, so each is parsed once."""
+    return date.fromisoformat(iso)
+
+
 def _on_calendar(frame: pd.DataFrame, column: str, calendar: pd.Index) -> pd.Series:
     """``column`` as a float series on exactly the calendar's dates; NaN where the stock has no value."""
     if frame.empty or column not in frame.columns:
         return pd.Series(np.nan, index=calendar, dtype=float)
-    series = dated(frame, column)
+    days = frame["date"]
+    if days.isna().any():
+        series = dated(frame, column)
+    else:
+        index = pd.Index([_day(day) for day in days.tolist()], dtype=object)
+        series = pd.Series(frame[column].astype(float).to_numpy(), index=index).sort_index()
     return series[~series.index.duplicated(keep="last")].reindex(calendar)
 
 
@@ -158,13 +171,14 @@ def _by_ticker(frame: pd.DataFrame) -> Mapping[str, pd.DataFrame]:
     })
 
 
-@dataclass(frozen=True, eq=False)  # compared by identity: it keys the stock-view memo
+@dataclass(frozen=True, eq=False)
 class Snapshot:
     """Every table read once, with dates normalised; ``as_of`` is the latest session of this same snapshot.
 
     Shared between requests: never mutate it or anything it holds.
     """
 
+    versions: tuple  # of SNAPSHOT_TABLES; what memos built from this snapshot put in their token
     as_of: str | None
     calendar: pd.Index
     nifty: pd.Series
@@ -188,12 +202,12 @@ def _up_to(frame: pd.DataFrame, latest: str | None) -> pd.DataFrame:
 def load_snapshot(wh: Warehouse) -> Snapshot:
     """Build once per set of Delta versions, using a separate projection for the latest session."""
     build = partial(_build_snapshot, index_ticker=wh.market.index_ticker)
-    return wh.derived(SNAPSHOT_TABLES, "snapshot", build, feature_history=True)
+    return wh.derived(SNAPSHOT_TABLES, "snapshot", build, feature_history=True, versioned=True)
 
 
 def _build_snapshot(
     feature_source: FeatureHistory, sentiment: pd.DataFrame, predictions: pd.DataFrame, fundamentals: pd.DataFrame,
-    *, index_ticker: str,
+    *, index_ticker: str, versions: tuple,
 ) -> Snapshot:
     """The snapshot of these tables; ``as_of`` comes from this same snapshot."""
     features = feature_source.rows
@@ -218,6 +232,7 @@ def _build_snapshot(
         latest_rows = {row["ticker"]: row for _, row in current.iterrows()}
     by_ticker = _by_ticker(features)
     return Snapshot(
+        versions=versions,
         as_of=latest,
         calendar=calendar,
         nifty=nifty,
@@ -391,7 +406,7 @@ def _latest_fundamentals(t: Snapshot, ticker: str) -> pd.Series | None:
 
 def _fundamentals(
     t: Snapshot, ticker: str, latest: _Latest,
-    profiles: Mapping[str, pd.DataFrame], results: Mapping[str, pd.DataFrame],
+    profiles: Mapping[str, pd.DataFrame], results: Mapping[str, pd.DataFrame], market: Market,
 ) -> Fundamentals | None:
     return build_fundamentals(
         close=latest.close,
@@ -399,6 +414,7 @@ def _fundamentals(
         yahoo_row=_latest_fundamentals(t, ticker),
         profile_row=latest_profile_row(profiles, ticker),
         results_df=results.get(ticker),
+        market=market,
     )
 
 
@@ -411,14 +427,14 @@ def sector_pes(wh: Warehouse, t: Snapshot, uni: Universe, s: Settings) -> Mappin
         profiles, results = load_profiles_map(wh), load_results_map(wh)
         by_sector: dict[str, list[float]] = {}
         for stock in uni.stocks:
-            f = _fundamentals(t, stock.ticker, _latest(t, stock.ticker, s), profiles, results)
+            f = _fundamentals(t, stock.ticker, _latest(t, stock.ticker, s), profiles, results, wh.market)
             if f is not None and f.sector and f.pe is not None:
                 by_sector.setdefault(f.sector, []).append(f.pe)
         return MappingProxyType({
             sector: float(np.median(pes)) for sector, pes in by_sector.items() if len(pes) >= MIN_SECTOR_COMPANIES
         })
 
-    token = (t, tuple(uni.stocks), wh.versions((PROFILE_SOURCE, RESULTS_SOURCE)))
+    token = (t.versions, tuple(uni.stocks), wh.versions((PROFILE_SOURCE, RESULTS_SOURCE)))
     return wh.memo("sector_pes", token, build)
 
 
@@ -479,15 +495,15 @@ def stock_views(t: Snapshot, uni: Universe, s: Settings, logos: Mapping[str, str
 
 
 def views_for(wh: Warehouse, t: Snapshot, uni: Universe, s: Settings) -> tuple[StockView, ...]:
-    """``stock_views``, memoised per (snapshot, universe, spike ratio, logos). Shared: never mutate a view or its row."""
+    """``stock_views``, memoised per (table versions, universe, spike ratio, logos). Shared: never mutate a view or its row."""
     logos = logos_for(wh)
-    token = (t, tuple(uni.stocks), s.delivery_spike_ratio, tuple(logos.items()))
+    token = (t.versions, tuple(uni.stocks), s.delivery_spike_ratio, tuple(logos.items()))
     return wh.memo("stock_views", token, lambda: stock_views(t, uni, s, logos))
 
 
 def rows_for(wh: Warehouse, t: Snapshot, uni: Universe, s: Settings) -> tuple[list[StockRow], list[float | None]]:
     """One row per enabled stock, sorted by symbol, plus the Nifty's last 30 sessions, from ``t``."""
-    spark = wh.memo("nifty_spark", t, lambda: tuple(round_price(v) for v in spark_30(t.nifty)))
+    spark = wh.memo("nifty_spark", t.versions, lambda: tuple(round_price(v) for v in spark_30(t.nifty)))
     return [v.row for v in views_for(wh, t, uni, s)], list(spark)
 
 
@@ -506,7 +522,7 @@ def map_returns_for(
 ) -> Mapping[str, Mapping[MapRange, float | None]]:
     """Per-ticker timeframe returns for ``t``, memoised once per snapshot. Shared: never mutate."""
     key = tuple(sorted(set(tickers)))
-    return wh.memo("map_returns", (t, key), lambda: _build_map_returns(t, key))
+    return wh.memo("map_returns", (t.versions, key), lambda: _build_map_returns(t, key))
 
 
 def strip_row_predictions(row: StockRow) -> StockRow:
@@ -568,7 +584,7 @@ def build_detail(
     row = latest.row
     change = None if latest.close is None or latest.prev_close is None else latest.close - latest.prev_close
     sentiment_days = _sentiment_days(t, stock.ticker)
-    fundamentals = _fundamentals(t, stock.ticker, latest, load_profiles_map(wh), load_results_map(wh))
+    fundamentals = _fundamentals(t, stock.ticker, latest, load_profiles_map(wh), load_results_map(wh), wh.market)
     # A fund has no earnings of its own, so its "sector" says nothing about its price.
     has_earnings = fundamentals is not None and fundamentals.sector is not None and fundamentals.eps is not None
     sector_pe = sector_pes(wh, t, uni, s).get(fundamentals.sector) if has_earnings else None

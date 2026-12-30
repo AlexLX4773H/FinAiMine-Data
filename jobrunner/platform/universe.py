@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from config.markets import IN
 from jobrunner.platform.warehouse import Warehouse
 
 logger = logging.getLogger(__name__)
@@ -38,9 +39,15 @@ def _stock(ticker: str, name: str | None = None) -> UniverseStock:
 
 
 def load_universe(config_store: Path, wh: Warehouse) -> Universe:
-    """Enabled stocks and funds from universe.json, or whatever the warehouse holds if it is missing."""
+    """Enabled stocks and funds from universe.json, or whatever the warehouse holds if it is missing.
+
+    Without its file the US has no stocks: listing them from its tables would read all of a very large one.
+    """
     path = Path(config_store) / UNIVERSE_FILE
     if not path.is_file():
+        if wh.market != IN:
+            logger.warning("%s not found; no stocks of %s are listed", path, wh.market.label)
+            return Universe(stocks=[], fund_codes=[])
         logger.warning("%s not found; falling back to every ticker and fund in the warehouse", path)
         return _from_warehouse(wh)
 

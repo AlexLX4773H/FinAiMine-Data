@@ -51,6 +51,8 @@ REQUESTABLE_ROLES = ("reader", "writer", "contributor")
 ROLE_LABELS = {
     "viewer": "Viewer", "reader": "Reader", "writer": "Writer", "contributor": "Contributor", "admin": "Admin",
 }
+# Listed one by one, not "writer and above": a role added later sees nothing of the US until it is put here.
+US_ROLES = frozenset({"writer", "contributor", "admin"})
 SESSION_MAX_AGE_S = 7 * 24 * 3600
 _VALID_SCOPES = (SCOPE_WORKSPACE, SCOPE_UI)
 
@@ -74,6 +76,7 @@ REASON_TOO_LONG_MSG = "Use 500 characters or fewer."
 PENDING_EXISTS_MSG = "You already have a pending request."
 STALE_REQUEST_MSG = "This request is no longer pending."
 SIGNUP_FULL_MSG = "Account creation is full for today."
+US_ACCESS_DENIED_MSG = "US stocks are not available to this account."  # the dashboard compares this text
 
 __all__ = [
     "ROLES",
@@ -100,6 +103,7 @@ __all__ = [
     "PENDING_EXISTS_MSG",
     "STALE_REQUEST_MSG",
     "SIGNUP_FULL_MSG",
+    "US_ACCESS_DENIED_MSG",
     "PasswordBusyError",
     "UsernameTakenError",
     "DailySignupLimitError",
@@ -119,6 +123,7 @@ __all__ = [
     "validate_email",
     "validate_reason",
     "sees_predictions",
+    "sees_us",
 ]
 
 
@@ -137,6 +142,11 @@ class CurrentUser:
 def sees_predictions(user: CurrentUser, settings: Settings) -> bool:
     """True when `user` may receive model predictions (always true from reader upwards)."""
     return user.role != "viewer" or settings.viewer_predictions
+
+
+def sees_us(user: CurrentUser) -> bool:
+    """True when `user` may receive anything about US stocks. The only rule for it; there is no setting."""
+    return user.role in US_ROLES
 
 
 def validate_email(raw: Optional[str]) -> Optional[str]:

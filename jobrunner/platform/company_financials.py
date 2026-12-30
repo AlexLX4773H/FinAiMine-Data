@@ -1,4 +1,15 @@
-"""Read-side builders for company fundamentals, shareholding, and financial performance."""
+"""Read-side builders for company fundamentals, shareholding, and financial performance.
+
+India's rules came first; these differ for the US (``market``):
+- Every source label comes from the row it describes. A row without one gets no label, never India's ``NSE``.
+- A company's quarters may end on any day (Apple's end on a Saturday), so four quarters in a row are recognised by
+  their lengths and by each starting where the last one ended, not by month ends.
+- A quarter filed twice with two last days is one quarter.
+- A period worked out from the year and its other quarters (``revision`` "derived") says so.
+- Ownership is a dated pair of percentages, not a quarterly filing, and may pass 100% (lent shares count twice).
+Shares are all share classes together in units of this class, so shares x close and profit / shares hold for the US
+too, as does leaving debt out for banks. There is no face value and, so far, no balance sheet: those stay missing.
+"""
 
 import calendar
 from collections.abc import Mapping
@@ -9,6 +20,7 @@ from typing import Literal, Optional
 
 import pandas as pd
 
+from config.markets import IN, Market
 from jobrunner.platform.calc import num, round_price, round_value
 from jobrunner.platform.schemas import (
     FinancialPerformanceResponse,
@@ -16,6 +28,8 @@ from jobrunner.platform.schemas import (
     Fundamentals,
     ShareholdingQuarter,
     ShareholdingResponse,
+    ShareholdingSnapshot,
+    USShareholdingResponse,
 )
 from jobrunner.platform.universe import Universe, symbol_of
 from jobrunner.platform.warehouse import Warehouse
@@ -25,6 +39,8 @@ RESULTS_SOURCE = "silver_financial_results"
 PROFILE_SOURCE = "silver_company_profile"
 MAX_PERF_QUARTERS = 20
 MAX_PERF_YEARS = 10
+DERIVED = "derived"  # the revision of a period worked out from others, not filed itself
+_SOURCE_LABELS = {"yahoo": "Yahoo Finance", "yfinance": "Yahoo Finance", "sec": "SEC"}
 
 
 def _text(value: object) -> Optional[str]:
@@ -32,6 +48,14 @@ def _text(value: object) -> Optional[str]:
         return None
     s = str(value).strip()
     return s if s else None
+
+
+def _source_label(row: Optional[pd.Series], market: Market, india: str) -> Optional[str]:
+    """Whom to credit for a figure from this row: always the same for India, the row's own source elsewhere."""
+    if market == IN:
+        return india
+    source = _text(row.get("source")) if row is not None else None
+    return None if source is None else _SOURCE_LABELS.get(source.lower(), source)
 
 
 def _iso_date(value: object) -> Optional[date]:
@@ -128,12 +152,29 @@ def _is_bank_profile(profile_row: Optional[pd.Series]) -> bool:
     return False
 
 
+def _one_row_per_quarter(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop an older filing of a period with the same first day but another last day."""
+    if df.empty or "period_start" not in df.columns:
+        return df
+    # _latest_revisions left the rows oldest filing first.
+    again = df.duplicated(["period_start", "period_type", "consolidated"], keep="last") & df["period_start"].notna()
+    return df[~again].reset_index(drop=True)
+
+
+def _results(raw: pd.DataFrame, market: Market) -> pd.DataFrame:
+    latest = _latest_revisions(raw, ("period_end", "period_type", "consolidated"))
+    return latest if market == IN else _one_row_per_quarter(latest)
+
+
 def _is_month_end(d: date) -> bool:
     return d.day == calendar.monthrange(d.year, d.month)[1]
 
 
-def _consecutive_quarters(quarters_desc: pd.DataFrame) -> Optional[pd.DataFrame]:
-    """Return the newest 4 consecutive same-scope quarters (descending) without gaps or overlaps."""
+def _consecutive_quarters(quarters_desc: pd.DataFrame, *, month_ends: bool = True) -> Optional[pd.DataFrame]:
+    """Return the newest 4 consecutive same-scope quarters (descending) without gaps or overlaps.
+
+    ``month_ends`` also wants every quarter to end with a month, three months after the one before it.
+    """
     if quarters_desc.empty or len(quarters_desc) < 4:
         return None
     top4 = quarters_desc.head(4).copy()
@@ -152,7 +193,7 @@ def _consecutive_quarters(quarters_desc: pd.DataFrame) -> Optional[pd.DataFrame]
         end_d = end_dates[i]
         start_d = start_dates[i]
         assert end_d is not None
-        if not _is_month_end(end_d):
+        if month_ends and not _is_month_end(end_d):
             return None
         if start_d is not None:
             span = (end_d - start_d).days + 1
@@ -164,7 +205,7 @@ def _consecutive_quarters(quarters_desc: pd.DataFrame) -> Optional[pd.DataFrame]
         assert curr_end is not None and prev_end is not None
         months_diff = (curr_end.year - prev_end.year) * 12 + (curr_end.month - prev_end.month)
         gap = (curr_end - prev_end).days
-        if months_diff != 3 or not (75 <= gap <= 110):
+        if (month_ends and months_diff != 3) or not (75 <= gap <= 110):
             return None
         curr_start = start_dates[i]
         if curr_start is not None:
@@ -178,6 +219,7 @@ def _build_period_series(
     scoped: pd.DataFrame,
     period_type: Literal["quarter", "year"],
     max_rows: int,
+    market: Market,
 ) -> list[FinancialPeriod]:
     if scoped.empty or "period_type" not in scoped.columns or "period_end" not in scoped.columns:
         return []
@@ -228,7 +270,8 @@ def _build_period_series(
                 profit_change=prof_chg,
                 profit_change_pct=prof_pct,
                 comparison_end=prior_end,
-                source=_text(row.get("source")) or "NSE",
+                source=(_text(row.get("source")) or "NSE") if market == IN else _source_label(row, market, "") or "Unknown",
+                derived=True if market != IN and _text(row.get("revision")) == DERIVED else None,
             )
         )
     return periods[-max_rows:]
@@ -240,13 +283,15 @@ def build_shareholding(
     symbol: str,
     *,
     limit: int = 20,
-) -> Optional[ShareholdingResponse]:
+) -> Optional[ShareholdingResponse | USShareholdingResponse]:
     wanted = symbol_of(symbol.strip().upper())
     stock = next((s for s in uni.stocks if s.symbol == wanted), None)
     if stock is None:
         return None
     sh_map = load_shareholding_map(wh)
     raw = sh_map.get(stock.ticker, pd.DataFrame())
+    if wh.market != IN:
+        return _snapshots(stock.symbol, raw, wh.market, limit)
     latest = _latest_revisions(raw, ("quarter_end",))
     if latest.empty:
         return ShareholdingResponse(symbol=stock.symbol, source=SHAREHOLDING_SOURCE, quarters=[])
@@ -271,6 +316,27 @@ def build_shareholding(
     return ShareholdingResponse(symbol=stock.symbol, source=SHAREHOLDING_SOURCE, quarters=quarters)
 
 
+def _snapshots(symbol: str, raw: pd.DataFrame, market: Market, limit: int) -> USShareholdingResponse:
+    """Yahoo's ownership percentages by the day they were read, newest first, exactly as reported."""
+    if raw.empty or "as_of_date" not in raw.columns:
+        return USShareholdingResponse(symbol=symbol, source=SHAREHOLDING_SOURCE, snapshots=[])
+    rows = raw.dropna(subset=["as_of_date"]).sort_values("as_of_date", ascending=False).drop_duplicates("as_of_date")
+    rows = rows.head(limit)
+    source = _source_label(rows.iloc[0], market, "") if len(rows) else None
+    return USShareholdingResponse(
+        symbol=symbol,
+        source=source or SHAREHOLDING_SOURCE,
+        snapshots=[
+            ShareholdingSnapshot(
+                as_of=str(row["as_of_date"])[:10],
+                insiders_pct=round_value(num(row.get("insiders_pct"))),
+                institutions_pct=round_value(num(row.get("institutions_pct"))),
+            )
+            for _, row in rows.iterrows()
+        ],
+    )
+
+
 def build_financial_performance(
     wh: Warehouse,
     uni: Universe,
@@ -282,7 +348,7 @@ def build_financial_performance(
         return None
     res_map = load_results_map(wh)
     raw = res_map.get(stock.ticker, pd.DataFrame())
-    valid = _latest_revisions(raw, ("period_end", "period_type", "consolidated"))
+    valid = _results(raw, wh.market)
     scope, available = _select_scope(valid)
     if scope is None:
         return FinancialPerformanceResponse(
@@ -294,13 +360,14 @@ def build_financial_performance(
             years=[],
         )
     scoped = _scope_frame(valid, scope)
+    filer = None if wh.market == IN else _source_label(scoped.iloc[-1], wh.market, "")
     return FinancialPerformanceResponse(
         symbol=stock.symbol,
-        source=RESULTS_SOURCE,
+        source=filer or RESULTS_SOURCE,
         scope=scope,
         available_scopes=available,
-        quarters=_build_period_series(scoped, "quarter", MAX_PERF_QUARTERS),
-        years=_build_period_series(scoped, "year", MAX_PERF_YEARS),
+        quarters=_build_period_series(scoped, "quarter", MAX_PERF_QUARTERS, wh.market),
+        years=_build_period_series(scoped, "year", MAX_PERF_YEARS, wh.market),
     )
 
 
@@ -311,21 +378,26 @@ def build_fundamentals(
     yahoo_row: Optional[pd.Series],
     profile_row: Optional[pd.Series],
     results_df: Optional[pd.DataFrame],
+    market: Market = IN,
 ) -> Optional[Fundamentals]:
-    """Build extended Fundamentals combining NSE profile/results with Yahoo fallbacks."""
+    """Build extended Fundamentals combining the filed profile/results with Yahoo fallbacks.
+
+    ``metric_sources`` names whom each figure comes from. A US figure whose row names no source is left out of it.
+    """
     has_yahoo = yahoo_row is not None and not yahoo_row.empty
     has_profile = profile_row is not None and not profile_row.empty
-    res_valid = _latest_revisions(
-        results_df if results_df is not None else pd.DataFrame(),
-        ("period_end", "period_type", "consolidated"),
-    )
+    res_valid = _results(results_df if results_df is not None else pd.DataFrame(), market)
     has_results = not res_valid.empty
     if not (has_yahoo or has_profile or has_results):
         return None
 
-    metric_sources: dict[str, str] = {}
+    metric_sources: dict[str, Optional[str]] = {}
     scope, _ = _select_scope(res_valid) if has_results else (None, [])
     scoped = _scope_frame(res_valid, scope) if scope is not None else pd.DataFrame()
+
+    filed_by = _source_label(scoped.iloc[-1] if len(scoped) else None, market, "NSE")
+    profile_by = _source_label(profile_row if has_profile else None, market, "NSE")
+    yahoo_by = _source_label(yahoo_row if has_yahoo else None, market, "Yahoo")
 
     # TTM calculations from 4 consecutive quarters.
     ttm_end: Optional[str] = None
@@ -333,17 +405,17 @@ def build_fundamentals(
     ttm_income: Optional[float] = None
     if not scoped.empty and "period_type" in scoped.columns:
         q_df = scoped[scoped["period_type"] == "quarter"].sort_values("period_end", ascending=False)
-        top4 = _consecutive_quarters(q_df)
+        top4 = _consecutive_quarters(q_df, month_ends=market == IN)
         if top4 is not None:
             profits = [num(v) for v in top4["profit"]] if "profit" in top4.columns else []
             if len(profits) == 4 and all(p is not None for p in profits):
                 ttm_profit = sum(p for p in profits if p is not None)
                 ttm_end = _text(top4.iloc[0].get("period_end"))
-                metric_sources["net_income"] = "NSE"
+                metric_sources["net_income"] = filed_by
             incomes = [num(v) for v in top4["total_income"]] if "total_income" in top4.columns else []
             if len(incomes) == 4 and all(inc is not None for inc in incomes):
                 ttm_income = sum(inc for inc in incomes if inc is not None)
-                metric_sources["revenue"] = "NSE"
+                metric_sources["revenue"] = filed_by
 
     # Latest balance sheet row (prefer most recent row with equity or owners_equity).
     balance_as_of: Optional[str] = None
@@ -372,37 +444,37 @@ def build_fundamentals(
     if issued_shares is not None and issued_shares <= 0:
         issued_shares = None
     if issued_shares is not None:
-        metric_sources["issued_shares"] = "NSE"
+        metric_sources["issued_shares"] = profile_by
 
     face_value = num(profile_row.get("face_value")) if has_profile else None
     if face_value is not None and face_value > 0:
-        metric_sources["face_value"] = "NSE"
+        metric_sources["face_value"] = profile_by
     elif filing_face_value is not None:
         face_value = filing_face_value
-        metric_sources["face_value"] = "NSE"
+        metric_sources["face_value"] = filed_by
     else:
         face_value = None
 
-    # Market cap: close * issued_shares, then NSE market_cap, then Yahoo market_cap.
+    # Market cap: close * issued_shares, then the profile's market_cap, then Yahoo market_cap.
     market_cap: Optional[float] = None
     if close is not None and close > 0 and issued_shares is not None:
         market_cap = close * issued_shares
         metric_sources["market_cap"] = "calculated"
     elif has_profile and num(profile_row.get("market_cap")) is not None:
         market_cap = num(profile_row.get("market_cap"))
-        metric_sources["market_cap"] = "NSE"
+        metric_sources["market_cap"] = profile_by
     elif has_yahoo and num(yahoo_row.get("market_cap")) is not None:
         market_cap = num(yahoo_row.get("market_cap"))
-        metric_sources["market_cap"] = "Yahoo"
+        metric_sources["market_cap"] = yahoo_by
 
     # EPS TTM: TTM profit / current issued shares, else Yahoo fallback.
     eps: Optional[float] = None
     if ttm_profit is not None and issued_shares is not None:
         eps = ttm_profit / issued_shares
-        metric_sources["eps"] = "NSE"
+        metric_sources["eps"] = filed_by
     elif has_yahoo and num(yahoo_row.get("eps")) is not None:
         eps = num(yahoo_row.get("eps"))
-        metric_sources["eps"] = "Yahoo"
+        metric_sources["eps"] = yahoo_by
 
     # P/E TTM: close / positive EPS, else positive Yahoo P/E only when EPS is unknown or positive.
     pe: Optional[float] = None
@@ -415,14 +487,14 @@ def build_fundamentals(
         y_pe = num(yahoo_row.get("pe_ratio"))
         if y_pe is not None and y_pe > 0:
             pe = y_pe
-            metric_sources["pe"] = "Yahoo"
+            metric_sources["pe"] = yahoo_by
 
     # Book value: latest positive owners_equity (or equity) / current issued shares.
     book_value: Optional[float] = None
     bv_equity = latest_owners_equity if (latest_owners_equity is not None and latest_owners_equity > 0) else latest_equity
     if bv_equity is not None and bv_equity > 0 and issued_shares is not None:
         book_value = bv_equity / issued_shares
-        metric_sources["book_value"] = "NSE"
+        metric_sources["book_value"] = filed_by
 
     # P/B: close / positive book_value, else Yahoo P/B.
     pb: Optional[float] = None
@@ -431,46 +503,46 @@ def build_fundamentals(
         metric_sources["pb"] = "calculated"
     elif has_yahoo and num(yahoo_row.get("pb_ratio")) is not None:
         pb = num(yahoo_row.get("pb_ratio"))
-        metric_sources["pb"] = "Yahoo"
+        metric_sources["pb"] = yahoo_by
 
     # ROE: 100 * TTM total profit / latest positive equity.
     roe_pct: Optional[float] = None
     roe_equity = latest_equity if (latest_equity is not None and latest_equity > 0) else latest_owners_equity
     if ttm_profit is not None and roe_equity is not None and roe_equity > 0:
         roe_pct = (ttm_profit / roe_equity) * 100.0
-        metric_sources["roe_pct"] = "NSE"
+        metric_sources["roe_pct"] = filed_by
 
-    # Debt to equity: omitted for banks (deposits are not debt); otherwise Yahoo first, then NSE total_debt.
+    # Debt to equity: omitted for banks (deposits are not debt); otherwise Yahoo first, then the filed total_debt.
     debt_to_equity: Optional[float] = None
     if not _is_bank_profile(profile_row):
         y_de = num(yahoo_row.get("debt_to_equity")) if has_yahoo else None
         if y_de is not None:
             debt_to_equity = y_de / 100.0
-            metric_sources["debt_to_equity"] = "Yahoo"
+            metric_sources["debt_to_equity"] = yahoo_by
         elif latest_debt is not None and latest_equity is not None and latest_equity > 0:
             debt_to_equity = latest_debt / latest_equity
-            metric_sources["debt_to_equity"] = "NSE"
+            metric_sources["debt_to_equity"] = filed_by
 
     # Revenue and net income.
     revenue = ttm_income if ttm_income is not None else (num(yahoo_row.get("revenue")) if has_yahoo else None)
     if revenue is not None and "revenue" not in metric_sources:
-        metric_sources["revenue"] = "Yahoo"
+        metric_sources["revenue"] = yahoo_by
     net_income = ttm_profit if ttm_profit is not None else (num(yahoo_row.get("net_income")) if has_yahoo else None)
     if net_income is not None and "net_income" not in metric_sources:
-        metric_sources["net_income"] = "Yahoo"
+        metric_sources["net_income"] = yahoo_by
 
     # Profit margin %.
     profit_margin_pct: Optional[float] = None
     if ttm_profit is not None and ttm_income is not None and ttm_income > 0:
         profit_margin_pct = (ttm_profit / ttm_income) * 100.0
-        metric_sources["profit_margin_pct"] = "NSE"
+        metric_sources["profit_margin_pct"] = filed_by
     elif has_yahoo and num(yahoo_row.get("profit_margin")) is not None:
         profit_margin_pct = num(yahoo_row.get("profit_margin"))
-        metric_sources["profit_margin_pct"] = "Yahoo"
+        metric_sources["profit_margin_pct"] = yahoo_by
 
     dividend_yield_pct = num(yahoo_row.get("dividend_yield")) if has_yahoo else None
     if dividend_yield_pct is not None:
-        metric_sources["dividend_yield_pct"] = "Yahoo"
+        metric_sources["dividend_yield_pct"] = yahoo_by
 
     period = ttm_end or balance_as_of or (_text(yahoo_row.get("period")) if has_yahoo else None)
 
@@ -496,5 +568,5 @@ def build_fundamentals(
         book_value=round_value(book_value),
         face_value=round_value(face_value),
         issued_shares=round_price(issued_shares),
-        metric_sources=metric_sources,
+        metric_sources={name: by for name, by in metric_sources.items() if by is not None},
     )

@@ -41,6 +41,10 @@ class StockGBForecaster(Forecaster):
         "plus quarterly promoter, DII and FII shareholding for 3M to 1Y. "
         "Needs at least 250 labelled past rows for a stock."
     )
+    description_abroad = (
+        "Fits one small model per stock using its own past prices and whole-market moves. "
+        "Needs at least 250 labelled past rows for a stock."
+    )
 
     def __init__(self, random_state: int = 42, min_train_rows: int = MIN_STOCK_TRAIN_ROWS) -> None:
         self.random_state = random_state

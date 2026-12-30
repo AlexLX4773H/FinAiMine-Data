@@ -7,6 +7,13 @@
 {% block content %}
 <div class="page-head">
   <h1>Tracking requests</h1>
+  {% if countries %}
+  <nav class="tabs" aria-label="Country">
+    {% for item in countries %}
+    <a class="tab{{ ' active' if item.active }}" href="{{ item.href }}"{% if item.active %} aria-current="page"{% endif %}>{{ item.label }}{% if item.pending %} ({{ item.pending }}<span class="sr-only"> pending</span>){% endif %}</a>
+    {% endfor %}
+  </nav>
+  {% endif %}
   {% if universe_available and status_counts %}
   <ul class="tracking-counts" aria-label="Tracking request counts by status">
     {% for item in status_counts %}
@@ -15,17 +22,17 @@
   </ul>
   {% endif %}
   <p class="muted">Symbols requested from the dashboard. Enabled symbols are included the next time the relevant ingestion job runs with the default universe.
-    <a href="/sql?q=SELECT%20*%20FROM%20operations.tracking_requests%20ORDER%20BY%20requested_at%20DESC">View operations.tracking_requests in SQL</a>
+    {% if is_india %}<a href="/sql?q=SELECT%20*%20FROM%20operations.tracking_requests%20ORDER%20BY%20requested_at%20DESC">View operations.tracking_requests in SQL</a>{% endif %}
   </p>
 </div>
 {% if notice %}<div class="notice" role="status">{{ notice }}</div>{% endif %}
 {% if problem %}<div class="alert" role="alert">{{ problem }}</div>{% endif %}
 {% if not universe_available %}
-  <div class="alert" role="alert">The ingestion universe is unavailable. <a href="/config?tab=universe">Review the Universe config</a> to enable requests or update review status.</div>
+  <div class="alert" role="alert">The ingestion universe is unavailable. {% if is_india %}<a href="/config?tab=universe">Review the Universe config</a>{% else %}Review us/universe.json in the config folder{% endif %} to enable requests or update review status.</div>
 {% endif %}
 {% if rows %}
 {% if can('contributor') %}
-<form id="tracking-bulk-form" class="card tracking-bulk" method="post" action="/tracking-requests/bulk"
+<form id="tracking-bulk-form" class="card tracking-bulk" method="post" action="/tracking-requests/bulk{{ market_query }}"
       role="region" aria-label="Bulk actions for selected requests"
       data-universe-available="{{ 'true' if universe_available else 'false' }}">
   <input type="hidden" name="csrf_token" value="{{ csrf }}">
@@ -102,7 +109,7 @@
         {% if can('contributor') %}
         <td class="tracking-action">
           {% if universe_available and not configured %}
-            <form method="post" action="/tracking-requests/{{ row.symbol | urlencode }}/enable">
+            <form method="post" action="/tracking-requests/{{ row.symbol | urlencode }}/enable{{ market_query }}">
               <input type="hidden" name="csrf_token" value="{{ csrf }}">
               {% if row.type == 'MUTUALFUND' and not fund_code %}
                 <label for="amfi-{{ loop.index }}">AMFI scheme code</label>

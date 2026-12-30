@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from config import store as config_store
 from config.markets import IN
 from jobrunner.auth import check_expected_user, make_platform_need, origin_allowed
+from jobrunner.country import india_only
 from jobrunner.platform.fund_calculator import (
     CalculatorBadRequest,
     CalculatorRateLimited,
@@ -72,8 +73,8 @@ def register_fund_calculator(app: FastAPI, web: Web) -> None:
         app.state.fund_calculator_service = FundCalculatorService()
 
     platform_need = make_platform_need(web.users)
-    signed_in = platform_need("viewer")
-    json_write = [*platform_need("viewer"), Depends(_require_json_write)]
+    signed_in = [*platform_need("viewer"), Depends(india_only)]
+    json_write = [*signed_in, Depends(_require_json_write)]
 
     @app.get(
         "/api/funds/calculator/search",

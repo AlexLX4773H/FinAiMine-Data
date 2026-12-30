@@ -116,6 +116,7 @@ class Me(_Contract):
     predictions: bool
     workspace_url: str | None = None
     account_id: str
+    us_access: bool  # may ask for US stocks (market=us)
 
 
 RequestStatus = Literal["pending", "approved", "rejected", "withdrawn", "cancelled"]
@@ -332,6 +333,18 @@ class ShareholdingResponse(_Contract):
     quarters: list[ShareholdingQuarter]
 
 
+class ShareholdingSnapshot(_Contract):
+    as_of: str
+    insiders_pct: float | None
+    institutions_pct: float | None  # may pass 100: lent shares count for both holders
+
+
+class USShareholdingResponse(_Contract):
+    symbol: str
+    source: str
+    snapshots: list[ShareholdingSnapshot]  # newest first
+
+
 class FinancialPeriod(_Contract):
     period_start: str | None
     period_end: str
@@ -344,6 +357,8 @@ class FinancialPeriod(_Contract):
     profit_change_pct: float | None
     comparison_end: str | None
     source: str
+    # US only: worked out from the year and its other quarters. Left out of the answer, not null, when it isn't.
+    derived: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class FinancialPerformanceResponse(_Contract):
@@ -484,7 +499,7 @@ class StockPredictionsResponse(_Contract):
     guesses: list[StockGuessItem]
 
 
-# ---- GET /api/stocks/{symbol}/history, GET /api/index/nifty50/history ------------------
+# ---- GET /api/stocks/{symbol}/history, GET /api/index/{nifty50,sp500}/history ------------------
 
 
 class HistoryBar(_Contract):

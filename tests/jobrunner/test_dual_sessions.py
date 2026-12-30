@@ -141,7 +141,7 @@ def test_two_different_users_coexist_in_same_cookie_jar(dual_app):
     assert "samesite=strict" in set_cookie_header
 
     # Workspace endpoints see ONLY alice (and never emit a UI cookie).
-    assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader"}
+    assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader", "us_access": False}
     assert "alice · Reader" in client.get("/").text
     assert "Switch account" in client.get("/").text
     assert "Switch account" in client.get("/account").text
@@ -157,15 +157,15 @@ def test_two_different_users_coexist_in_same_cookie_jar(dual_app):
     # UI endpoints and UI-scoped platform APIs see ONLY bob.
     ui_who = client.get("/ui/whoami")
     assert ui_who.status_code == 200
-    assert ui_who.json() == {"user": "bob", "role": "writer", "predictions": True}
+    assert ui_who.json() == {"user": "bob", "role": "writer", "predictions": True, "us_access": True}
     assert ui_who.headers.get("cache-control") == "private, no-store"
     bob_id = dual_app.state.db.get_user("bob").account_id
     alice_id = dual_app.state.db.get_user("alice").account_id
-    assert client.get("/api/me", headers=UI_HDR).json() == {"username": "bob", "role": "writer", "predictions": True, "workspace_url": "/workspace/", "account_id": bob_id}
+    assert client.get("/api/me", headers=UI_HDR).json() == {"username": "bob", "role": "writer", "predictions": True, "workspace_url": "/workspace/", "account_id": bob_id, "us_access": True}
     # Cross-origin UI origin without scope header also selects UI cookie only.
-    assert client.get("/api/me", headers={"Origin": UI_ORIGIN}).json() == {"username": "bob", "role": "writer", "predictions": True, "workspace_url": "/", "account_id": bob_id}
+    assert client.get("/api/me", headers={"Origin": UI_ORIGIN}).json() == {"username": "bob", "role": "writer", "predictions": True, "workspace_url": "/", "account_id": bob_id, "us_access": True}
     # Direct workspace scope selects alice.
-    assert client.get("/api/me", headers=WS_HDR).json() == {"username": "alice", "role": "reader", "predictions": True, "workspace_url": "/", "account_id": alice_id}
+    assert client.get("/api/me", headers=WS_HDR).json() == {"username": "alice", "role": "reader", "predictions": True, "workspace_url": "/", "account_id": alice_id, "us_access": False}
 
     # Watchlists remain completely isolated between alice (workspace) and bob (UI) in the same cookie jar.
     assert client.put(
@@ -212,7 +212,7 @@ def test_independent_logout_preserves_other_app_session(dual_app):
     assert client.get("/api/me", headers=UI_HDR).status_code == 401
     assert client.get("/api/me", headers={"Origin": UI_ORIGIN}).status_code == 401
     # Workspace alice is completely untouched.
-    assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader"}
+    assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader", "us_access": False}
     assert client.get("/").status_code == 200
 
     # Log bob back in to UI, then log alice out of workspace: bob stays signed in to UI.
@@ -221,9 +221,9 @@ def test_independent_logout_preserves_other_app_session(dual_app):
     out_ws = client.post("/logout", data={"csrf_token": ws_csrf}, follow_redirects=False)
     assert out_ws.status_code == 303 and out_ws.headers["location"] == "/login"
     assert client.get("/api/whoami").status_code == 401
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True, "us_access": True}
     bob_id = dual_app.state.db.get_user("bob").account_id
-    assert client.get("/api/me", headers=UI_HDR).json() == {"username": "bob", "role": "writer", "predictions": True, "workspace_url": "/workspace/", "account_id": bob_id}
+    assert client.get("/api/me", headers=UI_HDR).json() == {"username": "bob", "role": "writer", "predictions": True, "workspace_url": "/workspace/", "account_id": bob_id, "us_access": True}
 
 
 def test_cross_cookie_replay_tampered_scope_and_invalid_scope_header_fail_closed(dual_app, dual_settings):
@@ -267,7 +267,7 @@ def test_legacy_workspace_session_without_scope_is_preserved_for_workspace_only(
 
     client = TestClient(dual_app)
     client.cookies.set(WORKSPACE_SESSION_COOKIE, legacy_cookie)
-    assert client.get("/api/whoami").json() == {"user": "admin", "role": "admin"}
+    assert client.get("/api/whoami").json() == {"user": "admin", "role": "admin", "us_access": True}
     assert client.get("/").status_code == 200
     assert client.get("/ui/whoami").status_code == 401
     assert client.get("/api/me", headers=UI_HDR).status_code == 401
@@ -284,7 +284,7 @@ def test_failed_and_throttled_switch_keeps_original_session_and_cancel_returns(d
     assert "bob" in ui_sw.text
     assert f'href="{LAN_ORIGIN}/funds"' in ui_sw.text
     assert "Cancel" in ui_sw.text
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True, "us_access": True}
 
     # Failed UI switch keeps bob signed in and does not echo password.
     bad_pw = "wrong-secret-password-99"
@@ -292,8 +292,8 @@ def test_failed_and_throttled_switch_keeps_original_session_and_cancel_returns(d
     assert failed_ui.status_code == 401
     assert bad_pw not in failed_ui.text
     assert "bob" in failed_ui.text
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
-    assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader"}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True, "us_access": True}
+    assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader", "us_access": False}
 
     # Workspace switch page rejects open redirects and keeps alice on failed switch.
     ws_sw = client.get("/switch-account", params={"next": "http://evil.example/"})
@@ -307,8 +307,8 @@ def test_failed_and_throttled_switch_keeps_original_session_and_cancel_returns(d
     )
     assert ws_fail.status_code == 401
     assert bad_pw not in ws_fail.text
-    assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader"}
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
+    assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader", "us_access": False}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True, "us_access": True}
 
     # Shared login rate limiter throttles after 5 total failures across UI + workspace switches.
     for _ in range(3):
@@ -324,8 +324,8 @@ def test_failed_and_throttled_switch_keeps_original_session_and_cancel_returns(d
     )
     assert throttled.status_code == 429
     # Both original sessions remain intact when throttled.
-    assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader"}
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
+    assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader", "us_access": False}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True, "us_access": True}
 
 
 def test_successful_independent_switches_and_multitab_csrf_and_expected_user_guards(dual_app):
@@ -342,8 +342,8 @@ def test_successful_independent_switches_and_multitab_csrf_and_expected_user_gua
     _, ui_switch_ok = _login_ui(client, "bob", BOB_PASSWORD, next_url=f"{UI_ORIGIN}/markets", switch=True)
     assert ui_switch_ok.status_code == 303
     assert ui_switch_ok.headers["location"] == f"{UI_ORIGIN}/markets"
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
-    assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader"}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True, "us_access": True}
+    assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader", "us_access": False}
 
     # Stale Tab A UI logout/login carrying alice's old CSRF token is rejected with 403 and preserves bob.
     stale_out = client.post(
@@ -360,7 +360,7 @@ def test_successful_independent_switches_and_multitab_csrf_and_expected_user_gua
     )
     assert stale_in.status_code == 403
     assert "bob" in stale_in.text
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True, "us_access": True}
 
     # Stale Tab A workspace CSRF cannot be used on UI endpoints (and vice versa).
     bob_ui_csrf = client.get("/ui/csrf", headers={**UI_HDR, "Origin": UI_ORIGIN}).json()["csrf_token"]
@@ -394,7 +394,7 @@ def test_successful_independent_switches_and_multitab_csrf_and_expected_user_gua
         },
     )
     assert mismatch_logout.status_code == 412
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True, "us_access": True}
 
     # Foreign Origin rejected on /ui/csrf and /ui/logout.
     assert client.get("/ui/csrf", headers={**UI_HDR, "Origin": "http://evil.example"}).status_code == 403
@@ -412,8 +412,8 @@ def test_successful_independent_switches_and_multitab_csrf_and_expected_user_gua
     )
     assert ws_ok.status_code == 303
     assert ws_ok.headers["location"] == "/runs?status=FAILED"
-    assert client.get("/api/whoami").json() == {"user": "admin", "role": "admin"}
-    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True}
+    assert client.get("/api/whoami").json() == {"user": "admin", "role": "admin", "us_access": True}
+    assert client.get("/ui/whoami").json() == {"user": "bob", "role": "writer", "predictions": True, "us_access": True}
 
 
 def test_unchanged_get_requests_never_emit_set_cookie_to_prevent_tab_clobber(dual_app):
@@ -441,7 +441,7 @@ def test_unchanged_get_requests_never_emit_set_cookie_to_prevent_tab_clobber(dua
         assert r.status_code == 401
         assert "set-cookie" not in r.headers
     # Disabling bob does not affect alice's workspace session.
-    assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader"}
+    assert client.get("/api/whoami").json() == {"user": "alice", "role": "reader", "us_access": False}
 
 
 def test_proxied_workspace_uses_workspace_home_and_keeps_direct_root_and_validated_returns(dual_app):

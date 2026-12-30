@@ -56,6 +56,11 @@ def iso_dates(frame: pd.DataFrame, columns: tuple[str, ...] = ("date",)) -> pd.D
     return frame.assign(**{c: p.dt.strftime("%Y-%m-%d") for c, p in parsed.items()})
 
 
+def _until(s: pd.Series, cutoff: date) -> pd.Series:
+    """The part of a date-ordered series up to ``cutoff``, found without comparing every date."""
+    return s.iloc[:s.index.searchsorted(cutoff, side="right")] if s.index.is_monotonic_increasing else s[s.index <= cutoff]
+
+
 def _window_ends(s: pd.Series, days: int, months: int) -> tuple[float, float] | None:
     """(start, end) values for the window ending at the series' last point, or None."""
     if s.empty:
@@ -65,7 +70,7 @@ def _window_ends(s: pd.Series, days: int, months: int) -> tuple[float, float] | 
         return None
     last: date = s.index[-1]
     cutoff = (pd.Timestamp(last) - pd.DateOffset(days=days, months=months)).date()
-    before = s[s.index <= cutoff].dropna()
+    before = _until(s, cutoff).dropna()
     if before.empty:
         return None
     start = num(before.iloc[-1])
@@ -159,7 +164,7 @@ def _cutoff_return_pct(
     slack_days: int = 0,
 ) -> float | None:
     """Return from the last known value on or before ``cutoff`` to ``end``."""
-    before = known[known.index <= cutoff]
+    before = _until(known, cutoff)
     if not before.empty:
         base_date: date = before.index[-1]
         if (cutoff - base_date).days > max_base_age_days:

@@ -59,6 +59,8 @@ def load_settings(monkeypatch, tmp_path):
 def _isolated_config_store(monkeypatch, tmp_path):
     """Every test gets its own empty config store (NEW_PLAN_06), so no test seeds the repo's config_store/."""
     monkeypatch.setattr(config.settings, "TRACKING_REQUESTS_PATH", tmp_path / "wh/operations/tracking_requests")
+    monkeypatch.setattr(config.settings, "tracking_requests_path",
+                        lambda market: tmp_path / "wh" / f"{market.db_prefix}operations" / "tracking_requests")
     monkeypatch.setattr(config.settings, "CONFIG_STORE_PATH", tmp_path / "config_store")
 
 

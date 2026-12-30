@@ -492,7 +492,7 @@ def test_internal_ai_and_jupyter_lookups_stay_internal_in_strict_mode(
                 assert ui_in.status_code == 303
                 ui_who = await c.get("/ui/whoami")
                 assert ui_who.status_code == 200
-                assert ui_who.json() == {"user": "reader1", "role": "reader", "predictions": True}
+                assert ui_who.json() == {"user": "reader1", "role": "reader", "predictions": True, "us_access": False}
 
                 # JupyterLab lookup against /api/whoami over plain HTTP (no Data-host contributor floor).
                 ws_page = await c.get("/login")
@@ -503,7 +503,7 @@ def test_internal_ai_and_jupyter_lookups_stay_internal_in_strict_mode(
                     follow_redirects=False,
                 )
                 assert ws_in.status_code == 303
-                assert (await c.get("/api/whoami")).json() == {"user": "reader1", "role": "reader"}
+                assert (await c.get("/api/whoami")).json() == {"user": "reader1", "role": "reader", "us_access": False}
 
                 sw_page = await c.get("/switch-account")
                 assert (await c.post(
@@ -511,7 +511,7 @@ def test_internal_ai_and_jupyter_lookups_stay_internal_in_strict_mode(
                     data={"username": "contrib1", "password": "contrib-password-1", "csrf_token": _csrf(sw_page.text)},
                     follow_redirects=False,
                 )).status_code == 303
-                assert (await c.get("/api/whoami")).json() == {"user": "contrib1", "role": "contributor"}
+                assert (await c.get("/api/whoami")).json() == {"user": "contrib1", "role": "contributor", "us_access": True}
 
     asyncio.run(run())
 

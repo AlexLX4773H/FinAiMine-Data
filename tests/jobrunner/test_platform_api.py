@@ -255,20 +255,20 @@ def test_me_returns_local_user_and_role_with_no_store(platform_app):
     alice = _login_client(platform_app, "alice", "alice-password-1")
     r = alice.get("/api/me")
     assert r.status_code == 200
-    assert r.json() == {"username": "alice", "role": "reader", "predictions": True, "workspace_url": "/", "account_id": alice_rec.account_id}
+    assert r.json() == {"username": "alice", "role": "reader", "predictions": True, "workspace_url": "/", "account_id": alice_rec.account_id, "us_access": False}
     assert r.headers.get("cache-control") == "private, no-store"
 
     admin = _login_client(platform_app)
-    assert admin.get("/api/me").json() == {"username": "admin", "role": "admin", "predictions": True, "workspace_url": "/", "account_id": "env-admin"}
+    assert admin.get("/api/me").json() == {"username": "admin", "role": "admin", "predictions": True, "workspace_url": "/", "account_id": "env-admin", "us_access": True}
 
     val_rec = platform_app.state.users.create("val", "viewer", "val-password-123")
     val = _login_ui_client(platform_app, "val", "val-password-123")
     ui_headers = {"X-FinAiMine-Session-Scope": "ui"}
     me_v = val.get("/api/me", headers=ui_headers)
     assert me_v.status_code == 200
-    assert me_v.json() == {"username": "val", "role": "viewer", "predictions": False, "workspace_url": None, "account_id": val_rec.account_id}
+    assert me_v.json() == {"username": "val", "role": "viewer", "predictions": False, "workspace_url": None, "account_id": val_rec.account_id, "us_access": False}
     assert me_v.headers.get("cache-control") == "private, no-store"
-    assert val.get("/ui/whoami").json() == {"user": "val", "role": "viewer", "predictions": False}
+    assert val.get("/ui/whoami").json() == {"user": "val", "role": "viewer", "predictions": False, "us_access": False}
 
 
 FORBIDDEN_PREDICTION_TOKENS = ("predicted_return_pct", "implied_close", "beats_baseline", "gold_predictions")
@@ -350,8 +350,8 @@ def test_viewer_predictions_setting_true_allows_viewer(
     val_rec = app.state.users.create("val", "viewer", "val-password-123")
     viewer = _login_ui_client(app, "val", "val-password-123")
     ui_headers = {"X-FinAiMine-Session-Scope": "ui"}
-    assert viewer.get("/ui/whoami").json() == {"user": "val", "role": "viewer", "predictions": True}
-    assert viewer.get("/api/me", headers=ui_headers).json() == {"username": "val", "role": "viewer", "predictions": True, "workspace_url": None, "account_id": val_rec.account_id}
+    assert viewer.get("/ui/whoami").json() == {"user": "val", "role": "viewer", "predictions": True, "us_access": False}
+    assert viewer.get("/api/me", headers=ui_headers).json() == {"username": "val", "role": "viewer", "predictions": True, "workspace_url": None, "account_id": val_rec.account_id, "us_access": False}
     overview = viewer.get("/api/market/overview", headers=ui_headers).json()
     assert "gold_predictions" in overview["source"] and overview["model"] is not None
     detail = viewer.get("/api/stocks/RELIANCE", headers=ui_headers).json()

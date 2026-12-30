@@ -28,6 +28,7 @@ class ModelInfo:
     version: str
     description: str
     active: bool
+    description_abroad: str | None = None  # for a country other than India, where the description differs
 
 
 def active_models() -> list[ModelInfo]:
@@ -39,6 +40,7 @@ def active_models() -> list[ModelInfo]:
             version=cls.version,
             description=cls.description,
             active=True,
+            description_abroad=cls.description_abroad,
         )
         for cls in FORECASTERS
     ]

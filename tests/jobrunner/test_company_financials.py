@@ -243,8 +243,8 @@ def test_sector_pe_is_the_middle_of_profitable_tracked_companies(tmp_path, monke
     monkeypatch.setattr(stock_rows, "_latest", lambda t, ticker, s: None)
     monkeypatch.setattr(
         stock_rows, "_fundamentals",
-        lambda t, ticker, latest, profiles, results: SimpleNamespace(sector=figures[ticker][0], pe=figures[ticker][1]),
+        lambda t, ticker, latest, profiles, results, market: SimpleNamespace(sector=figures[ticker][0], pe=figures[ticker][1]),
     )
     uni = SimpleNamespace(stocks=[SimpleNamespace(ticker=ticker) for ticker in figures])
     # The loss-making company is left out, and two banks are too few to describe their sector.
-    assert dict(stock_rows.sector_pes(Warehouse(tmp_path), "snapshot", uni, None)) == {"IT": 14.0}
+    assert dict(stock_rows.sector_pes(Warehouse(tmp_path), SimpleNamespace(versions=()), uni, None)) == {"IT": 14.0}
