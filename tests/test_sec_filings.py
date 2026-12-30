@@ -184,8 +184,8 @@ def test_parse_results_jpm_ignores_proxy_and_subtracts_like_for_like():
     assert fy["revenue"] == 182447000000
     assert fy["profit"] == 57048000000  # DEF 14A rounded 57000000000 must be ignored
     assert fy["published_at"] == "2026-02-13"
-    # Accession number starts with 0001628280, not JPM's CIK 0000019617.
-    assert fy["source_url"] == "https://www.sec.gov/Archives/edgar/data/1628280/000162828026008131/"
+    # The folder is JPMorgan's; the accession number starts with its filing agent's number.
+    assert fy["source_url"] == "https://www.sec.gov/Archives/edgar/data/19617/000162828026008131/"
 
     q4 = _row(df, ticker="JPM", period_end="2025-12-31", period_type="quarter")
     assert q4["revenue"] == 45798000000
@@ -318,6 +318,52 @@ def test_parse_results_restatement_replaces_row_and_keeps_first_published_date()
     assert df2.iloc[0]["revenue"] == 1050
     assert df2.iloc[0]["published_at"] == "2026-02-01"
     assert df2.iloc[0]["revision"] == "10-K/A"
+
+
+def _usd_facts(entries: list[tuple], tag: str = "Revenues") -> dict[str, Any]:
+    return {"cik": 1, "facts": {"us-gaap": {tag: {"units": {"USD": [
+        {"start": start, "end": end, "val": val, "form": form, "filed": filed, "accn": f"0000000001-{filed[2:4]}-{n:06d}"}
+        for n, (start, end, val, form, filed) in enumerate(entries, start=1)
+    ]}}}}}
+
+
+def test_derived_q4_uses_figures_as_first_reported():
+    first = [
+        ("2025-01-01", "2025-09-30", 700, "10-Q", "2025-11-01"),
+        ("2025-01-01", "2025-12-31", 1000, "10-K", "2026-02-01"),
+    ]
+    nine_months_restated = ("2025-01-01", "2025-09-30", 400, "10-Q", "2026-11-01")
+    year_restated = ("2025-01-01", "2025-12-31", 600, "10-K", "2027-02-01")
+    # Restating only one of the two must not mix old and new figures.
+    for extra in ([], [nine_months_restated], [year_restated], [nine_months_restated, year_restated]):
+        q4 = _row(parse_results(_usd_facts(first + extra), "RST"), ticker="RST", period_end="2025-12-31",
+                  period_type="quarter")
+        assert q4["revenue"] == 300, extra
+        assert q4["published_at"] == "2026-02-01"
+
+    # Nine months known only from a later filing can't be matched to the year as first reported.
+    df = parse_results(_usd_facts([first[1], nine_months_restated]), "RST")
+    assert list(df["period_type"]) == ["year"]
+
+
+def test_two_start_dates_for_one_period_give_one_row():
+    # Berkshire's 10-Q for September 2013 has a start date two days early; the 10-K has the right one.
+    df = parse_results(_usd_facts([
+        ("2013-06-29", "2013-09-30", 46541, "10-Q", "2013-11-01"),
+        ("2013-07-01", "2013-09-30", 46541, "10-K", "2014-03-03"),
+    ]), "BRK-B")
+    q = _row(df, ticker="BRK-B", period_end="2013-09-30", period_type="quarter")
+    assert q["period_start"] == "2013-07-01"
+    assert q["published_at"] == "2013-11-01"
+
+
+def test_main_lets_a_pipeline_continue_when_the_sec_refuses(monkeypatch, caplog):
+    def refuse(**_kwargs):
+        raise SecCircuitOpen("SEC returned HTTP 403; stopping SEC requests for this run")
+
+    monkeypatch.setattr(sec_ingest, "run_ingest_sec_filings", refuse)
+    sec_ingest.main([])
+    assert "HTTP 403" in caplog.text
 
 
 def test_parse_results_accepts_transition_forms():

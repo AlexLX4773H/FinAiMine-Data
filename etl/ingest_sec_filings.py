@@ -91,15 +91,18 @@ def _normalize_accn(accn: Optional[str]) -> str:
     return str(accn or "").strip().replace("-", "")
 
 
-def _filing_folder_url(accn: Optional[str]) -> Optional[str]:
-    """Build the SEC folder URL from the accession number itself (never the company's CIK)."""
+def _filing_folder_url(accn: Optional[str], cik: Optional[str]) -> Optional[str]:
+    """The filing's folder: the company's CIK, then the accession number as filed.
+
+    An accession number often starts with a filing agent's number, which has no folder of its own.
+    """
     raw = str(accn or "").strip()
     if not raw:
         return None
     parts = raw.split("-")
     if len(parts) != 3 or not all(p.isdigit() for p in parts):
         return None
-    cik_dir = str(int(parts[0]))
+    cik_dir = str(int(cik or parts[0]))
     return f"https://www.sec.gov/Archives/edgar/data/{cik_dir}/{''.join(parts)}/"
 
 
@@ -159,8 +162,24 @@ def _collect_tag_periods(us_gaap: Mapping[str, Any], tag: str) -> dict[tuple[str
             "accn": latest["accn"],
             "latest_filed": latest["filed"] or None,
             "published_at": first_filed,
+            "history": items,
         }
     return out
+
+
+def _as_first_reported(
+    year: Optional[Mapping[str, Any]],
+    nine_months: Optional[Mapping[str, Any]],
+) -> Optional[tuple[float, float]]:
+    """The year in its first filing and the nine months as known then.
+
+    A company can restate one long before the other, and mixing the two gives a wrong fourth quarter.
+    """
+    if year is None or nine_months is None:
+        return None
+    first = year["history"][0]
+    known = [item for item in nine_months["history"] if item["filed"] <= first["filed"]]
+    return (first["val"], known[-1]["val"]) if known else None
 
 
 def _make_result_row(
@@ -213,6 +232,7 @@ def _missing_result_row(
     *,
     ticker: str,
     filing: Mapping[str, Any],
+    cik: str,
     run_id: str,
     ingested_at: str,
 ) -> dict[str, Any]:
@@ -223,7 +243,7 @@ def _missing_result_row(
         "published_at": filing.get("filing_date"),
         "revision": filing.get("form") or "10-Q",
         "source": "SEC",
-        "source_url": _filing_folder_url(filing["accn"]),
+        "source_url": _filing_folder_url(filing["accn"], cik),
         "_run_id": run_id,
         "_ingested_at": ingested_at,
         "period_start": None,
@@ -250,6 +270,7 @@ def _missing_result_row(
 def _combine_meta(
     rev_entry: Optional[Mapping[str, Any]],
     prof_entry: Optional[Mapping[str, Any]],
+    cik: Optional[str],
 ) -> tuple[Optional[str], Optional[str], str]:
     entries = [e for e in (rev_entry, prof_entry) if e is not None]
     pub_dates = [e["published_at"] for e in entries if e.get("published_at")]
@@ -258,7 +279,7 @@ def _combine_meta(
         entries,
         key=lambda e: (e.get("latest_filed") or "", e.get("accn") or ""),
     )
-    return published_at, _filing_folder_url(latest.get("accn")), latest["form"]
+    return published_at, _filing_folder_url(latest.get("accn"), cik), latest["form"]
 
 
 def parse_results(
@@ -274,6 +295,7 @@ def parse_results(
     us_gaap = (facts.get("facts") or {}).get("us-gaap") if isinstance(facts, Mapping) else None
     if not isinstance(us_gaap, Mapping):
         return results_frame([])
+    cik = _pad_cik(facts.get("cik"))
 
     rev_data = {tag: _collect_tag_periods(us_gaap, tag) for tag in REVENUE_TAGS}
     prof_data = _collect_tag_periods(us_gaap, PROFIT_TAG)
@@ -294,7 +316,7 @@ def parse_results(
     for kind, start_d, end_d in sorted(direct_keys):
         rev_entry = next((rev_data[tag][(kind, start_d, end_d)] for tag in REVENUE_TAGS if (kind, start_d, end_d) in rev_data[tag]), None)
         prof_entry = prof_data.get((kind, start_d, end_d))
-        published_at, source_url, form = _combine_meta(rev_entry, prof_entry)
+        published_at, source_url, form = _combine_meta(rev_entry, prof_entry, cik)
         rows.append(_make_result_row(
             ticker=clean_ticker,
             period_start=start_d,
@@ -338,17 +360,21 @@ def parse_results(
 
         q4_rev: Optional[float] = None
         for tag in REVENUE_TAGS:
-            y_entry = rev_data[tag].get(("year", start_d, year_end))
-            nm_entry = rev_data[tag].get(("nine_months", start_d, nm_end))
-            if y_entry is not None and nm_entry is not None:
-                q4_rev = y_entry["val"] - nm_entry["val"]
+            pair = _as_first_reported(
+                rev_data[tag].get(("year", start_d, year_end)),
+                rev_data[tag].get(("nine_months", start_d, nm_end)),
+            )
+            if pair is not None:
+                q4_rev = pair[0] - pair[1]
                 break
 
         q4_prof: Optional[float] = None
-        y_prof = prof_data.get(("year", start_d, year_end))
-        nm_prof = prof_data.get(("nine_months", start_d, nm_end))
-        if y_prof is not None and nm_prof is not None:
-            q4_prof = y_prof["val"] - nm_prof["val"]
+        prof_pair = _as_first_reported(
+            prof_data.get(("year", start_d, year_end)),
+            prof_data.get(("nine_months", start_d, nm_end)),
+        )
+        if prof_pair is not None:
+            q4_prof = prof_pair[0] - prof_pair[1]
 
         if q4_rev is None and q4_prof is None:
             continue
@@ -367,7 +393,21 @@ def parse_results(
             ingested_at=stamp,
         ))
 
-    return results_frame(rows)
+    return results_frame(_one_row_per_period(rows))
+
+
+def _one_row_per_period(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Filings sometimes give one period two start dates; keep the fuller row, then the later start."""
+    best: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        other = best.get(row["filing_id"])
+        if other is None:
+            best[row["filing_id"]] = row
+            continue
+        kept = max(other, row, key=lambda r: (r["coverage"] == "complete", r["period_start"]))
+        published = [r["published_at"] for r in (other, row) if r["published_at"]]
+        best[row["filing_id"]] = {**kept, "published_at": min(published) if published else None}
+    return list(best.values())
 
 
 def _newest_filing(subs: Mapping[str, Any]) -> Optional[dict[str, str]]:
@@ -591,6 +631,7 @@ def run_ingest_sec_filings(
                         ticker_rows.append(_missing_result_row(
                             ticker=ticker,
                             filing=newest,
+                            cik=cik,
                             run_id=rid,
                             ingested_at=ingested_at,
                         ))
@@ -621,7 +662,11 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser.add_argument("--tickers", help="Comma-separated list of tickers (e.g. AAPL,MSFT)")
     args = parser.parse_args(argv)
     tickers = [t.strip().upper() for t in args.tickers.split(",") if t.strip()] if args.tickers else None
-    run_ingest_sec_filings(tickers=tickers)
+    try:
+        run_ingest_sec_filings(tickers=tickers)
+    except SecCircuitOpen as exc:
+        # The run state already says it failed. A non-zero exit would skip the rest of the daily pipeline.
+        logger.warning("SEC filings ingest stopped early: %s", exc)
 
 
 if __name__ == "__main__":
