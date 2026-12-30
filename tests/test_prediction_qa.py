@@ -58,6 +58,13 @@ def test_qa_skips_missing_sector_gb_without_profiles(qa_warehouse):
     assert issues == []
 
 
+def test_qa_accepts_a_fall_so_small_that_it_is_stored_as_zero(qa_warehouse):
+    g = _fresh_guesses()
+    g.loc[0, ["predicted_return", "direction"]] = [-0.0, "DOWN"]
+    write_delta_table(g, qa_warehouse["gold_prediction_guesses"])
+    assert not any("direction disagrees" in i for i in qa.run_qa(expect_predictions=True))
+
+
 def test_qa_flags_duplicates_bad_direction_stale_version_and_multi_counted_slots(qa_warehouse):
     g = _fresh_guesses()
     # Duplicate guess_id + direction mismatch + stale version on pooled-gb/1D

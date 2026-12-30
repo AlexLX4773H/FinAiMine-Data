@@ -12,6 +12,7 @@ import pytest
 
 from config import settings, spark_config, store
 from config.markets import IN, US
+from config.spark_config import read_delta_table
 from config.store import KeyRange, SourceState
 from etl import ingest_intraday, ingest_prices, run_state
 
@@ -466,30 +467,192 @@ def test_us_second_run_asks_only_for_last_days(us_env, monkeypatch, upserts):
     assert calls == [(["^GSPC", "AAPL", "BRK-B"], "2026-12-24", "2026-12-30")]
 
 
-@pytest.mark.parametrize("action", [("Dividends", 0.26), ("Stock Splits", 1.281), ("Stock Splits", 2.0)])
-def test_us_new_dividend_or_split_loads_that_stocks_history_again(us_env, monkeypatch, upserts, action):
-    """Yahoo rescales all earlier prices, so the rows before the short window would stay on the old scale."""
-    covered = date(2015, 6, 1)  # older than today's ten years: those rows must be rescaled too
-    known = {t: KeyRange(covered_from=covered, last_date=date(2026, 12, 28)) for t in ("AAPL", "GE", "^GSPC")}
-    store.save_state("prices", SourceState(source="prices", keys=known))
-    calls = []
+class ScaledYahoo:
+    """Answers like Yahoo: after an event every earlier price is on the new scale. Real close: 80 (old scale 100)."""
 
-    def fake_download(tickers, period=None, start=None, end=None, **kw):
-        calls.append((list(tickers), start, end))
-        frame = _make_yf_frame(list(tickers), [pd.Timestamp(start), pd.Timestamp("2026-12-28")])
-        if "GE" in tickers:
-            frame.loc[pd.Timestamp("2026-12-28"), ("GE", action[0])] = action[1]
+    def __init__(self, monkeypatch, sessions, event, *, first=None):
+        self.sessions = [pd.Timestamp(d) for d in sessions]
+        self.event, self.first = event, first or {}
+        self.happened = False
+        self.calls = []
+        self.omit = {}  # ticker -> days left out of the answer, or "all"
+        self.refuse_full = False
+        monkeypatch.setattr(ingest_prices.yf, "download", self)
+
+    def __call__(self, tickers, period=None, start=None, end=None, **kw):
+        tickers = list(tickers)
+        self.calls.append((tickers, period or start))
+        if self.refuse_full and start is not None and start < "2026-01-01":
+            raise RuntimeError("Too Many Requests")
+        now = self.sessions if self.happened else [d for d in self.sessions if d < pd.Timestamp(self.event)]
+        days = now[-int(period[:-1]):] if period else [d for d in now if pd.Timestamp(start) <= d < pd.Timestamp(end)]
+        frame = _make_yf_frame(tickers, days)
+        for t in tickers:
+            if t != "GE":
+                continue
+            prices = ["Open", "High", "Low", "Close", "Adj Close"]
+            if self.happened:
+                frame.loc[:, [(t, f) for f in prices]] = 80.0
+                if pd.Timestamp(self.event) in frame.index:
+                    frame.loc[pd.Timestamp(self.event), (t, "Stock Splits")] = 1.25
+            gone = self.omit.get(t, [])
+            frame.loc[frame.index if gone == "all" else frame.index.isin(pd.DatetimeIndex(gone)),
+                      [(t, f) for f in FIELDS]] = np.nan
         return frame
 
-    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
-    ingest_prices.run_ingest_prices(tickers=["AAPL", "GE", "^GSPC"], run_id="r-act", sleep_fn=lambda _: None)
 
-    assert calls == [
-        (["^GSPC", "AAPL", "GE"], "2026-12-23", "2026-12-30"),
-        (["GE"], "2015-06-01", "2026-12-30"),
-    ]
-    assert [sorted(set(u["df"]["ticker"])) for u in upserts] == [["AAPL", "GE", "^GSPC"], ["GE"]]
-    assert store.load_state("prices").keys == known
+def _closes(ticker="GE"):
+    df = read_delta_table(ingest_prices.TABLE_PATHS["bronze_prices"])
+    return df[df["ticker"] == ticker].set_index("date")["close"].sort_index()
+
+
+SESSIONS = [d.date().isoformat() for d in pd.bdate_range("2026-10-01", "2026-12-29") if d.date() != date(2026, 12, 25)]
+EVENT = "2026-12-28"
+
+
+def _loaded_before_the_event(monkeypatch, *, event=EVENT, stop="2026-12-24", first="2014-03-03"):
+    yahoo = ScaledYahoo(monkeypatch, [first, *SESSIONS], event)
+    everything = yahoo.sessions
+    yahoo.sessions = [d for d in everything if d <= pd.Timestamp(stop)]
+    ingest_prices.run_ingest_prices(tickers=["GE", "PFE", "^GSPC"], run_id="r-0", sleep_fn=lambda _: None,
+                                    period="99d")
+    assert set(_closes()) == {100.0}
+    yahoo.sessions, yahoo.happened = everything, True
+    yahoo.calls.clear()
+    return yahoo
+
+
+def _run(run_id, **kw):
+    ingest_prices.run_ingest_prices(tickers=["GE", "PFE", "^GSPC"], run_id=run_id, sleep_fn=lambda _: None, **kw)
+
+
+def test_us_an_event_loads_that_stocks_history_again(us_env, monkeypatch):
+    """Yahoo rescales all earlier prices, so rows before the short window would stay on the old scale."""
+    yahoo = _loaded_before_the_event(monkeypatch)
+    _run("r-1")
+    assert yahoo.calls == [(["^GSPC", "GE", "PFE"], "2026-12-19"), (["GE"], "2014-03-03")]  # older than ten years too
+    assert set(_closes()) == {80.0} and len(_closes()) == len(yahoo.sessions)
+    assert set(_closes("PFE")) == {100.0}
+    assert store.load_state("prices").keys["GE"] == KeyRange(covered_from=date(2014, 3, 3), last_date=TODAY)
+
+
+@pytest.mark.parametrize("event", [("Dividends", 0.26), ("Stock Splits", 1.281), ("Stock Splits", 2.0)])
+def test_us_dividends_and_splits_are_events(event):
+    frame = _make_yf_frame(["GE"], [pd.Timestamp("2026-12-24"), pd.Timestamp(EVENT)])
+    frame.loc[pd.Timestamp(EVENT), ("GE", event[0])] = event[1]
+    assert ingest_prices._last_actions(ingest_prices._parse_yf_prices(frame, ["GE"])) == {"GE": EVENT}
+
+
+@pytest.mark.parametrize("trouble", ["refused", "missing", "half", "cut off"])
+def test_us_a_failed_reload_changes_nothing_and_is_tried_again(us_env, monkeypatch, caplog, trouble):
+    """However many runs fail, and long after the event left the usual five days, no two scales ever mix."""
+    yahoo = _loaded_before_the_event(monkeypatch, event="2026-12-03", stop="2026-12-02")
+    before = _closes()
+    full = yahoo.__call__
+
+    def broken(tickers, period=None, start=None, end=None, **kw):
+        reload = start is not None and start < "2026-01-01"
+        yahoo.refuse_full = trouble == "refused"
+        yahoo.omit = {"GE": {"missing": "all", "half": SESSIONS[5:25], "cut off": SESSIONS[30:]}.get(trouble, [])} if reload else {}
+        return full(tickers, period, start, end, **kw)
+
+    monkeypatch.setattr(ingest_prices.yf, "download", broken)
+    for n in range(2):
+        with caplog.at_level(logging.WARNING):
+            _run(f"r-{n}")
+        pd.testing.assert_series_equal(_closes(), before)
+        assert store.load_state("prices").keys["GE"].last_date == date(2026, 12, 2)
+        assert _closes("PFE").index.max() == TODAY.isoformat()
+        assert "keep their old prices until their full history arrives: GE" in caplog.text
+
+    yahoo.refuse_full, yahoo.omit = False, {}
+    monkeypatch.setattr(ingest_prices.yf, "download", full)
+    _run("r-ok")
+    assert set(_closes()) == {80.0} and len(_closes()) == len(yahoo.sessions)
+
+
+def test_us_a_day_yahoo_no_longer_has_is_cleared_not_kept_on_the_old_scale(us_env, monkeypatch):
+    yahoo = _loaded_before_the_event(monkeypatch)
+    yahoo.omit = {"GE": [SESSIONS[20]]}
+    _run("r-1")
+    closes = _closes()
+    assert pd.isna(closes[SESSIONS[20]]) and set(closes.dropna()) == {80.0}
+    yahoo.calls.clear()
+    _run("r-2")  # the cleared day doesn't hold the stock back again
+    assert set(_closes().dropna()) == {80.0}
+
+
+def test_us_a_short_period_reloads_too(us_env, monkeypatch):
+    yahoo = _loaded_before_the_event(monkeypatch)
+    _run("r-p", period="3d")
+    assert set(_closes()) == {80.0} and yahoo.calls[-1] == (["GE"], "2014-03-03")
+
+
+def test_us_older_years_wait_for_the_reload_too(us_env, monkeypatch):
+    """The ten years reach further back than what is loaded, in the same run as the event, and the reload fails."""
+    yahoo = _loaded_before_the_event(monkeypatch, first="2026-09-30")
+    yahoo.sessions.insert(0, pd.Timestamp("2018-01-02"))
+    plain = yahoo.__call__
+
+    def broken(tickers, period=None, start=None, end=None, **kw):
+        yahoo.omit = {"GE": "all"} if list(tickers) == ["GE"] else {}
+        return plain(tickers, period, start, end, **kw)
+
+    monkeypatch.setattr(ingest_prices.yf, "download", broken)
+    _run("r-1")
+    assert set(_closes()) == {100.0} and "2018-01-02" not in _closes() and "2018-01-02" in _closes("PFE")
+    monkeypatch.setattr(ingest_prices.yf, "download", plain)
+    yahoo.omit = {}
+    _run("r-2")
+    assert set(_closes()) == {80.0} and "2018-01-02" in _closes()
+
+
+def test_us_a_reset_stock_reloads_from_its_oldest_row(us_env, monkeypatch):
+    yahoo = _loaded_before_the_event(monkeypatch)
+    state = store.load_state("prices")
+    del state.keys["GE"]
+    store.save_state("prices", state)
+    _run("r-1")
+    assert set(_closes()) == {80.0} and yahoo.calls[-1] == (["GE"], "2014-03-03")
+
+
+def test_us_a_period_that_leaves_a_hole_does_not_move_the_last_day(us_env, monkeypatch):
+    yahoo = _loaded_before_the_event(monkeypatch, stop="2026-12-08")
+    yahoo.happened, yahoo.event = False, "2027-01-04"
+    _run("r-p", period="3d")
+    assert store.load_state("prices").keys["PFE"].last_date == date(2026, 12, 8)
+    _run("r-1")
+    assert len(_closes("PFE")) == len(yahoo.sessions)
+
+
+def test_us_an_event_without_a_price_does_not_erase_the_stored_price(us_env, monkeypatch):
+    yahoo = _loaded_before_the_event(monkeypatch)
+    yahoo.happened, yahoo.event = False, "2027-01-04"
+    plain = yahoo.__call__
+
+    def with_bare_dividend(tickers, *args, **kw):
+        frame = plain(tickers, *args, **kw)
+        if ("GE", "Close") in frame.columns and pd.Timestamp("2026-12-24") in frame.index:
+            frame.loc[pd.Timestamp("2026-12-24"), [("GE", f) for f in FIELDS]] = np.nan
+            frame.loc[pd.Timestamp("2026-12-24"), ("GE", "Dividends")] = 0.3
+        return frame
+
+    monkeypatch.setattr(ingest_prices.yf, "download", with_bare_dividend)
+    _run("r-1")
+    assert _closes()["2026-12-24"] == 100.0
+
+
+def test_us_rows_outside_the_window_are_ignored():
+    rows = pd.DataFrame({"ticker": "GE", "date": ["2016-01-04", "2026-12-28", "2027-01-04"], "close": 1.0})
+    window = run_state.Window(date(2026, 12, 23), TODAY, ("GE",))
+    assert list(ingest_prices._within(rows, window, TODAY)["date"]) == ["2026-12-28"]
+    assert list(ingest_prices._within(rows, None, TODAY)["date"]) == ["2016-01-04", "2026-12-28"]
+
+
+def test_an_answer_that_names_no_ticker_is_not_given_to_all():
+    flat = _make_yf_frame(["GE"], [pd.Timestamp("2026-12-28")])["GE"]
+    assert ingest_prices._parse_yf_prices(flat, ["GE", "PFE"]).empty
+    assert list(ingest_prices._parse_yf_prices(flat, ["GE"])["ticker"]) == ["GE"]
 
 
 def test_us_full_history_is_not_loaded_twice(us_env, monkeypatch, upserts):
@@ -507,49 +670,14 @@ def test_us_full_history_is_not_loaded_twice(us_env, monkeypatch, upserts):
     assert calls == [["AAPL", "GE"]]
 
 
-def test_us_action_on_an_unfinished_day_still_reloads(load_settings, tmp_path, monkeypatch, upserts):
+def test_us_action_on_an_unfinished_day_still_reloads(load_settings, tmp_path, monkeypatch):
     """During the session Yahoo has already rescaled the earlier days, though today's row is dropped."""
     noon = datetime.combine(TODAY, time(12, 0), tzinfo=US.tz).astimezone(timezone.utc)
     _configure_market(load_settings, tmp_path, monkeypatch, "US", noon)
-    known = KeyRange(covered_from=date(2016, 12, 29), last_date=date(2026, 12, 28))
-    store.save_state("prices", SourceState(source="prices", keys={"GE": known}))
-    calls = []
-
-    def fake_download(tickers, period=None, start=None, end=None, **kw):
-        calls.append(start)
-        frame = _make_yf_frame(list(tickers), [pd.Timestamp(start), pd.Timestamp(TODAY)])
-        frame.loc[pd.Timestamp(TODAY), ("GE", "Stock Splits")] = 1.281
-        return frame
-
-    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
-    ingest_prices.run_ingest_prices(tickers=["GE"], run_id="r-noon", sleep_fn=lambda _: None)
-    assert calls == ["2026-12-23", "2016-12-29"]
-    assert all(TODAY.isoformat() not in set(u["df"]["date"]) for u in upserts)
-
-
-def test_us_refused_reload_keeps_the_new_prices_and_stops(us_env, monkeypatch, upserts, caplog):
-    class YFRateLimitError(Exception):
-        pass
-
-    known = {t: KeyRange(covered_from=date(2016, 12, 29), last_date=date(2026, 12, 28)) for t in ("GE", "PFE")}
-    store.save_state("prices", SourceState(source="prices", keys=known))
-
-    def fake_download(tickers, period=None, start=None, end=None, **kw):
-        if start == "2016-12-29":
-            raise YFRateLimitError("Too Many Requests")
-        frame = _make_yf_frame(list(tickers), [pd.Timestamp(start), pd.Timestamp("2026-12-29")])
-        for t in tickers:
-            frame.loc[pd.Timestamp("2026-12-29"), (t, "Dividends")] = 0.26
-        return frame
-
-    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
-    with caplog.at_level(logging.WARNING):
-        ingest_prices.run_ingest_prices(tickers=["GE", "PFE"], run_id="r-ref", sleep_fn=lambda _: None)
-    assert len(upserts) == 1
-    st = store.load_state("prices")
-    assert {k.last_date for k in st.keys.values()} == {TODAY}
-    assert st.last_attempt.no_data == []
-    assert "2 ticker(s) left for the next run" in caplog.text
+    yahoo = _loaded_before_the_event(monkeypatch, event=TODAY.isoformat(), stop="2026-12-28")
+    _run("r-noon")
+    assert yahoo.calls[-1] == (["GE"], "2014-03-03")
+    assert set(_closes()) == {80.0} and _closes().index.max() == "2026-12-28"
 
 
 def test_us_period_and_backfill_are_batched(us_env, monkeypatch, upserts):
@@ -600,7 +728,7 @@ def test_us_tickers_without_data_do_not_stop_the_others(us_env, monkeypatch, ups
     monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
     df = ingest_prices.run_ingest_prices(tickers=dead + live, run_id="r-dead", sleep_fn=sleeps.append)
 
-    assert set(asked[0]) <= set(dead)  # the dead ones were indeed first
+    assert "^GSPC" in asked[0] and set(asked[1]) <= set(dead)  # the index first, then the oldest window
     assert set(df["ticker"]) == set(live)
     assert set(sleeps) == {1.0}  # no waiting: Yahoo answered for the index
     st = store.load_state("prices")

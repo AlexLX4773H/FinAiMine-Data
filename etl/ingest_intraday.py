@@ -248,6 +248,16 @@ def _filter_to_missing(
     return df.loc[keep].reset_index(drop=True)
 
 
+def _index_answers(fetch: Callable[[Sequence[str], date, date], Optional[pd.DataFrame]], market: Market,
+                   batch: IntradayBatch) -> bool:
+    """Whether Yahoo has rows for the index now. A probe that fails is a no: what was loaded so far must be saved."""
+    try:
+        return not _is_empty(fetch((market.index_ticker,), batch.start, batch.end))
+    except Exception as exc:
+        logger.warning("The index check failed too (%s).", type(exc).__name__)
+        return False
+
+
 def run_ingest_intraday(
     tickers: Optional[List[str]] = None,
     run_id: Optional[str] = None,
@@ -339,7 +349,7 @@ def run_ingest_intraday(
                     if len(batch.tickers) > 1 and _is_empty(raw):
                         # Dead tickers share the oldest window, so stopping here would block everyone else.
                         # India keeps its behaviour: every empty batch counts as a refusal.
-                        if market == IN or _is_empty(fetch((market.index_ticker,), batch.start, batch.end)):
+                        if market == IN or not _index_answers(fetch, market, batch):
                             raise EmptyDownload("rate limit suspected: no rows for any ticker in the batch")
                         logger.warning("No intraday rows for any of %d ticker(s), though Yahoo is answering: %s",
                                        len(batch.tickers), ", ".join(batch.tickers))

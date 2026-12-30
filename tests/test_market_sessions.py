@@ -218,6 +218,24 @@ def test_intraday_tickers_without_data_do_not_stop_the_others_in_the_us(job, mar
         assert store.load_state("intraday").last_attempt.no_data == ["GONE1", "GONE2"]
 
 
+def test_us_intraday_keeps_what_it_loaded_when_the_index_check_fails(job):
+    paths = job(US)
+    monday = date(2026, 12, 28)
+    write_prices(paths["bronze_prices"], [(US.index_ticker, d.isoformat(), 6900.0, 0.0) for d in (monday, WINTER)])
+    first = [f"T{i:02d}" for i in range(ingest_intraday.MAX_BATCH_TICKERS)]
+
+    def fetch(tickers, start, end):
+        if tuple(tickers) == (US.index_ticker,):
+            raise TimeoutError("read timed out")
+        if tickers[0] != "T00":
+            return pd.DataFrame()
+        return pd.concat({t: yahoo([local(US, WINTER, 15, 25)]) for t in tickers}, axis=1)
+
+    result = ingest_intraday.run_ingest_intraday([*first, "Z1", "Z2"], "r1", fetcher=fetch, sleep_fn=lambda _: None,
+                                                 pause_s=0, now_fn=lambda: local(US, WINTER, 20, 0))
+    assert len(result) and store.load_state("intraday").keys
+
+
 @pytest.mark.parametrize("now, stored", [
     (utc(2026, 12, 29, 21, 10), ["2026-12-28"]), (utc(2026, 12, 29, 21, 16), ["2026-12-28", "2026-12-29"]),
 ])

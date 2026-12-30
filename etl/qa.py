@@ -59,6 +59,26 @@ def _issues_prices(df: pd.DataFrame, layer: str) -> List[str]:
     return issues
 
 
+def _issues_session_gaps(df: pd.DataFrame, layer: str, index_ticker: str) -> List[str]:
+    """Stocks without a row on a session between their own first and last one. The loader asks for old days only
+    once, so a hole in Yahoo's answer would otherwise stay unnoticed."""
+    if df.empty:
+        return []
+    days = df.loc[df["close"].notna(), ["ticker", "date"]].astype(str)
+    sessions = np.sort(days.loc[days["ticker"] == index_ticker, "date"].unique())
+    on_calendar = days[(days["ticker"] != index_ticker) & days["date"].isin(sessions)]
+    if on_calendar.empty:
+        return []
+    spans = on_calendar.groupby("ticker")["date"].agg(["min", "max", "nunique"])
+    expected = np.searchsorted(sessions, spans["max"]) - np.searchsorted(sessions, spans["min"]) + 1
+    gaps = (expected - spans["nunique"]).loc[lambda n: n > 0].sort_values(ascending=False, kind="stable")
+    if gaps.empty:
+        return []
+    more = f" and {len(gaps) - MAX_NAMES} more" if len(gaps) > MAX_NAMES else ""
+    return [f"{layer}: {len(gaps)} stock(s) lack sessions between their first and last day "
+            f"(a backfill loads them again): " + ", ".join(f"{t} {n}" for t, n in gaps.head(MAX_NAMES).items()) + more]
+
+
 def _issues_fundamentals(fundamentals: pd.DataFrame, prices: pd.DataFrame) -> List[str]:
     """Flag TTM fundamentals whose implied EPS (net_income / shares) is off from EPS by >= 30x.
 
@@ -135,7 +155,7 @@ def _issues_predictions(
             issues.append(f"gold_prediction_guesses: {non_finite} row(s) with non-finite predicted_return")
         mismatch = int((
             ((dirs == "UP") & (rets < 0.0))
-            | ((dirs == "DOWN") & (rets >= 0.0))
+            | ((dirs == "DOWN") & (rets > 0.0))  # a tiny fall is stored rounded, as 0
         ).sum())
         if mismatch:
             issues.append(f"gold_prediction_guesses: {mismatch} row(s) where direction disagrees with predicted_return")
@@ -207,6 +227,8 @@ def _run_qa(*, expect_predictions: bool = False) -> List[str]:
     issues: List[str] = []
     silver = read_delta_table(TABLE_PATHS["silver_prices"], columns=PRICE_COLS)
     issues.extend(_issues_prices(silver, "silver_prices"))
+    if settings.MARKET_PROFILE != IN:
+        issues.extend(_issues_session_gaps(silver, "silver_prices", settings.MARKET_PROFILE.index_ticker))
 
     fundamentals = read_delta_table(TABLE_PATHS["silver_fundamentals"])
     issues.extend(_issues_fundamentals(fundamentals, silver))

@@ -312,6 +312,16 @@ def test_us_checks_name_twenty_missing_stocks_and_the_index(job, monkeypatch):
     assert "S18" in issue and "more" not in issue
 
 
+def test_us_checks_name_stocks_with_a_hole_in_their_history():
+    days = ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24"]
+    has = {"^GSPC": days, "FULL": days, "NEW": days[2:], "GONE": days[:2], "HOLE": [days[0], days[3]]}
+    frame = pd.DataFrame([(t, d, 1.0) for t, ds in has.items() for d in ds], columns=["ticker", "date", "close"])
+    (issue,) = qa._issues_session_gaps(frame, "silver_prices", "^GSPC")
+    assert "1 stock(s) lack sessions" in issue and issue.endswith("HOLE 2")
+    assert qa._issues_session_gaps(frame[frame.ticker != "HOLE"], "silver_prices", "^GSPC") == []
+    assert qa._issues_session_gaps(frame[frame.ticker != "^GSPC"], "silver_prices", "^GSPC") == []
+
+
 def test_indian_checks_still_name_every_missing_stock(job, monkeypatch):
     paths = job(IN)
     us_gold(paths, tickers=("TCS.NS", "^NSEI"))
