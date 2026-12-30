@@ -32,10 +32,12 @@ import joblib
 import numpy as np
 import pandas as pd
 
+from config import settings
+from config.markets import IN
 from config.settings import ARTIFACTS_DIR, TABLE_PATHS, is_index_ticker, new_run_id
 from config.spark_config import read_delta_table, upsert_delta_table, write_delta_table
 from etl import run_state
-from etl.score_predictions import GUESS_COLUMNS, run_score_predictions
+from etl.score_predictions import GUESS_COLUMNS, PRICE_INPUTS, run_score_predictions
 from models.base import Forecaster
 from models.context import ModelContext, enrich_model_panel, load_model_context
 from models.features import attach_horizon_label, build_feature_panel
@@ -513,13 +515,14 @@ def _train_and_predict_all(
         # Score matured guesses (and import legacy gold_predictions on first run) before fitting.
         run_score_predictions(run_id=run_id)
 
-    df_features = read_delta_table(TABLE_PATHS["gold_stock_features"])
+    df_features = read_delta_table(TABLE_PATHS["gold_stock_features"], columns=PRICE_INPUTS)
     if df_features.empty:
         logger.warning("No gold_stock_features to train on.")
         report.wall_seconds = time.perf_counter() - t0
         return pd.DataFrame(), report
 
     panel, calendar, cal_adj_close = build_feature_panel(df_features)
+    del df_features
     if panel.empty or not calendar:
         logger.warning("No equity feature rows to train on.")
         report.wall_seconds = time.perf_counter() - t0
@@ -527,7 +530,7 @@ def _train_and_predict_all(
 
     report.gold_usable = True
     context = load_model_context()
-    if not context.has_shareholding:
+    if settings.MARKET_PROFILE == IN and not context.has_shareholding:
         logger.warning(
             "silver_shareholding is missing or empty; stock-gb will run without shareholding features."
         )
@@ -612,7 +615,7 @@ def _train_and_predict_all(
         guesses_df["horizon_sessions"] = guesses_df["horizon_sessions"].astype("int64")
         guesses_df = guesses_df.drop_duplicates(subset=["guess_id"], keep="first")
         guesses_path = TABLE_PATHS["gold_prediction_guesses"]
-        existing_guesses = read_delta_table(guesses_path)
+        existing_guesses = read_delta_table(guesses_path, columns=["guess_id"])
         existing_ids = (
             set(existing_guesses["guess_id"].astype(str))
             if not existing_guesses.empty and "guess_id" in existing_guesses.columns

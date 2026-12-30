@@ -31,7 +31,7 @@ def test_spark_engine_routes_to_spark_helpers(monkeypatch, tmp_path):
                         lambda df, path, mode, partition_by: calls.append(("write", mode)))
     monkeypatch.setattr(spark_config, "_spark_upsert",
                         lambda df, path, key_cols, partition_by: calls.append(("upsert", tuple(key_cols))) or df)
-    monkeypatch.setattr(spark_config, "_spark_read", lambda path: calls.append(("read",)) or pd.DataFrame())
+    monkeypatch.setattr(spark_config, "_spark_read", lambda path, columns=None: calls.append(("read",)) or pd.DataFrame())
     df, path = pd.DataFrame({"ticker": ["A"]}), str(tmp_path / "t")
     spark_config.write_delta_table(df, path)
     spark_config.upsert_delta_table(df, path, key_cols=["ticker"])

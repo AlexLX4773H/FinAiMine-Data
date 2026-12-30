@@ -30,7 +30,7 @@ def test_exchange_close_requires_exact_symbol_date_series_and_range(monkeypatch)
         ("F", "EQ", "2026-12-22", 104.),
     ], columns=["symbol", "series", "bhav_date", "close"])
     tables = iter([prices, bhav])
-    monkeypatch.setattr(transform_silver, "read_delta_table", lambda _: next(tables))
+    monkeypatch.setattr(transform_silver, "read_delta_table", lambda *_, **__: next(tables))
     monkeypatch.setattr(transform_silver, "write_delta_table", lambda *args, **kw: None)
     result = transform_silver.transform_silver_prices()
     latest = result[result.date == "2026-12-22"].set_index("ticker")
@@ -65,7 +65,7 @@ def test_qa_lists_absent_and_stale_tickers(monkeypatch):
     prices = pd.DataFrame({"ticker": ["OLD.NS", "OK.NS"], "date": ["2026-12-21", "2026-12-22"],
                            "close": [100., 200.]})
     monkeypatch.setattr(qa.store, "tracked_tickers", lambda: ["ABSENT.NS", "OLD.NS", "OK.NS"])
-    monkeypatch.setattr(qa, "read_delta_table", lambda _: prices)
+    monkeypatch.setattr(qa, "read_delta_table", lambda *_, **__: prices)
     assert qa._run_qa() == [
         "gold_stock_features: 2 tracked tickers without a row on 2026-12-22: ABSENT.NS, OLD.NS"
     ]

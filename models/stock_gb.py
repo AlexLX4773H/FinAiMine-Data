@@ -6,6 +6,8 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
+from config import settings
+from config.markets import IN
 from models.base import Forecaster, size_weight
 from models.context import SHAREHOLDING_COLS, feature_matrix, usable_feature_cols
 from models.features import FEATURE_COLS
@@ -27,6 +29,7 @@ class StockGBForecaster(Forecaster):
 
     Uses ``FEATURE_COLS`` (own + market) for horizons under 63 sessions and adds quarterly
     shareholding levels and 1Q/4Q changes for horizons of 63 sessions or more (3M, 6M, 1Y).
+    The US has no ownership history, so its stocks use ``FEATURE_COLS`` for every horizon.
     Tickers with fewer than 250 labelled training rows receive ``NaN`` (no guess).
     """
 
@@ -48,7 +51,7 @@ class StockGBForecaster(Forecaster):
 
     @staticmethod
     def features_for_horizon(horizon_sessions: int) -> tuple[str, ...]:
-        if int(horizon_sessions) >= SHAREHOLDING_MIN_HORIZON_SESSIONS:
+        if settings.MARKET_PROFILE == IN and int(horizon_sessions) >= SHAREHOLDING_MIN_HORIZON_SESSIONS:
             return FEATURE_COLS + SHAREHOLDING_COLS
         return FEATURE_COLS
 

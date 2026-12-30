@@ -9,6 +9,8 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from config import settings
+from config.markets import IN
 from config.settings import TABLE_PATHS, new_run_id, ticker_to_nse_symbol
 from config.spark_config import read_delta_table, write_delta_table
 from etl import run_state
@@ -16,6 +18,9 @@ from etl.splits import repair_splits
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
+
+ARTICLE_COLS = ["ticker", "headline", "content"]
+SCORE_COLS = ["sentiment_compound", "sentiment_positive", "sentiment_negative", "sentiment_label"]
 
 _vader = None
 
@@ -45,6 +50,32 @@ def score_sentiment(text: str) -> dict:
     return {"compound": round((pos - neg) / total, 3), "pos": pos, "neg": neg, "neu": 1.0}
 
 
+def _score_articles(articles: pd.DataFrame) -> pd.DataFrame:
+    """The four sentiment columns, one row per article."""
+    rows = []
+    for headline, content in zip(articles["headline"], articles["content"]):
+        scores = score_sentiment(f"{headline} {content}".strip())
+        comp = scores.get("compound", 0.0)
+        label = "Bullish" if comp >= 0.05 else "Bearish" if comp <= -0.05 else "Neutral"
+        rows.append((comp, scores.get("pos", 0.0), scores.get("neg", 0.0), label))
+    return pd.DataFrame(rows, columns=SCORE_COLS, index=articles.index)
+
+
+def _reuse_scores(articles: pd.DataFrame) -> pd.DataFrame:
+    """Like ``_score_articles``, but articles whose text is unchanged keep the score in ``silver_news``."""
+    stored = read_delta_table(TABLE_PATHS["silver_news"], columns=[*ARTICLE_COLS, *SCORE_COLS])
+    if not {*ARTICLE_COLS, *SCORE_COLS}.issubset(stored.columns):
+        return _score_articles(articles)
+    stored = stored.dropna(subset=SCORE_COLS).drop_duplicates(subset=ARTICLE_COLS)
+    scores = articles[ARTICLE_COLS].merge(stored, on=ARTICLE_COLS, how="left")[SCORE_COLS]
+    scores.index = articles.index
+    new = scores["sentiment_label"].isna()
+    logger.info("Scoring %d new or changed articles of %d.", new.sum(), len(articles))
+    if not new.any():
+        return scores
+    return pd.concat([scores[~new], _score_articles(articles[new])]).reindex(articles.index)
+
+
 def transform_silver_prices():
     logger.info("Transforming bronze_prices → silver_prices...")
     df = read_delta_table(TABLE_PATHS["bronze_prices"])
@@ -70,7 +101,8 @@ def transform_silver_prices():
         df["close_source"] = None
     df["close_source"] = df["close_source"].fillna(df["source"]).where(df["close"].notna())
 
-    bhav = read_delta_table(TABLE_PATHS["bronze_bhavcopy"])
+    market = settings.MARKET_PROFILE
+    bhav = read_delta_table(TABLE_PATHS["bronze_bhavcopy"]) if market == IN else pd.DataFrame()
     if not bhav.empty:
         bhav = bhav.copy()
         bhav["symbol"] = bhav["symbol"].astype(str).str.upper().str.strip()
@@ -103,7 +135,7 @@ def transform_silver_prices():
             logger.info("Recovered %d equity closes from NSE bhavcopy", recover.sum())
         df = df.drop(columns=["bhav_date"], errors="ignore")
 
-    df = repair_splits(df)
+    df = repair_splits(df, odd_ratios=market == IN)
 
     px = df["adj_close"].where(df["adj_close"].notna(), df["close"])
     grouped = px.groupby(df["ticker"])
@@ -128,24 +160,7 @@ def transform_silver_news():
     df["content"] = df["content"].fillna("").astype(str)
     df = df.drop_duplicates(subset=["ticker", "headline"], keep="last")
 
-    compounds, pos_scores, neg_scores, labels = [], [], [], []
-    for _, row in df.iterrows():
-        scores = score_sentiment(f"{row['headline']} {row['content']}".strip())
-        comp = scores.get("compound", 0.0)
-        compounds.append(comp)
-        pos_scores.append(scores.get("pos", 0.0))
-        neg_scores.append(scores.get("neg", 0.0))
-        if comp >= 0.05:
-            labels.append("Bullish")
-        elif comp <= -0.05:
-            labels.append("Bearish")
-        else:
-            labels.append("Neutral")
-
-    df["sentiment_compound"] = compounds
-    df["sentiment_positive"] = pos_scores
-    df["sentiment_negative"] = neg_scores
-    df["sentiment_label"] = labels
+    df[SCORE_COLS] = _score_articles(df) if settings.MARKET_PROFILE == IN else _reuse_scores(df)
     df["_transformed_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
     logger.info("Writing %d scored news rows to silver_news.", len(df))
@@ -201,7 +216,8 @@ def run_silver_pipeline(run_id: Optional[str] = None):
         transform_silver_prices()
         transform_silver_news()
         transform_silver_fundamentals()
-        transform_silver_mutual_funds()
+        if settings.MARKET_PROFILE == IN:
+            transform_silver_mutual_funds()
     logger.info("=== Silver Pipeline Finished ===")
 
 

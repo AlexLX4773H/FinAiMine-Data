@@ -75,6 +75,14 @@ GUESS_COLUMNS = (
     "target_date_est",
 )
 
+# What scoring reads; the other columns would only fill memory (12,000 US guesses a day).
+GUESS_INPUTS = (
+    "guess_id", "model_id", "model_version", "ticker", "as_of_date", "horizon", "horizon_sessions", "issued_at",
+    "predicted_return", "direction",
+)
+OUTCOME_INPUTS = ("guess_id", "model_id", "ticker", "as_of_date", "horizon", "reason")
+PRICE_INPUTS = ("ticker", "date", "close", "adj_close", "volume")
+
 
 def _now_utc() -> datetime:
     """Single patchable UTC clock for final-session scoring checks."""
@@ -160,7 +168,7 @@ def import_legacy_predictions() -> int:
 
     Runs only when ``gold_prediction_guesses`` is empty/absent. Idempotent on repeated calls.
     """
-    existing = read_delta_table(TABLE_PATHS["gold_prediction_guesses"])
+    existing = read_delta_table(TABLE_PATHS["gold_prediction_guesses"], columns=["guess_id"])
     if not existing.empty:
         return 0
 
@@ -227,7 +235,7 @@ def score_predictions(*, now_fn: Optional[Callable[[], datetime]] = None) -> pd.
     except Exception:
         logger.warning("Legacy prediction import failed; continuing to score existing guesses.", exc_info=True)
 
-    guesses = read_delta_table(TABLE_PATHS["gold_prediction_guesses"])
+    guesses = read_delta_table(TABLE_PATHS["gold_prediction_guesses"], columns=GUESS_INPUTS)
     if guesses.empty:
         return pd.DataFrame(columns=OUTCOME_COLUMNS)
 
@@ -240,7 +248,7 @@ def score_predictions(*, now_fn: Optional[Callable[[], datetime]] = None) -> pd.
     else:
         now_utc = now_utc.astimezone(timezone.utc)
 
-    features = read_delta_table(TABLE_PATHS["gold_stock_features"])
+    features = read_delta_table(TABLE_PATHS["gold_stock_features"], columns=PRICE_INPUTS)
     calendar = [
         d for d in market_calendar(features)
         if now_utc > intraday_store.session_final_after(d)
@@ -249,20 +257,11 @@ def score_predictions(*, now_fn: Optional[Callable[[], datetime]] = None) -> pd.
         logger.warning("No final market calendar sessions in gold_stock_features; skipping scoring.")
         return pd.DataFrame(columns=OUTCOME_COLUMNS)
 
-    existing_outcomes = read_delta_table(TABLE_PATHS["gold_prediction_outcomes"])
-    existing_ids: set[str] = set()
-    seen_ontime: set[tuple[str, str, str, str]] = set()
+    existing_outcomes = read_delta_table(TABLE_PATHS["gold_prediction_outcomes"], columns=OUTCOME_INPUTS)
+    pending = guesses
     if not existing_outcomes.empty:
-        existing_ids = set(existing_outcomes["guess_id"].astype(str))
-        ontime = existing_outcomes[existing_outcomes["reason"].fillna("").astype(str) != "late"]
-        seen_ontime = set(zip(
-            ontime["model_id"].astype(str),
-            ontime["ticker"].astype(str).str.upper(),
-            ontime["as_of_date"].astype(str).str.slice(0, 10),
-            ontime["horizon"].astype(str),
-        ))
-
-    pending = guesses[~guesses["guess_id"].astype(str).isin(existing_ids)].copy()
+        pending = guesses[~guesses["guess_id"].astype(str).isin(existing_outcomes["guess_id"].astype(str))].copy()
+    del guesses
     if pending.empty:
         return pd.DataFrame(columns=OUTCOME_COLUMNS)
 
@@ -272,6 +271,17 @@ def score_predictions(*, now_fn: Optional[Callable[[], datetime]] = None) -> pd.
     pending = pending[first_after + pending["horizon_sessions"].astype(int) <= len(calendar)].copy()
     if pending.empty:
         return pd.DataFrame(columns=OUTCOME_COLUMNS)
+    seen_ontime: set[tuple[str, str, str, str]] = set()
+    if not existing_outcomes.empty:
+        # Only slots of a day that still has pending guesses can be taken again.
+        same_day = existing_outcomes["as_of_date"].astype(str).str.slice(0, 10).isin(pending["_as_of"].unique())
+        ontime = existing_outcomes[same_day & (existing_outcomes["reason"].fillna("").astype(str) != "late")]
+        seen_ontime = set(zip(
+            ontime["model_id"].astype(str),
+            ontime["ticker"].astype(str).str.upper(),
+            ontime["as_of_date"].astype(str).str.slice(0, 10),
+            ontime["horizon"].astype(str),
+        ))
     pending["_ticker"] = pending["ticker"].astype(str).str.upper()
     parsed_dts = [_parse_issued_at(v) for v in pending["issued_at"]]
     # Keep object dtype so pandas never coerces missing datetimes into NaT when mixed with valid ones.

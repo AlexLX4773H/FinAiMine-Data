@@ -4,10 +4,12 @@ import logging
 import math
 from typing import List, Optional
 
+import numpy as np
 import pandas as pd
 
-from config import store
-from config.settings import TABLE_PATHS, new_run_id
+from config import settings, store
+from config.markets import IN
+from config.settings import TABLE_PATHS, is_index_ticker, new_run_id
 from config.spark_config import read_delta_table
 from etl import run_state
 from models.horizons import HORIZON_IDS
@@ -16,6 +18,10 @@ from models.registry import active_models
 logger = logging.getLogger(__name__)
 
 _EXPECTED_DIRECTIONS = {"UP", "DOWN"}
+PRICE_COLS = ("ticker", "date", "open", "high", "low", "close", "volume")
+GUESS_COLS = ("guess_id", "model_id", "model_version", "as_of_date", "horizon", "direction", "predicted_return")
+OUTCOME_COLS = ("model_id", "ticker", "as_of_date", "horizon", "counted")
+MAX_NAMES = 20
 
 
 def _issues_prices(df: pd.DataFrame, layer: str) -> List[str]:
@@ -123,7 +129,7 @@ def _issues_predictions(
         if bad_dir:
             issues.append(f"gold_prediction_guesses: {bad_dir} row(s) with invalid direction")
         rets = pd.to_numeric(guesses["predicted_return"], errors="coerce")
-        non_finite = int((~rets.notna() | ~rets.map(lambda v: math.isfinite(float(v)) if pd.notna(v) else False)).sum())
+        non_finite = int((~np.isfinite(rets.to_numpy(dtype=float, na_value=np.nan))).sum())
         if non_finite:
             issues.append(f"gold_prediction_guesses: {non_finite} row(s) with non-finite predicted_return")
         mismatch = int((
@@ -198,13 +204,14 @@ def run_qa(run_id: Optional[str] = None, *, expect_predictions: bool = False) ->
 
 def _run_qa(*, expect_predictions: bool = False) -> List[str]:
     issues: List[str] = []
-    silver = read_delta_table(TABLE_PATHS["silver_prices"])
+    silver = read_delta_table(TABLE_PATHS["silver_prices"], columns=PRICE_COLS)
     issues.extend(_issues_prices(silver, "silver_prices"))
 
     fundamentals = read_delta_table(TABLE_PATHS["silver_fundamentals"])
     issues.extend(_issues_fundamentals(fundamentals, silver))
 
-    gold = read_delta_table(TABLE_PATHS["gold_stock_features"])
+    del silver
+    gold = read_delta_table(TABLE_PATHS["gold_stock_features"], columns=PRICE_COLS)
     issues.extend(_issues_prices(gold, "gold_stock_features"))
 
     if not gold.empty:
@@ -212,8 +219,12 @@ def _run_qa(*, expect_predictions: bool = False) -> List[str]:
         present = set(gold.loc[gold["date"] == latest, "ticker"])
         absent = sorted(set(store.tracked_tickers()) - present)
         if absent:
+            shown = absent
+            if settings.MARKET_PROFILE != IN:  # hundreds of stocks: the index first, as every stock needs it
+                shown = sorted(absent, key=lambda t: not is_index_ticker(t))[:MAX_NAMES]
+            more = f" and {len(absent) - len(shown)} more" if len(shown) < len(absent) else ""
             issues.append(f"gold_stock_features: {len(absent)} tracked tickers without a row on {latest}: "
-                          + ", ".join(absent))
+                          + ", ".join(shown) + more)
 
     preds = read_delta_table(TABLE_PATHS["gold_predictions"])
     if not preds.empty and not gold.empty and "as_of_date" in preds.columns:
@@ -225,8 +236,8 @@ def _run_qa(*, expect_predictions: bool = False) -> List[str]:
         if mismatch:
             issues.append(f"gold_predictions: {mismatch} tickers' latest as_of_date != last feature date")
 
-    guesses = read_delta_table(TABLE_PATHS["gold_prediction_guesses"])
-    outcomes = read_delta_table(TABLE_PATHS["gold_prediction_outcomes"])
+    guesses = read_delta_table(TABLE_PATHS["gold_prediction_guesses"], columns=GUESS_COLS)
+    outcomes = read_delta_table(TABLE_PATHS["gold_prediction_outcomes"], columns=OUTCOME_COLS)
     issues.extend(_issues_predictions(guesses, outcomes, gold, expect_predictions=expect_predictions))
 
     if issues:

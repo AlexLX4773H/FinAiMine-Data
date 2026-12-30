@@ -18,6 +18,12 @@ from etl import run_state
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
+SUMMARY_COLS = [
+    "ticker", "summary_date", "date", "close", "adj_close", "daily_return", "excess_return",
+    "nifty_return", "rsi_14", "macd_hist", "delivery_pct", "delivery_spike", "avg_sentiment",
+    "news_count", "news_present", "volatility_20d", "dist_52w", "return_rank",
+]
+
 
 def _true_range(df: pd.DataFrame) -> pd.Series:
     prev_close = df["close"].shift(1)
@@ -70,7 +76,7 @@ def compute_technical_indicators(df_ticker: pd.DataFrame) -> pd.DataFrame:
     if "delivery_pct" in df.columns:
         dmean = df["delivery_pct"].rolling(window=20, min_periods=5).mean()
         df["delivery_spike"] = np.where(dmean > 0, df["delivery_pct"] / dmean, np.nan)
-    else:
+    elif settings.MARKET_PROFILE == IN:
         df["delivery_spike"] = np.nan
 
     return df
@@ -78,12 +84,14 @@ def compute_technical_indicators(df_ticker: pd.DataFrame) -> pd.DataFrame:
 
 def transform_gold_sentiment_agg():
     logger.info("Transforming silver_news → gold_sentiment_agg...")
-    df = read_delta_table(TABLE_PATHS["silver_news"])
+    market = settings.MARKET_PROFILE
+    df = read_delta_table(TABLE_PATHS["silver_news"], columns=[
+        "ticker", "headline", "published_at", market.news_time_column, "sentiment_compound", "sentiment_label",
+    ])
     if df.empty:
         logger.warning("No data in silver_news.")
         return df
 
-    market = settings.MARKET_PROFILE
     if market != IN:
         # The offset changes with daylight saving, and pandas needs one zone to take the local day.
         published = pd.to_datetime(df[market.news_time_column], utc=True, errors="coerce", format="ISO8601")
@@ -93,13 +101,14 @@ def transform_gold_sentiment_agg():
     else:
         df["date"] = pd.to_datetime(df["published_at"], errors="coerce").dt.strftime("%Y-%m-%d")
     df = df.dropna(subset=["date"])
+    df = df.assign(**{label: df["sentiment_label"] == label for label in ("Bullish", "Bearish", "Neutral")})
 
     grouped = df.groupby(["ticker", "date"]).agg(
         avg_sentiment=("sentiment_compound", "mean"),
         news_count=("headline", "count"),
-        bullish_count=("sentiment_label", lambda s: (s == "Bullish").sum()),
-        bearish_count=("sentiment_label", lambda s: (s == "Bearish").sum()),
-        neutral_count=("sentiment_label", lambda s: (s == "Neutral").sum()),
+        bullish_count=("Bullish", "sum"),
+        bearish_count=("Bearish", "sum"),
+        neutral_count=("Neutral", "sum"),
     ).reset_index()
     grouped["avg_sentiment"] = grouped["avg_sentiment"].round(3)
     grouped["_transformed_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -119,7 +128,9 @@ def transform_gold_stock_features():
     features_list = []
     for _, group in df.groupby("ticker"):
         features_list.append(compute_technical_indicators(group))
+    del df  # over a million rows for the US: keep one copy at a time
     gold_df = pd.concat(features_list, ignore_index=True)
+    del features_list
 
     # The stored names stay: ``nifty_return`` is the return of the country's own index.
     nifty = gold_df.loc[gold_df["ticker"] == settings.MARKET_PROFILE.index_ticker, ["date", "daily_return"]].rename(
@@ -153,7 +164,7 @@ def transform_gold_stock_features():
 
 def transform_gold_portfolio_summary():
     logger.info("Generating gold_portfolio_summary (one row per ticker)...")
-    df_prices = read_delta_table(TABLE_PATHS["gold_stock_features"])
+    df_prices = read_delta_table(TABLE_PATHS["gold_stock_features"], columns=SUMMARY_COLS)
     if df_prices.empty:
         logger.warning("No price data for portfolio summary.")
         return pd.DataFrame()
@@ -169,12 +180,7 @@ def transform_gold_portfolio_summary():
     latest["summary_date"] = summary_date
     if "daily_return" in latest.columns:
         latest["return_rank"] = latest["daily_return"].rank(ascending=False, method="min")
-    keep = [
-        "ticker", "summary_date", "date", "close", "adj_close", "daily_return", "excess_return",
-        "nifty_return", "rsi_14", "macd_hist", "delivery_pct", "delivery_spike", "avg_sentiment",
-        "news_count", "news_present", "volatility_20d", "dist_52w", "return_rank",
-    ]
-    keep = [c for c in keep if c in latest.columns]
+    keep = [c for c in SUMMARY_COLS if c in latest.columns]
     snapshot = latest[keep].copy()
     snapshot["_transformed_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
 

@@ -12,6 +12,8 @@ All active models read from the same price pipeline, plus up to two optional NSE
 
 Even though `gold.stock_features` already stores columns like `rsi_14`, `macd_hist`, and `dist_52w`, the training code does **not** use those pre-calculated indicator columns. It recalculates all 20 shared inputs directly from `adj_close`.
 
+For US stocks the index is the S&P 500 (`^GSPC`) instead of Nifty 50, sectors come from Yahoo Finance (`us_silver.company_profile`), and no ownership data is used.
+
 ### Close versus adjusted close
 
 `close` (ordinary close) is the actual price printed on the exchange that day. `adj_close` (adjusted close) rewrites past prices to account for share splits and dividends so a 2-for-1 split does not look like a sudden `-50%` crash.

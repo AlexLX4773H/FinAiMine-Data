@@ -27,6 +27,7 @@ SUSPICIOUS_DROP = -0.60
 SUSPICIOUS_JUMP = 1.50
 OHLC_COLS = ("open", "high", "low", "close")
 SPLIT_EPS = 1e-9
+WHOLE_EPS = 1e-4  # Yahoo lists 1:3 as 0.333333
 
 
 def _valid_positions(dates: list[date | None], values: np.ndarray) -> list[int]:
@@ -98,11 +99,21 @@ def _apply_scale(
         values[sl] *= ratio
 
 
-def _listed_splits(dates: list[date | None], split_values: np.ndarray) -> list[tuple[date, float]]:
+def _is_share_split(ratio: float) -> bool:
+    """True for 2:1, 3:1, 3:2, 1:8 and so on: a whole or half number, in either direction."""
+    doubled = 2.0 * max(ratio, 1.0 / ratio)
+    return doubled >= 3.0 - WHOLE_EPS and abs(doubled - round(doubled)) <= WHOLE_EPS
+
+
+def _listed_splits(
+    dates: list[date | None], split_values: np.ndarray, odd_ratios: bool,
+) -> list[tuple[date, float]]:
     seen: set[tuple[date, float]] = set()
     splits: list[tuple[date, float]] = []
     for d, raw in zip(dates, split_values):
         if d is None or not math.isfinite(raw) or raw <= 0 or abs(raw - 1.0) <= SPLIT_EPS:
+            continue
+        if not odd_ratios and not _is_share_split(float(raw)):
             continue
         key = (d, float(raw))
         if key not in seen:
@@ -132,7 +143,9 @@ def _to_date_list(series: pd.Series) -> list[date | None]:
     return [None if pd.isna(ts) else ts.date() for ts in parsed]
 
 
-def _repair_ticker(group: pd.DataFrame, ticker: str, ohlc_cols: list[str], has_adj: bool, has_vol: bool) -> pd.DataFrame:
+def _repair_ticker(
+    group: pd.DataFrame, ticker: str, ohlc_cols: list[str], has_adj: bool, has_vol: bool, odd_ratios: bool,
+) -> pd.DataFrame:
     out = group.sort_values("date", kind="stable").copy()
     dates = _to_date_list(out["date"])
     closes = pd.to_numeric(out["close"], errors="coerce").to_numpy(dtype=float, copy=True)
@@ -154,7 +167,7 @@ def _repair_ticker(group: pd.DataFrame, ticker: str, ohlc_cols: list[str], has_a
     splits: list[tuple[date, float]] = []
     if "stock_splits" in out.columns:
         split_vals = pd.to_numeric(out["stock_splits"], errors="coerce").to_numpy(dtype=float, copy=False)
-        splits = _listed_splits(dates, split_vals)
+        splits = _listed_splits(dates, split_vals, odd_ratios)
 
     events: list[str] = []
     for split_date, ratio in splits:
@@ -198,12 +211,15 @@ def _repair_ticker(group: pd.DataFrame, ticker: str, ohlc_cols: list[str], has_a
     return out
 
 
-def repair_splits(df: pd.DataFrame) -> pd.DataFrame:
+def repair_splits(df: pd.DataFrame, *, odd_ratios: bool = True) -> pd.DataFrame:
     """Repair unadjusted split breaks per ticker and record the cumulative ``split_factor``.
 
     ``split_factor`` is the number by which each row's ``close`` was divided (``1.0`` when
     untouched). Each listed split is applied at most once per column, and ``close`` and
     ``adj_close`` are judged independently (OHLC and volume follow ``close``).
+
+    Yahoo lists US spin-offs as splits with ratios such as 1.025 or 1.281 and has already adjusted for
+    them. An ordinary day matches such a ratio by chance, so with ``odd_ratios=False`` they are left alone.
     """
     out = df.copy()
     if "split_factor" not in out.columns:
@@ -219,7 +235,7 @@ def repair_splits(df: pd.DataFrame) -> pd.DataFrame:
     has_vol = "volume" in out.columns
 
     repaired = [
-        _repair_ticker(group, str(ticker), ohlc_cols, has_adj, has_vol)
+        _repair_ticker(group, str(ticker), ohlc_cols, has_adj, has_vol, odd_ratios)
         for ticker, group in out.groupby("ticker", sort=True)
     ]
     return pd.concat(repaired, ignore_index=True)

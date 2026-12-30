@@ -105,7 +105,8 @@ _DEFAULT_SQL_WAREHOUSE = (str(Path(tempfile.gettempdir()) / "finaimine-spark-war
 SPARK_SQL_WAREHOUSE_DIR = os.getenv("SPARK_SQL_WAREHOUSE_DIR", "").strip() or _DEFAULT_SQL_WAREHOUSE
 
 BACKUP_WAREHOUSE_PATH = _env_path("BACKUP_WAREHOUSE_PATH", str(DELTA_WAREHOUSE_PATH / "_backup"))
-ARTIFACTS_DIR = _env_path("ARTIFACTS_DIR", str(Path("artifacts") / "models"))
+# India's trained models are directly in ARTIFACTS_DIR, every other country's in its own folder below it.
+ARTIFACTS_DIR = _env_path("ARTIFACTS_DIR", str(Path("artifacts") / "models")) / MARKET_PROFILE.config_subdir
 # The config store (NEW_PLAN_06): stocks, funds, backfill years, scoring weights and run state as JSON files.
 # /data/config in Docker; the folder is created by config.store on its first write.
 CONFIG_STORE_PATH = _env_path("CONFIG_STORE_PATH", "./config_store")

@@ -11,11 +11,12 @@ import logging
 import socket
 import sys
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Optional, Sequence
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 import pandas as pd
+import pyarrow as pa
 from deltalake import DeltaTable, write_deltalake
 from pandas.api import types as ptypes
 
@@ -36,6 +37,8 @@ from config.settings import (
 )
 
 logger = logging.getLogger(__name__)
+
+WRITE_BATCH_ROWS = 100_000
 
 # pyspark and delta-spark are imported inside the Spark functions: the deltalake engine (Windows dev)
 # never loads them, and importing pyspark is slow.
@@ -197,6 +200,10 @@ def _align_to_table(spark, sdf, table_path: str):
     return sdf
 
 
+def _present(wanted: Sequence[str], available: Sequence[str]) -> list[str]:
+    return [c for c in wanted if c in available]
+
+
 def _has_delta_log(table_path: str) -> bool:
     return (Path(table_path) / "_delta_log").is_dir()
 
@@ -218,11 +225,14 @@ def _spark_write(df: pd.DataFrame, table_path: str, mode: str, partition_by: Opt
     writer.save(table_path)
 
 
-def _spark_read(table_path: str) -> pd.DataFrame:
+def _spark_read(table_path: str, columns: Optional[Sequence[str]] = None) -> pd.DataFrame:
     if not _has_delta_log(table_path):
         return pd.DataFrame()
     spark = get_spark(required=True)
-    return spark.read.format("delta").load(table_path).toPandas()
+    sdf = spark.read.format("delta").load(table_path)
+    if columns is not None:
+        sdf = sdf.select(*(f"`{c}`" for c in _present(columns, sdf.columns)))
+    return sdf.toPandas()
 
 
 def _spark_upsert(df: pd.DataFrame, table_path: str, key_cols: list, partition_by: Optional[list]) -> pd.DataFrame:
@@ -267,6 +277,8 @@ def _plain_frame(df: pd.DataFrame) -> pd.DataFrame:
     an extra __index_level_N__ column; tables written before this fix may already hold one.
     """
     junk = [c for c in df.columns if str(c).startswith("__index_level_")]
+    if not junk and df.index.name is None and df.index.equals(pd.RangeIndex(len(df))):
+        return df  # a copy of a big frame costs as much memory as the frame
     return df.drop(columns=junk).reset_index(drop=True)
 
 
@@ -291,11 +303,13 @@ def write_delta_table(
 
     try:
         kwargs = {"mode": mode, "partition_by": parts or None}
+        # In one piece, a million rows for 504 tickers take 1 GB more while they are written.
+        table = pa.Table.from_pandas(df, preserve_index=False)
         try:
             schema_mode = "overwrite" if mode == "overwrite" else "merge"
-            write_deltalake(table_path, df, schema_mode=schema_mode, **kwargs)
+            write_deltalake(table_path, table.to_reader(WRITE_BATCH_ROWS), schema_mode=schema_mode, **kwargs)
         except Exception:
-            write_deltalake(table_path, df, **kwargs)
+            write_deltalake(table_path, table.to_reader(WRITE_BATCH_ROWS), **kwargs)
         return
     except Exception as dl_err:
         logger.info("deltalake write failed (%s); trying Spark.", dl_err)
@@ -316,18 +330,27 @@ def write_delta_table(
     raise RuntimeError(f"Failed to write {table_path}")
 
 
-def read_delta_table(table_path: str) -> pd.DataFrame:
+def read_delta_table(table_path: str, columns: Optional[Sequence[str]] = None) -> pd.DataFrame:
+    """The whole table, or only ``columns`` of it. Columns the table doesn't have are left out."""
     if DELTA_ENGINE == "spark":
-        return _spark_read(table_path)
+        return _spark_read(table_path, columns)
 
     if not _table_exists(table_path):
         return pd.DataFrame()
 
     try:
-        return DeltaTable(table_path).to_pandas()
+        table = DeltaTable(table_path)
+        if columns is not None:
+            return table.to_pandas(columns=_present(columns, [f.name for f in table.schema().fields]))
+        return table.to_pandas()
     except Exception:
         pass
 
+    whole = _read_without_deltalake(table_path)
+    return whole if columns is None else whole[_present(columns, whole.columns)]
+
+
+def _read_without_deltalake(table_path: str) -> pd.DataFrame:
     spark = get_spark()
     if spark is not None:
         try:

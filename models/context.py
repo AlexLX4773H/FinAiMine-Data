@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 from config import settings
-from config.markets import Market
+from config.markets import IN, Market
 from config.settings import TABLE_PATHS, ticker_to_nse_symbol
 from config.spark_config import read_delta_table
 from models.features import FEATURE_COLS
@@ -89,9 +89,13 @@ def _read_optional_table(table_key: str) -> pd.DataFrame:
 
 
 def load_model_context() -> ModelContext:
-    """Load optional profile and shareholding Silver tables without failing if absent."""
+    """Load optional profile and shareholding Silver tables without failing if absent.
+
+    The US ownership table holds other columns and no history, so no model reads it.
+    """
     profiles = _read_optional_table("silver_company_profile")
-    shareholding = _read_optional_table("silver_shareholding")
+    india = settings.MARKET_PROFILE == IN
+    shareholding = _read_optional_table("silver_shareholding") if india else pd.DataFrame()
     return ModelContext(profiles=profiles, shareholding=shareholding)
 
 
