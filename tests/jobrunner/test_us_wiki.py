@@ -267,7 +267,8 @@ def _market_of_notebook(db, settings, source, **extra):
     ["%%sql\n", "us_gold.predictions"], "%%sql\nSELECT * FROM gold.predictions a, us_gold.predictions b",
     "%%sql\nSELECT * FROM `US_GOLD`.`PREDICTIONS`", "%%sql\nUSE us_gold", "SELECT * FROM spark_catalog.us_gold.x",
     'os.environ["MARKET"] = "US"', "requests.get('http://localhost/api/stocks?market=us')", "get(market='us')",
-    "# reads us_silver.news"])
+    "# reads us_silver.news", '{"market": "US"}', "if market == 'us':", "!python run_pipeline.py --market US",
+    'run(["python", "run_pipeline.py", "--market", "US"])', "%env MARKET US"])
 def test_a_notebook_that_names_anything_of_the_us_is_a_us_notebook(db, settings, source):
     assert _market_of_notebook(db, settings, source) == "us"
 
@@ -276,6 +277,8 @@ def test_other_notebooks_keep_their_country(db, settings):
     assert _market_of_notebook(db, settings, "spark.table('gold.predictions')") == "in"
     assert _market_of_notebook(db, settings, "status_us_x = 1\nprint('market used')") == "us"  # rather once too often
     assert _market_of_notebook(db, settings, "status_code = 1  # focus_group, market used") == "both"
+    for words in ("Emerging market; US rates rose.", "Focus on market US investors know", "The market. US news"):
+        assert _market_of_notebook(db, settings, f"# {words}\nspark.table('gold.predictions')") == "in", words
     assert _market_of_notebook(db, settings, "1 + 1", outputs=[{"data": {"text/plain": ["us_gold.x"]}}]) == "us"
 
 

@@ -30,6 +30,7 @@ from jobrunner.auth import (
 )
 from jobrunner.country import Country, country
 from jobrunner.db import Db, RequestedSymbol, StaleAccountError, TrackingRequestRow
+from jobrunner.platform.universe import as_stored
 from jobrunner.tracking_store import TrackingTable
 from jobrunner.ui_session import platform_session_scope, session_for_scope
 
@@ -228,7 +229,7 @@ def _find_authoritative_quote(symbol: str) -> Optional[Dict[str, str]]:
 def _search(market: Market, query: str) -> List[Dict[str, str]]:
     if market == IN:
         return _yahoo_search(query, SEARCH_MAX_RESULTS)
-    return _yahoo_search(query, SEARCH_MAX_RESULTS, _normalize_us_quote)
+    return _yahoo_search(as_stored(query, market), SEARCH_MAX_RESULTS, _normalize_us_quote)
 
 
 def _find_quote(market: Market, symbol: str) -> Optional[Dict[str, str]]:

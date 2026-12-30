@@ -66,7 +66,7 @@ from jobrunner.platform.schemas import (
     StocksResponse,
     Technicals,
 )
-from jobrunner.platform.universe import Universe, UniverseStock, symbol_of
+from jobrunner.platform.universe import Universe, UniverseStock, find_stock, symbol_of
 from jobrunner.platform.warehouse import FeatureHistory, Warehouse
 
 STOCK_SOURCE = "gold_stock_features,gold_sentiment_agg,gold_predictions,silver_fundamentals"
@@ -574,8 +574,7 @@ def build_detail(
     wh: Warehouse, uni: Universe, s: Settings, symbol: str, *, include_predictions: bool = True
 ) -> StockDetail | None:
     """The stock's full detail, or None when the symbol is not an enabled stock."""
-    wanted = normalise_symbol(symbol)
-    stock = next((x for x in uni.stocks if x.symbol == wanted), None)
+    stock = find_stock(uni, symbol, wh.market)
     if stock is None:
         return None
 
@@ -690,8 +689,7 @@ def build_stock_history(
 
     ``as_of`` is the latest session of the same snapshot the bars come from.
     """
-    wanted = normalise_symbol(symbol)
-    stock = next((x for x in uni.stocks if x.symbol == wanted), None)
+    stock = find_stock(uni, symbol, wh.market)
     if stock is None:
         return None
     t = load_snapshot(wh)

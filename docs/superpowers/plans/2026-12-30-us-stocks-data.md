@@ -261,7 +261,7 @@ A refused query says "US stocks are not available to this account." Two checks a
 
 Run by the orchestrator, after the AI and UI plans and the owner's go-ahead.
 
-- [ ] Back up the warehouse, config and state volumes. Rebuild the three images.
+- [ ] Stop the containers. Back up the warehouse, the config folder, `jobrunner.db`, `user_state.db` and AI's `chat.db` together: the old images refuse the upgraded `jobrunner.db`. Rebuild the three images. Start the first load after India's 19:00 run.
 - [ ] Run `us_backfill`, then `us_train_models`. Record times, row counts and memory of both services (each at most 600 MB above before).
 - [ ] Compare 10 stocks' closes with Yahoo and 5 companies' yearly revenue with their 10-Ks.
 - [ ] Run India's daily pipeline and check its row counts and pages against the day before.

@@ -28,7 +28,7 @@ BOTH_JOBS = frozenset({"spark_smoke_test"})  # work for no country
 # Anything of the US by name, in code, text or output, however it is read: us_gold, us_ingest_prices, market=us,
 # us/universe.json.
 NAMES_US = re.compile(
-    US_NAME.pattern + r"""|\bmarket\b\W{0,6}us\b"""
+    US_NAME.pattern + r"""|\bmarket\b[^\w;.!?]{0,5}[=:'"][^\w;.!?]{0,5}us\b|(?:--|%env\s+)market\s+us\b"""
     r"""|\bus(?:['"]\s*[/\\,]|[/\\]+)\s*['"]?\.?(?:universe|ingestion|scoring|state|history)\b""", re.IGNORECASE)
 
 _BETWEEN = "\0" * 8  # keeps two texts apart: no pattern above reaches across it

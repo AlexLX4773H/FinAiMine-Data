@@ -30,7 +30,7 @@ from jobrunner.platform.schemas import (
     StockGuessItem,
     StockPredictionsResponse,
 )
-from jobrunner.platform.universe import Universe, symbol_of
+from jobrunner.platform.universe import Universe, find_stock
 from jobrunner.platform.warehouse import COLUMNS, Warehouse, release_build_memory
 from models.horizons import HORIZON_BY_ID, HORIZONS, add_weekdays
 from models.registry import DEFAULT_MODEL_ID, ModelInfo, known_models
@@ -585,8 +585,7 @@ def get_stock_predictions(
 ) -> StockPredictionsResponse | None:
     snap = load_prediction_snapshot(wh)
     chosen_model, chosen_horizon = _validate_model_horizon(snap, model, horizon)
-    wanted = symbol_of(symbol.strip().upper())
-    stock = next((s for s in uni.stocks if s.symbol == wanted), None)
+    stock = find_stock(uni, symbol, wh.market)
     if stock is None:
         return None
 

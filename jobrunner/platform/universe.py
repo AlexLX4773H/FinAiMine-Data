@@ -6,13 +6,14 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from config.markets import IN
+from config.markets import IN, US, Market
 from jobrunner.platform.warehouse import Warehouse
 
 logger = logging.getLogger(__name__)
 
 UNIVERSE_FILE = "universe.json"
 _EXCHANGE_SUFFIX = re.compile(r"\.(NS|BO)$")
+_CLASS_SHARE = re.compile(r"([A-Za-z]{1,5})\.([A-Za-z])")
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,17 @@ class Universe:
 def symbol_of(ticker: str) -> str:
     """RELIANCE.NS -> RELIANCE."""
     return _EXCHANGE_SUFFIX.sub("", ticker)
+
+
+def as_stored(text: str, market: Market) -> str:
+    """``BRK.B``, as most US sites write a share class, is ``BRK-B`` here. Anything else, and India's, is unchanged."""
+    return _CLASS_SHARE.sub(r"\1-\2", text) if market == US and _CLASS_SHARE.fullmatch(text) else text
+
+
+def find_stock(uni: Universe, symbol: str, market: Market) -> UniverseStock | None:
+    """The enabled stock a person means by ``symbol``: " reliance.ns ", or "BRK.B" in the US."""
+    wanted = symbol_of(as_stored(symbol.strip().upper(), market))
+    return next((stock for stock in uni.stocks if stock.symbol == wanted), None)
 
 
 def _stock(ticker: str, name: str | None = None) -> UniverseStock:

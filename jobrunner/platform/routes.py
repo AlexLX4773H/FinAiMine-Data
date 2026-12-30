@@ -76,7 +76,7 @@ from jobrunner.platform.state_store import (
     serialise,
 )
 from jobrunner.platform.stock_rows import build_detail, build_nifty_history, build_stock_history, build_stocks_response, normalise_symbol
-from jobrunner.platform.universe import Universe, load_universe
+from jobrunner.platform.universe import Universe, find_stock, load_universe
 from jobrunner.platform.warehouse import Warehouse
 from jobrunner.users import sees_predictions, sees_us
 
@@ -349,8 +349,7 @@ def register(app: FastAPI, web: Web) -> None:
     ) -> StockIntraday:
         if sessions not in (1, 2, 5):
             raise HTTPException(422, "sessions must be 1, 2, or 5")
-        wanted = normalise_symbol(symbol)
-        stock = next((x for x in c.universe.stocks if x.symbol == wanted), None)
+        stock = find_stock(c.universe, symbol, c.market)
         if stock is None:
             raise _not_tracked_stock(symbol)
         return c.live.get(stock.ticker, sessions, symbol=stock.symbol)

@@ -25,6 +25,7 @@ from jobrunner.platform import stock_rows
 from jobrunner.platform.calc import dated, window_return_pct
 from jobrunner.platform.company_financials import build_fundamentals
 from jobrunner.platform.predictions import load_prediction_snapshot
+from jobrunner.platform.universe import as_stored
 from jobrunner.platform.warehouse import TABLES, Warehouse
 from jobrunner.users import US_ACCESS_DENIED_MSG, CurrentUser, sees_us
 from tests.jobrunner.us_world import LAST, login, PASSWORD, results_rows, workspace_login, world, WRITE
@@ -369,6 +370,18 @@ def test_us_shareholding_is_snapshots_and_may_pass_100(world):
         {"as_of": "2026-12-01", "insiders_pct": 1.7, "institutions_pct": 66.5}]}
     empty = world.client("writer").get("/api/stocks/BRK-B/shareholding?market=us").json()
     assert empty["snapshots"] == [] and "quarters" not in empty
+
+
+def test_a_share_class_may_be_written_with_a_dot(world):
+    """BRK.B, as most US sites write it. India's symbols are taken as they are."""
+    c = world.client("writer")
+    for path in ("", "/history", "/intraday", "/shareholding", "/financial-performance", "/predictions"):
+        dash, dot = (c.get(f"/api/stocks/{symbol}{path}?market=us") for symbol in ("BRK-B", "brk.b"))
+        assert (dot.status_code, dot.json()) == (dash.status_code, dash.json()), path
+    assert c.get("/api/stocks/BRK.B?market=us").json()["symbol"] == "BRK-B"
+    assert [r["id"] for r in c.get("/api/search?q=brk.b&market=us").json()["results"]] == ["BRK-B"]
+    assert c.get("/api/stocks/BRK.B").status_code == 404 and as_stored("BRK.B", IN) == "BRK.B"
+    assert [as_stored(text, US) for text in ("apple inc. b", "3.M", "BF.B", "BRK.")] == ["apple inc. b", "3.M", "BF-B", "BRK."]
 
 
 def test_us_news_uses_new_yorks_day(world):

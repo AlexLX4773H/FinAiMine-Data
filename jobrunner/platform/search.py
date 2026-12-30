@@ -14,7 +14,7 @@ from jobrunner.platform.calc import round_value
 from jobrunner.platform.funds import build_funds_response
 from jobrunner.platform.schemas import SearchResponse, SearchResult
 from jobrunner.platform.stock_rows import load_snapshot, nifty_quote, rows_for
-from jobrunner.platform.universe import Universe
+from jobrunner.platform.universe import Universe, as_stored
 from jobrunner.platform.warehouse import Warehouse
 
 MAX_PER_KIND = 8
@@ -48,7 +48,8 @@ def search(wh: Warehouse, uni: Universe, s: Settings, q: str | None) -> SearchRe
                          ret_1d_pct=round_value(t.nifty_ret_1d))
         )
     rows, _ = rows_for(wh, t, uni, s)
-    stocks = [r for r in rows if r.symbol.lower().startswith(q) or _word_prefix(r.name, q)]
+    prefix = as_stored(q, wh.market)
+    stocks = [r for r in rows if r.symbol.lower().startswith(prefix) or _word_prefix(r.name, q)]
     results += [
         SearchResult(kind="stock", id=r.symbol, name=r.name, last=r.close, ret_1d_pct=r.ret_1d_pct)
         for r in stocks[:MAX_PER_KIND]

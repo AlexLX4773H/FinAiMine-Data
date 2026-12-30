@@ -31,7 +31,7 @@ from jobrunner.platform.schemas import (
     ShareholdingSnapshot,
     USShareholdingResponse,
 )
-from jobrunner.platform.universe import Universe, symbol_of
+from jobrunner.platform.universe import Universe, find_stock
 from jobrunner.platform.warehouse import Warehouse
 
 SHAREHOLDING_SOURCE = "silver_shareholding"
@@ -284,8 +284,7 @@ def build_shareholding(
     *,
     limit: int = 20,
 ) -> Optional[ShareholdingResponse | USShareholdingResponse]:
-    wanted = symbol_of(symbol.strip().upper())
-    stock = next((s for s in uni.stocks if s.symbol == wanted), None)
+    stock = find_stock(uni, symbol, wh.market)
     if stock is None:
         return None
     sh_map = load_shareholding_map(wh)
@@ -342,8 +341,7 @@ def build_financial_performance(
     uni: Universe,
     symbol: str,
 ) -> Optional[FinancialPerformanceResponse]:
-    wanted = symbol_of(symbol.strip().upper())
-    stock = next((s for s in uni.stocks if s.symbol == wanted), None)
+    stock = find_stock(uni, symbol, wh.market)
     if stock is None:
         return None
     res_map = load_results_map(wh)

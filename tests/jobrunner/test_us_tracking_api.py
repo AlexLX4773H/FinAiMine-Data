@@ -41,6 +41,14 @@ def test_us_tracking_search_offers_only_us_listed_shares_and_etfs(world, yahoo):
     assert india == ["PLTR", "BRK-A", "SPY", "TCEHY", "VFIAX", "RELIANCE.NS", "SAP.DE", "NOEXCH"]
 
 
+def test_us_tracking_search_asks_yahoo_for_a_share_class_its_way(world, monkeypatch):
+    asked = []
+    monkeypatch.setattr(tracking, "yf", SimpleNamespace(Search=lambda q, **k: asked.append(q) or SimpleNamespace(quotes=[])))
+    c = world.client("writer")
+    c.get("/api/tracking/search?q=BF.B&market=us"), c.get("/api/tracking/search?q=BF.B")
+    assert asked == ["BF-B", "BF.B"]
+
+
 def _ask(c, symbol, market="us"):
     return c.post(f"/api/tracking/requests?market={market}", json={"symbol": symbol}, headers=WRITE)
 
