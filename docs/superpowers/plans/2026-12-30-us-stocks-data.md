@@ -156,6 +156,13 @@ The dashboard loads every prediction guess, every outcome and every news article
 
 Period lengths in days: quarter 80–100, nine months 260–285, year 350–380. Revenue tags, first with a value for that period wins: `Revenues`, `RevenuesNetOfInterestExpense`, `RevenueFromContractWithCustomerExcludingAssessedTax`, `RevenueFromContractWithCustomerIncludingAssessedTax`, `SalesRevenueNet`. Profit: `NetIncomeLoss`. The value is from the latest filing; `published_at` is the first filing's date.
 
+Rules added 30 Dec 2026 after reading real files (Apple, Alphabet, JPMorgan, Walmart, Berkshire, Exxon):
+- **Only 10-K and 10-Q filings count** (with `/A` and transition forms). Proxy statements repeat rounded figures: JPMorgan's 2025 profit is 57048000000 in the 10-K and 57000000000 in a later proxy.
+- **A derived fourth quarter subtracts like from like:** the first tag that has both the year and the nine months with the same start date. JPMorgan reports `Revenues` for the year only, and `RevenuesNetOfInterestExpense` for both.
+- **One row per period:** `filing_id` depends on ticker, period and period type only, so a restated value replaces the old one. `revision` is the form (`10-K`, `10-Q`), or `derived` for a derived quarter; there is no new column. `source` is `SEC`, `source_url` is the filing's folder on sec.gov, `consolidated` is true, `total_income` equals `revenue` because the pages show `total_income`, and `owners_profit` equals `profit`.
+- **A data file can lack its newest filing** (Exxon's old number does). That filing is recorded as a `missing` row in Bronze and looked for again after 7 days, not every day.
+- **A company can move to a new SEC number** (Exxon did on 1 July 2026; the old number lists no tickers, and our list already has the new one, whose history starts in 2025). If the SEC's record doesn't list the stock's ticker, the job logs a warning naming the stock and its `cik`, and keeps stored rows.
+
 - [ ] **Step 1: Failing tests.** Apple's year ending 2026-09-26 gives revenue 478834000000 and profit 132175000000; the fourth quarter is the year minus nine months with `derived = true`, and is absent when either is missing; no matching tag gives null revenue, not 0; `GOOG` and `GOOGL` both get rows from one download; an unchanged newest 10-K/10-Q skips the large download; the e-mail is sent to `www.sec.gov` and `data.sec.gov` and to nothing else; with no e-mail a stock without a `cik` is skipped with one log line naming `SEC_CONTACT_EMAIL`; a 403 or 429 stops SEC requests for that run and keeps stored rows.
 - [ ] **Step 2:** They fail.
 - [ ] **Step 3: Implement.** User-Agent is `FinAiMine` plus the e-mail when set.
@@ -207,6 +214,7 @@ Period lengths in days: quarter 80–100, nine months 260–285, year 350–380.
 - Below that: `market=us` and the `sp500` route answer 403, "US stocks are not available to this account."; so does reading or saving a `us:` state key. Stored `us:` values and US tracking requests are kept, and return if the role is raised again.
 - `market=in|us` (default `in`) on overview, search, stocks and their sub-routes, news, predictions and tracking. Anything else is 422.
 - `GET /api/index/sp500/history`. `/api/index/nifty50/history` is unchanged.
+- US results: sources read `SEC`, not `NSE`; each period carries `derived: true` when its `revision` is `derived` (US answers only); four quarters in a row are accepted without month-end dates, because companies such as Apple end quarters on a Saturday.
 - US shareholding answers `{symbol, source, snapshots: [{as_of, insiders_pct, institutions_pct}]}`.
 - News keeps the field `published_at_ist`; for the US its offset is New York's.
 - Saved-state keys: `^(us:)?(watchlist|layouts|prefs|drawings:[A-Z0-9&-]{1,20})$` or `formulas`.
