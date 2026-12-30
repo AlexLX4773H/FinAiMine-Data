@@ -1,9 +1,11 @@
 """Read-only, version-checked access to the local Delta warehouse."""
 
+import ctypes
 import inspect
+import sys
 import threading
 import time
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
@@ -12,7 +14,9 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 from deltalake import DeltaTable
-from pyarrow.dataset import Dataset, Scanner, field
+from pyarrow.dataset import Dataset, Expression, ParquetFragmentScanOptions, Scanner, field
+from pyarrow.fs import LocalFileSystem, SubTreeFileSystem
+from pyarrow.parquet import ParquetFile, filters_to_expression
 
 from config.markets import IN, Market
 
@@ -37,6 +41,8 @@ TABLES: dict[str, str] = {
 
 # Older supported Arrow releases lack the option to discard parquet metadata.
 _SCAN_OPTIONS = {"cache_metadata": False} if "cache_metadata" in inspect.signature(Dataset.scanner).parameters else {}
+
+_STREAM = ParquetFragmentScanOptions(pre_buffer=False, use_buffered_stream=True, buffer_size=256 * 1024)
 
 HISTORY = (
     "ticker", "date", "open", "high", "low", "close", "volume", "delivery_pct",
@@ -117,6 +123,19 @@ class FeatureHistory:
     current: Callable[[list], pd.DataFrame]
 
 
+def release_build_memory() -> None:
+    """Return free pages after a large snapshot reduction, before the next scan.
+
+    Arrow owns the decoder buffers. On glibc, NumPy/pandas also leave large
+    free arenas behind after their temporary arrays go out of scope.
+    """
+    pa.default_memory_pool().release_unused()
+    if sys.platform == "linux":
+        trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
+        if trim is not None:
+            trim(ctypes.c_size_t(0))
+
+
 class Warehouse:
     """Caches Delta snapshots and the dashboard values built from them.
 
@@ -137,11 +156,84 @@ class Warehouse:
         self.market = market
         self.recheck_s = recheck_s
         self._clock = clock
+        self._pinned = False
         self._cache: dict[str, _Cached] = {}
         self._memos: dict[Hashable, _Memo] = {}
         self._lock = threading.Lock()
         self._build_locks: dict[Hashable, threading.Lock] = {}
         self._table_locks = {key: threading.Lock() for key in TABLES}
+
+    def pin(self, keys: tuple[str, ...]) -> "Warehouse":
+        """A read-only view that never rechecks its tables, even during a long request."""
+        view = Warehouse(self.root, self.market)
+        view._cache = {key: self._entry(key) for key in keys}
+        view._pinned = True
+        return view
+
+    def _dataset(self, key: str, table: DeltaTable) -> Dataset:
+        # Use native local streams for bounded reads without crossing the Python
+        # filesystem bridge on every buffer refill. Delta still selects fragments.
+        root = self.root / (self.market.db_prefix + TABLES[key])
+        fs = SubTreeFileSystem(root.resolve().as_posix(), LocalFileSystem())
+        return table.to_pyarrow_dataset(filesystem=fs)
+
+    def rows(self, key: str, columns: tuple[str, ...], filters: list[tuple] | Expression) -> pd.DataFrame:
+        """Project matching rows of this version. Predicates use Arrow's typed DNF format."""
+        entry = self._entry(key)
+        if entry.table is None:
+            return pd.DataFrame()
+        dataset = self._dataset(key, entry.table)
+        projection = [c for c in columns if c in dataset.schema.names]
+        predicate = filters
+        if not isinstance(filters, Expression):
+            predicate = filters_to_expression(filters) if filters else None
+        # Decode a single row group at a time. Parallel column decoding
+        # speeds up the wide guess history without prefetching whole files.
+        pieces = []
+        for fragment in dataset.get_fragments(filter=predicate):
+            for group in fragment.split_by_row_group():
+                scanner = group.scanner(schema=dataset.schema, columns=projection, filter=predicate,
+                                        batch_size=16384, fragment_scan_options=_STREAM,
+                                        fragment_readahead=1, batch_readahead=1,
+                                        use_threads=key == "gold_prediction_guesses", **_SCAN_OPTIONS)
+                result = scanner.to_table()
+                if len(result):
+                    pieces.append(result)
+                del scanner, result
+                # Decoder pages otherwise accumulate across successive scans.
+                pa.default_memory_pool().release_unused()
+        if not pieces:
+            return dataset.schema.empty_table().select(projection).to_pandas()
+        return pa.concat_tables(pieces).to_pandas(split_blocks=True, use_threads=False)
+
+    def batches(self, key: str, columns: tuple[str, ...], *, required: tuple[str, ...] = ()) -> Iterator[pd.DataFrame]:
+        """Bound conversion to pandas to one batch, in the same order as table()."""
+        entry = self._entry(key)
+        if entry.table is None:
+            return
+        dataset = self._dataset(key, entry.table)
+        if not set(required).issubset(dataset.schema.names):
+            return
+        projection = [c for c in columns if c in dataset.schema.names]
+        for fragment in dataset.get_fragments():
+            # Dataset scanners may decode a whole row group ahead of the
+            # consumer. Stream each Delta-selected file directly when its
+            # physical schema matches. Let Arrow restore partition columns
+            # and resolve schema evolution for all other fragments.
+            with ParquetFile(fragment.path, filesystem=dataset.filesystem, pre_buffer=False,
+                             buffer_size=256 * 1024) as parquet:
+                schema = parquet.schema_arrow
+                if all(c in schema.names and schema.field(c).type == dataset.schema.field(c).type
+                       for c in projection):
+                    batches = parquet.iter_batches(columns=projection, batch_size=16384, use_threads=False)
+                else:
+                    batches = fragment.to_batches(schema=dataset.schema, columns=projection,
+                                                  batch_size=16384, use_threads=False)
+                for batch in batches:
+                    if len(batch):
+                        yield batch.to_pandas(split_blocks=True, use_threads=False)
+                    del batch
+        release_build_memory()
 
     def table(self, key: str) -> pd.DataFrame:
         """Return the table as a DataFrame, or an empty frame when it is missing.
@@ -152,6 +244,8 @@ class Warehouse:
 
     def _entry(self, key: str) -> _Cached:
         """Pin the Delta version, without retaining raw frames alongside derived values."""
+        if self._pinned:
+            return self._cache[key]
         path = self.root / (self.market.db_prefix + TABLES[key])
         with self._table_locks[key]:
             now = self._clock()

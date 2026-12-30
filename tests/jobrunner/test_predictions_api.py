@@ -2,6 +2,7 @@
 
 import dataclasses
 from pathlib import Path
+import random
 import re
 from types import SimpleNamespace
 
@@ -13,11 +14,13 @@ from fastapi.testclient import TestClient
 from jobrunner.config import Settings
 from jobrunner.db import Db
 from jobrunner.main import create_app
+from jobrunner.platform import predictions as pred
+from jobrunner.platform.calc import iso_dates
 from jobrunner.platform.market import build_market_overview
 from jobrunner.platform.predictions import _latest_backtest_map, _live_score, _with_results
 from jobrunner.platform.stock_rows import model_for
-from jobrunner.platform.universe import load_universe
-from jobrunner.platform.warehouse import Warehouse
+from jobrunner.platform.universe import Universe, UniverseStock, load_universe
+from jobrunner.platform.warehouse import TABLES, Warehouse
 from models.horizons import HORIZON_IDS, make_guess_id
 from tests.jobrunner.platform_factories import (
     PREDICTIONS_SCHEMA,
@@ -334,3 +337,79 @@ def test_a_second_run_on_the_same_day_waits_as_one_guess():
         for run in ("first", "second") for ticker in ("TCS.NS", "INFY.NS")
     ])
     assert _live_score(_with_results(guesses, pd.DataFrame())).pending == 2
+
+
+def test_prediction_random_differential(tmp_path, monkeypatch):
+    rng = random.Random(111)
+    uni = Universe([UniverseStock(t, t, t) for t in "ABC"], [])
+    guesses = pd.DataFrame([
+        dict(guess_id=f"{i:032x}", model_id=rng.choice(["pooled-gb", "other"]),
+             horizon=rng.choice(["1D", "1W", "X"]), ticker=rng.choice("ABCDa"),
+             issued_at=rng.choice([None, "10", "11"]), as_of_date=f"2026-12-0{rng.randrange(1, 5)}",
+             direction=rng.choice(["UP", "down", None]), predicted_return=rng.choice([rng.uniform(-1, 1), None]),
+             target_date_est=None if i % 2 else "2027-01-02") for i in range(800)])
+    outcomes = pd.DataFrame([
+        dict(guess_id=f"{rng.randrange(850):032x}", counted=rng.choice([True, False, None]),
+             right=rng.choice([True, False, None]), always_up_right=rng.choice([True, None]),
+             abs_error=rng.choice([None, rng.random()]), realized_return=rng.random(), target_date="2027-01-01")
+        for _ in range(900)])
+    # Test the non-hex path and a padded ID that matches for display only.
+    guesses.loc[0, "guess_id"] = "legacy"
+    outcomes.loc[0, "guess_id"] = " legacy "
+    for key, frame in zip(pred.PREDICTION_TABLES, [guesses, outcomes]):
+        write_deltalake(str(tmp_path / TABLES[key]), frame)
+    wh = Warehouse(tmp_path)
+    g = iso_dates(wh.table(pred.PREDICTION_TABLES[0]), ("as_of_date", "target_date_est"))
+    g["ticker"] = g.ticker.astype(str).str.upper()
+    o = wh.table(pred.PREDICTION_TABLES[1])
+    eager = _with_results(g, o)
+    by_id = {r["guess_id"].strip(): r for r in o.to_dict("records")}
+    scores = {k: _live_score(group) for k, group in eager.groupby(["model_id", "horizon"])}
+    ref = SimpleNamespace(guesses=eager, outcomes_by_guess=by_id, live_scores=scores, as_of=g.as_of_date.max(),
+                          models=tuple(pred.known_models(["other"])), backtests=pd.DataFrame())
+    batches = Warehouse.batches
+
+    def split(self, *args, **kwargs):
+        for frame in batches(self, *args, **kwargs):
+            for start in range(0, len(frame), 113):
+                yield frame.iloc[start:start + 113].reset_index(drop=True)
+
+    monkeypatch.setattr(Warehouse, "batches", split)
+    snap = pred.load_prediction_snapshot(wh)
+    assert len(snap.guesses) <= 2 * g.groupby(["model_id", "ticker", "horizon"]).ngroups
+    assert snap.live_scores == scores
+    for series, group in eager.groupby(["model_id", "ticker", "horizon"]):
+        model, ticker, horizon = series
+        expected = group.assign(issue=group.issued_at.fillna("")).sort_values(
+            ["as_of_date", "issue", "guess_id"], ascending=False).drop_duplicates("as_of_date").head(2)
+        recent = snap.guesses
+        got = recent[(recent.model_id == model) & (recent.ticker == ticker) & (recent.horizon == horizon)]
+        assert got.guess_id.tolist() == expected.guess_id.tolist()
+    reads = []
+    original = Warehouse.rows
+
+    def observe(self, key, columns, filters):
+        if key == pred.PREDICTION_TABLES[0]:
+            reads.append(filters)
+        return original(self, key, columns, filters)
+
+    def reference_history(snapshot, ticker, model, horizon):
+        sub = eager[(eager.ticker == ticker) & (eager.model_id == model) & (eager.horizon == horizon)]
+        return sub, by_id
+
+    def responses():
+        yield pred.get_board(wh)
+        for ticker in "ABC":
+            yield pred.forecasts_for(wh, ticker)
+        for model in ["pooled-gb", "other"]:
+            for horizon in HORIZON_IDS:
+                yield pred.get_latest(wh, uni, model=model, horizon=horizon)
+                for ticker in "ABC":
+                    yield pred.get_stock_predictions(wh, uni, ticker, model=model, horizon=horizon)
+
+    monkeypatch.setattr(Warehouse, "rows", observe)
+    actual = list(responses())
+    assert reads and all(any(col == "ticker" and len(values) <= 2 for col, op, values in f) for f in reads)
+    monkeypatch.setattr(pred, "load_prediction_snapshot", lambda wh: ref)
+    monkeypatch.setattr(pred, "_history", reference_history)
+    assert actual == list(responses())

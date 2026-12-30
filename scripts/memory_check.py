@@ -3,10 +3,13 @@
 import argparse
 import multiprocessing as mp
 import statistics
+import sys
 import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from itertools import chain
 from pathlib import Path
 
 import numpy as np
@@ -20,10 +23,12 @@ from jobrunner.config import Settings
 from jobrunner.platform.company_financials import load_shareholding_map
 from jobrunner.platform.instruments import load_instruments
 from jobrunner.platform.market import build_market_overview
-from jobrunner.platform.news import load_articles
+from jobrunner.platform.news import load_articles, query_news
+from jobrunner.platform.predictions import get_board, get_latest, get_stock_predictions, load_prediction_snapshot
 from jobrunner.platform.stock_rows import build_detail, build_stocks_response, load_snapshot
 from jobrunner.platform.universe import Universe, UniverseStock
 from jobrunner.platform.warehouse import TABLES, Warehouse
+from models.horizons import HORIZON_SESSIONS
 
 # India baseline row counts and mean non-null string lengths. Unmarked fields
 # are doubles, i and b mark integers and booleans. Features follow GOLD_DDLS.
@@ -81,6 +86,7 @@ TABLE_DATA = {
     "bronze_instruments": (17786,
         "source:5 code:6 kind:8 symbol:7 name:43 isin:12 isin_alt:12 series:1 _run_id:12 "
         "_ingested_at:32"),
+    "silver_fx_rates": (2600, "rate_date:10 base:3 quote:3 rate source:8 _run_id:12 _ingested_at:32"),
 }
 
 FEATURES = "gold_stock_features"
@@ -98,18 +104,84 @@ def random_text(rng, n, width):
     ])
 
 
-def generate(root, market, refresh=False):
+GROWING = {"gold_prediction_guesses", "gold_prediction_outcomes", "silver_news"}
+
+
+def year_batches(key, market, days, refresh):
+    rng = np.random.default_rng(123 + int(refresh))
+    stocks = symbols(market)
+    per_day = 12023 if market == US else 1745
+    news = key == "silver_news"
+    size = (760000 if market == US else 110000) if news else 252 * per_day
+    sources = random_text(rng, 64, 22)
+    dates = pa.array(days[-252:])
+    times = pa.array([d + "T12:00:00+00:00" for d in days[-252:]])
+    issued = pa.array([d + "T12:00:00.000000+00:00" for d in days[-252:]])
+    for start in range(0, size, 70000):
+        n = min(70000, size - start)
+        pos = np.arange(start, start + n)
+        slot = pos % per_day
+        day = pos // per_day
+        horizon = slot % 8
+        sessions = np.array(list(HORIZON_SESSIONS.values()))[horizon]
+        # Independent of the other columns, identical in both prediction tables.
+        ids = np.random.default_rng(start + int(refresh)).bytes(16 * n).hex().encode()
+        offsets = pa.py_buffer(np.arange(n + 1, dtype=np.int32) * 32)
+        data = {}
+        if news:
+            article = np.arange(n) * 5 // 7
+            day = pos * 252 // size
+            data.update(url=random_text(rng, int(article[-1])+1, 309).take(article),
+                        ticker=pa.array(stocks).take(pos % len(stocks)),
+                        source=sources.take(article % len(sources)),
+                        published_at=times.take(day), published_at_ist=times.take(day),
+                        sentiment_label=pa.array(["bullish", "bearish", "neutral"]).take(article % 3))
+        else:
+            data.update(guess_id=pa.Array.from_buffers(pa.string(), n, [None, offsets, pa.py_buffer(ids)]),
+                        model_id=pa.array(["pooled-gb", "stock-gb", "sector-gb"]).take(slot // 8 % 3),
+                        ticker=pa.array(stocks).take(slot // 24), horizon_sessions=sessions,
+                        horizon=pa.array(list(HORIZON_SESSIONS)).take(horizon),
+                        issued_at=issued.take(day), direction=pa.array(["UP", "DOWN"]).take(pos % 2),
+                        as_of_date=dates.take(day), train_end_date=dates.take(day),
+                        target_date=dates.take(np.minimum(day + sessions, 251)),
+                        target_date_est=dates.take(np.minimum(day + sessions, 251)))
+        columns = {}
+        for spec in TABLE_DATA[key][1].split():
+            name, _, kind = spec.partition(":")
+            if name in data:
+                columns[name] = data[name]
+            elif kind == "b":
+                columns[name] = rng.random(n) > .5
+            elif kind:
+                columns[name] = random_text(rng, n, int(kind))
+            else:
+                columns[name] = rng.random(n)
+        batch = pa.record_batch(columns)
+        if key == "gold_prediction_outcomes":
+            batch = batch.filter(pa.array(day + sessions < 252))
+        yield batch
+
+
+def generate(root, market, refresh=False, one_year=False):
     rng = np.random.default_rng(42 + int(refresh))
     stocks = symbols(market)
     days = pd.bdate_range(end="2026-12-29", periods=2512).strftime("%Y-%m-%d").to_numpy()
     # Task 5 changes index handling. Until then the platform recognises only ^NSEI.
     tickers = stocks + ["^NSEI"]
     for key, (rows, fields) in TABLE_DATA.items():
+        if one_year and key in GROWING:
+            batches = year_batches(key, market, days, refresh)
+            first = next(batches)
+            reader = pa.RecordBatchReader.from_batches(first.schema, chain([first], batches))
+            write_deltalake(str(root / (market.db_prefix + TABLES[key])), reader, mode="overwrite")
+            continue
         if refresh and key != FEATURES:
             continue
         n = rows
-        if market == US and key not in {"gold_prediction_guesses", "gold_prediction_outcomes",
-                                       "gold_prediction_backtests"}:
+        if key == "silver_fx_rates":
+            dates = pd.bdate_range(end="2026-12-29", periods=n).strftime("%Y-%m-%d").to_numpy()
+        elif market == US and key not in {"gold_prediction_guesses", "gold_prediction_outcomes",
+                                         "gold_prediction_backtests"}:
             n = round(rows * len(stocks) / 73)
         if key == FEATURES:
             n = len(tickers) * len(days) if market == US else rows
@@ -118,7 +190,7 @@ def generate(root, market, refresh=False):
             dates = np.tile(days[-sessions:], len(tickers))
             ticker = np.append(ticker, ["^NSEI"] * (n - len(ticker)))
             dates = np.append(dates, days[:n - len(dates)])
-        else:
+        elif key != "silver_fx_rates":
             ticker = np.resize(stocks, n)
             dates = rng.choice(days, n)
         data = {}
@@ -134,6 +206,10 @@ def generate(root, market, refresh=False):
                 values = dates
             elif name in ("published_at", "published_at_ist", "issued_at"):
                 values = [d + "T12:00:00+00:00" for d in dates]
+            elif name == "rate":
+                values = rng.uniform(70, 95, n)
+            elif name in ("base", "quote"):
+                values = np.repeat("USD" if name == "base" else "INR", n)
             elif name == "period_type":
                 values = rng.choice(["quarter", "year"], n)
             elif name == "coverage":
@@ -203,7 +279,47 @@ def kernel_peak(process):
     return 0
 
 
-def measure(root, scenario, limit):
+def route_times(wh, uni, one_year):
+    today = date(2026, 12, 29)
+    def feed(**kwargs):
+        options = dict(symbols=[], sentiment=None, source=None, start=date(2016, 1, 1),
+                       end=None, cursor=None, limit=25, today=today)
+        return query_news(wh, uni, **(options | kwargs))
+
+    first = feed()
+    deep = feed(end=date(2026 if one_year else 2017, 3, 1))
+    routes = {
+        "board": lambda: get_board(wh),
+        "latest": lambda: get_latest(wh, uni),
+        "history": lambda: get_stock_predictions(wh, uni, uni.stocks[0].symbol),
+        "news": lambda: feed(start=None),
+        "stock": lambda: feed(symbols=[uni.stocks[0].symbol]),
+        "sentiment": lambda: feed(sentiment="bullish"),
+        "source": lambda: feed(source=first.items[0].source),
+        "range": feed,
+        "deep": lambda: feed(cursor=deep.next_cursor),
+    }
+    elapsed = {}
+    for name, call in routes.items():
+        start = time.perf_counter()
+        call()
+        elapsed[name] = round(1000 * (time.perf_counter() - start), 2)
+    return elapsed
+
+
+def retained(wh, uni):
+    articles = load_articles(wh, uni)
+    snap = load_prediction_snapshot(wh)
+    facts = articles.facts.nbytes + articles.links.base.nbytes
+    latest = snap.guesses.memory_usage(index=True, deep=True).sum()
+    outcomes = sys.getsizeof(snap.outcomes_by_guess) + sum(
+        sys.getsizeof(row) + sum(map(sys.getsizeof, row.values())) for row in snap.outcomes_by_guess.values()
+    )
+    print(f"{wh.market.db_prefix or 'IN'} news {len(articles.facts)} articles {facts/1e6:.2f} MB "
+          f"latest {len(snap.guesses)} rows {latest/1e6:.2f} MB outcomes {outcomes/1e6:.2f} MB", flush=True)
+
+
+def measure(root, scenario, limit, one_year):
     now = 0
     india = requests(root, IN, lambda: now)
     serve(*india)
@@ -224,7 +340,7 @@ def measure(root, scenario, limit):
     cold = time.perf_counter() - start
     if scenario == "refresh":
         old = load_snapshot(us[0])
-        writer = CTX.Process(target=generate, args=(root, US, True))
+        writer = CTX.Process(target=generate, args=(root, US, True, one_year))
         writer.start()
         writer.join()
         if writer.exitcode:
@@ -233,6 +349,7 @@ def measure(root, scenario, limit):
         serve(*us)
         assert old is not load_snapshot(us[0])
         del old
+    serving_peak = max(peak, kernel_peak(process))
     warm = []
     for call in us[2]:
         times = []
@@ -241,6 +358,10 @@ def measure(root, scenario, limit):
             call()
             times.append((time.perf_counter() - start) * 1000)
         warm.append(round(statistics.median(times), 3))
+    routes = route_times(*us[:2], one_year)
+    if scenario == "first":
+        retained(*india[:2])
+        retained(*us[:2])
     stop.set()
     thread.join()
     steady = process.memory_info().rss
@@ -250,22 +371,25 @@ def measure(root, scenario, limit):
     print(f"{scenario} India={base/1e6:.1f} MB added sampled={(peak-base)/1e6:.1f} "
           f"kernel={kernel_mb} steady={(steady-base)/1e6:.1f} MB "
           f"cold={cold:.3f}s warm overview/stocks/detail={warm} ms", flush=True)
-    if max(peak, kernel) - base > limit * 1e6:
+    total = max(peak, kernel) / 1e6
+    print(f"total peak={total:.1f} MB routes ms={routes} before warm={serving_peak/1e6:.1f} MB", flush=True)
+    if (total > 1520 if one_year else total - base / 1e6 > limit) or max(routes.values()) >= 2000:
         raise SystemExit(1)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit-mb", type=float, default=600)
+    parser.add_argument("--one-year", action="store_true")
     args = parser.parse_args()
     print(f"pandas {pd.__version__}", flush=True)
     failed = False
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for market in (IN, US):
-            generate(root, market)
+            generate(root, market, one_year=args.one_year)
         for scenario in ("first", "refresh", "concurrent"):
-            child = CTX.Process(target=measure, args=(root, scenario, args.limit_mb))
+            child = CTX.Process(target=measure, args=(root, scenario, args.limit_mb, args.one_year))
             child.start()
             child.join()
             if child.exitcode:

@@ -9,7 +9,7 @@ import pytest
 from deltalake import write_deltalake
 
 from config.markets import US
-from jobrunner.platform import company_financials, funds
+from jobrunner.platform import company_financials, funds, warehouse
 from jobrunner.platform.fund_calculator import load_scheme_index
 from jobrunner.platform.instruments import load_instruments
 from jobrunner.platform.logos import logos_for
@@ -148,3 +148,55 @@ def test_builder_can_never_modify_another_builders_input(tmp_path):
     fresh = wh.derived((KEY,), "other", lambda frame: frame)
     assert changed.close.iloc[0] == 1.0
     assert fresh.close.iloc[0] == wh.table(KEY).close.iloc[0] == 3.0
+
+
+def test_pinned_filtered_projection(tmp_path):
+    key = "silver_news"
+    path = str(tmp_path / ("us_" + TABLES[key]))
+    data = pa.table({"ticker": ["X", "Y"], "url": ["a'b", "z"], "content": ["old", "other"]})
+    write_deltalake(path, data)
+    wh = Warehouse(tmp_path, US, recheck_s=0)
+    pinned = wh.pin((key,))
+    columns = ("ticker", "content", "missing")
+    filters = [("url", "in", ["a'b"])]
+    frame = wh.rows(key, columns, filters)
+    assert frame.to_dict("records") == [{"ticker": "X", "content": "old"}]
+    frame.loc[0, "content"] = "changed"
+    write_deltalake(path, data.slice(1), mode="overwrite")
+    assert wh.rows(key, columns, filters).empty
+    assert pinned.rows(key, columns, filters).content.tolist() == ["old"]
+    assert wh.rows("gold_prediction_guesses", columns, filters).empty
+
+
+def test_growing_tables_never_use_the_whole_frame_reader(tmp_path, monkeypatch):
+    make_warehouse(tmp_path)
+    make_config_store(tmp_path / "config")
+    wh = Warehouse(tmp_path)
+    uni = load_universe(tmp_path / "config", wh)
+    read = warehouse._read
+    batches = Warehouse.batches
+
+    def bounded(key, *args, **kwargs):
+        assert key not in {"silver_news", "gold_prediction_guesses", "gold_prediction_outcomes"}
+        return read(key, *args, **kwargs)
+
+    def projected(self, key, columns, **kwargs):
+        if key == "silver_news":
+            assert {"headline", "content"}.isdisjoint(columns)
+        return batches(self, key, columns, **kwargs)
+
+    monkeypatch.setattr(warehouse, "_read", bounded)
+    monkeypatch.setattr(Warehouse, "batches", projected)
+    load_prediction_snapshot(wh)
+    load_articles(wh, uni)
+
+
+def test_streamed_batches_restore_partition_columns_and_row_order(tmp_path):
+    key = "silver_news"
+    path = str(tmp_path / TABLES[key])
+    data = pa.table({"ticker": ["A", "B", "A"], "url": ["1", "2", "3"]})
+    write_deltalake(path, data, partition_by=["ticker"])
+    wh = Warehouse(tmp_path)
+    expected = wh.table(key)
+    actual = pd.concat(wh.batches(key, ("ticker", "missing", "url")), ignore_index=True)
+    assert actual.to_dict("records") == expected.to_dict("records")

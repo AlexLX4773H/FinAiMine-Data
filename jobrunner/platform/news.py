@@ -9,16 +9,22 @@ import base64
 import hashlib
 import html
 import json
-from collections import Counter
+import sqlite3
+import tempfile
+import threading
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, timedelta
+from itertools import groupby
+from typing import BinaryIO
 
+import numpy as np
 import pandas as pd
 
 from jobrunner.platform.calc import round_value, snippet
 from jobrunner.platform.schemas import CoveredSymbol, DayCounts, NewsItem, NewsResponse, NewsSummary, Sentiment
 from jobrunner.platform.universe import Universe
-from jobrunner.platform.warehouse import Warehouse
+from jobrunner.platform.warehouse import Warehouse, release_build_memory
 
 NEWS_SOURCE = "silver_news"
 IST = "Asia/Kolkata"
@@ -85,47 +91,108 @@ def _article(url: str, when: pd.Timestamp, source: object, headline: object, con
     )
 
 
-def _build_articles(frame: pd.DataFrame, symbol_of: dict[str, str]) -> tuple[Article, ...]:
-    """Every tracked article, one per URL, from a copy of ``silver_news``. Built once per table version."""
-    if frame.empty or any(col not in frame.columns for col in _COLUMNS):
-        return ()
-    tracked = frame["ticker"].isin(symbol_of)
-    has_url = frame["url"].map(lambda u: isinstance(u, str) and bool(u.strip())).fillna(False).astype(bool)
-    frame = frame[tracked & has_url]
-    if frame.empty:
-        return ()
-    parsed = pd.to_datetime(frame["published_at_ist"], utc=True, errors="coerce", format="ISO8601")
-    sane = parsed.between(_EARLIEST, _LATEST, inclusive="left").fillna(False).astype(bool)  # NaT is not between
-    frame = frame[sane].assign(when=parsed[sane].dt.tz_convert(IST).dt.floor("s"))
-    frame = frame.sort_values("ticker", kind="stable")
+@dataclass(frozen=True)
+class ArticleIndex:
+    tables: Warehouse
+    symbols: tuple[str, ...]
+    sources: dict[str, int]
+    facts: np.ndarray
+    links: np.ndarray
+    urls: BinaryIO
+    lock: threading.Lock
 
-    symbols: dict[str, set[str]] = {}
-    for url, ticker in zip(frame["url"], frame["ticker"]):
-        symbols.setdefault(url, set()).add(symbol_of[ticker])
-    first = frame.drop_duplicates("url")  # an article's fields come from its first row by ticker
-    return tuple(
-        _article(r.url, r.when, r.source, r.headline, r.content, r.sentiment_label, r.sentiment_compound,
-                 tuple(sorted(symbols[r.url])))
-        for r in first[list(_FIELDS)].itertuples(index=False)
-    )
+    def page(self, positions, symbol_of):
+        if not len(positions):
+            return []
+        urls = []
+        with self.lock:
+            for row in self.facts[positions]:
+                self.urls.seek(int(row["offset"]))
+                urls.append(self.urls.read(int(row["length"])).decode())
+        frame = self.tables.rows(NEWS_SOURCE, _COLUMNS, [("url", "in", urls)])
+        valid = _valid(frame, symbol_of).sort_values("ticker", kind="stable")
+        symbols = {u: set() for u in urls}
+        for url, ticker in zip(valid.url, valid.ticker):
+            symbols[url].add(symbol_of[ticker])
+        first = valid.drop_duplicates("url").set_index("url", drop=False).loc[urls]
+        return [_article(*r, tuple(sorted(symbols[r.url]))) for r in first[list(_FIELDS)].itertuples(index=False)]
 
 
-def load_articles(wh: Warehouse, uni: Universe) -> tuple[Article, ...]:
-    """Every tracked article, one per URL, in no particular order.
+def _valid(frame, symbol_of):
+    tracked = frame.ticker.isin(symbol_of)
+    frame = frame[tracked & frame.url.map(lambda u: isinstance(u, str) and bool(u.strip()))]
+    parsed = pd.to_datetime(frame.published_at_ist, utc=True, errors="coerce", format="ISO8601")
+    sane = parsed.between(_EARLIEST, _LATEST, inclusive="left")
+    return frame[sane].assign(when=parsed[sane].dt.tz_convert(IST).dt.floor("s"))
 
-    Memoised per ``silver_news`` version and set of tracked tickers; the tuple is shared, never mutate it.
-    """
+
+def _metadata(tables, symbol_of, sources):
+    projection = ("ticker", "url", "published_at_ist", "source", "sentiment_label")
+    labels = {label: i for i, label in enumerate(LABELS)}
+    ranks = {t: i for i, t in enumerate(sorted(symbol_of))}
+    for frame in tables.batches(NEWS_SOURCE, projection, required=_COLUMNS):
+        valid = _valid(frame, symbol_of)
+        for r in valid.itertuples(index=False):
+            source = _text(r.source)
+            yield (r.url, ranks[r.ticker], r.when.value, r.when.date().toordinal(),
+                   sources.setdefault(source, len(sources)), labels.get(_label(r.sentiment_label), 3))
+
+
+def _build_articles(tables, symbol_of):
+    # External sort groups exact URLs across fragments. Only the URL lookup file
+    # survives the build, closed automatically with the last reference to this version.
+    symbols = tuple(sorted(set(symbol_of.values())))
+    by_rank = [symbols.index(symbol_of[t]) for t in sorted(symbol_of)]
+    sources = {}
+    urls = tempfile.TemporaryFile()
+    dtype = [("time", "i8"), ("id", "S40"), ("day", "i4"), ("source", "i4"),
+             ("label", "u1"), ("offset", "i8"), ("length", "i8")]
+    with closing(sqlite3.connect("")) as db:
+        db.execute("CREATE TABLE articles(url, ticker, time, day, source, label)")
+        db.executemany("INSERT INTO articles VALUES(?,?,?,?,?,?)", _metadata(tables, symbol_of, sources))
+        n = db.execute("SELECT count(*) FROM articles").fetchone()[0]
+        links = np.empty((n, 2), dtype=np.int32)
+        rows = db.execute("SELECT * FROM articles ORDER BY url, ticker, rowid")
+
+        def grouped():
+            nonlocal used
+            for i, (url, group) in enumerate(groupby(rows, key=lambda r: r[0])):
+                first = next(group)
+                linked = {by_rank[first[1]]}
+                linked.update(by_rank[r[1]] for r in group)
+                for symbol in linked:
+                    links[used] = i, symbol
+                    used += 1
+                raw = url.encode()
+                offset = urls.tell()
+                urls.write(raw)
+                yield (-first[2], hashlib.sha1(raw).hexdigest(), *first[3:], offset, len(raw))
+
+        used = 0
+        facts = np.fromiter(grouped(), dtype=dtype)
+    order = np.lexsort((facts["id"], facts["time"]))
+    inverse = np.empty(len(order), dtype=np.int32)
+    inverse[order] = np.arange(len(order))
+    links = links[:used]
+    links[:, 0] = inverse[links[:, 0]]
+    return ArticleIndex(tables, symbols, sources, facts[order], links, urls, threading.Lock())
+
+
+def load_articles(wh: Warehouse, uni: Universe) -> ArticleIndex:
     symbol_of = {stock.ticker: stock.symbol for stock in uni.stocks}
-    return wh.derived(
-        ("silver_news",), "articles", lambda frame: _build_articles(frame, symbol_of), extra=tuple(sorted(symbol_of.items()))
-    )
+    keys = (NEWS_SOURCE,)
+    tables = wh.pin(keys)
+    token = tables.versions(keys), tuple(sorted(symbol_of.items()))
+
+    def build():
+        articles = _build_articles(tables, symbol_of)
+        release_build_memory()
+        return articles
+
+    return wh.memo("articles", token, build)
 
 
 # ---- cursor ----------------------------------------------------------------------------
-
-
-def _sort_key(article: Article) -> tuple[int, str]:
-    return (-article.when.value, article.id)
 
 
 def encode_cursor(article: Article) -> str:
@@ -151,17 +218,8 @@ def decode_cursor(cursor: str) -> tuple[int, str]:
 # ---- the query -------------------------------------------------------------------------
 
 
-def _counts(label_counts: Counter[str | None]) -> dict[str, int]:
-    return {label: label_counts[label] for label in LABELS}
-
-
-def _daily(articles: list[Article], end: date) -> list[DayCounts]:
-    """The 14 IST days ending at ``end``, oldest first, every day present."""
-    tallies: dict[date, Counter[str | None]] = {}
-    for a in articles:
-        tallies.setdefault(a.day, Counter())[a.label] += 1
-    days = [end - timedelta(days=n) for n in range(DAILY_DAYS - 1, -1, -1)]
-    return [DayCounts(date=day.isoformat(), **_counts(tallies.get(day, Counter()))) for day in days]
+def _counts(labels):
+    return {label: int(labels[i]) for i, label in enumerate(LABELS)}
 
 
 def _item(a: Article) -> NewsItem:
@@ -193,41 +251,51 @@ def query_news(
 ) -> NewsResponse:
     sentiment, source = sentiment or None, source or None  # an empty param means no filter
     after = decode_cursor(cursor) if cursor else None  # an empty cursor is the first page
-    articles = load_articles(wh, uni)
-    newest = max((a.day for a in articles), default=None)
-
+    index = load_articles(wh, uni)
+    facts = index.facts
+    article, symbol = index.links.T
     to = end if end is not None else today
     frm = start if start is not None else to - timedelta(days=DEFAULT_WINDOW_DAYS - 1)
     wanted = {s.strip().upper() for s in symbols if s.strip()}
-
-    # Two shared filters, then the two summary exceptions peel one filter each.
-    scoped = [
-        a
-        for a in articles
-        if (not wanted or wanted.intersection(a.symbols)) and (sentiment is None or a.label == sentiment)
-    ]
-    in_window = [a for a in scoped if frm <= a.day <= to]
-    filtered = [a for a in in_window if source is None or a.source == source]
-    filtered.sort(key=_sort_key)
-
-    daily_basis = [a for a in scoped if source is None or a.source == source]
-    covered = Counter(symbol for a in filtered for symbol in a.symbols)
-    ranked = sorted(covered.items(), key=lambda kv: (-kv[1], kv[0]))[:MOST_COVERED_LIMIT]
-    labels = Counter(a.label for a in filtered)
-
-    remaining = filtered if after is None else [a for a in filtered if _sort_key(a) > after]
-    page = remaining[:limit]
-
+    scoped = np.ones(len(facts), bool)
+    if wanted:
+        codes = [i for i, name in enumerate(index.symbols) if name in wanted]
+        scoped[:] = False
+        scoped[article[np.isin(symbol, codes)]] = True
+    if sentiment:
+        scoped &= facts["label"] == (LABELS.index(sentiment) if sentiment in LABELS else -1)
+    in_window = scoped & (facts["day"] >= frm.toordinal()) & (facts["day"] <= to.toordinal())
+    source_ids = set(np.unique(facts["source"][in_window]).tolist())
+    sources = sorted(s for s, code in index.sources.items() if s and code in source_ids)
+    if source:
+        scoped &= facts["source"] == index.sources.get(source, -1)
+    filtered = in_window & scoped
+    covered = np.bincount(symbol[filtered[article]], minlength=len(index.symbols))
+    ranked = sorted(((s, int(n)) for s, n in zip(index.symbols, covered) if n),
+                    key=lambda kv: (-kv[1], kv[0]))[:MOST_COVERED_LIMIT]
+    labels = np.bincount(facts["label"][filtered], minlength=4)
+    first_day = to - timedelta(days=DAILY_DAYS - 1)
+    daily = scoped & (facts["day"] >= first_day.toordinal()) & (facts["day"] <= to.toordinal())
+    bins = (facts["day"][daily] - first_day.toordinal()) * 4 + facts["label"][daily]
+    counts = np.bincount(bins, minlength=DAILY_DAYS * 4).reshape(-1, 4)
+    if after is not None:
+        when, aid = after
+        left, right = facts["time"].searchsorted(when), facts["time"].searchsorted(when, side="right")
+        filtered[:left] = False
+        filtered[left:right] &= facts["id"][left:right] > aid.encode()
+    remaining = np.flatnonzero(filtered)
+    page = index.page(remaining[:limit], {s.ticker: s.symbol for s in uni.stocks})
     return NewsResponse(
-        as_of=None if newest is None else newest.isoformat(),
+        as_of=date.fromordinal(int(facts["day"][0])).isoformat() if len(facts) else None,
         source=NEWS_SOURCE,
         items=[_item(a) for a in page],
         next_cursor=encode_cursor(page[-1]) if len(remaining) > limit else None,
         summary=NewsSummary(
-            total=len(filtered),
+            total=int(labels.sum()),
             **_counts(labels),
-            daily_14=_daily(daily_basis, to),
+            daily_14=[DayCounts(date=(first_day + timedelta(days=i)).isoformat(), **_counts(row))
+                      for i, row in enumerate(counts)],
             most_covered=[CoveredSymbol(symbol=symbol, count=count) for symbol, count in ranked],
-            sources=sorted({a.source for a in in_window if a.source}),
+            sources=sources,
         ),
     )

@@ -7,9 +7,11 @@ import dataclasses
 import hashlib
 import html
 import json
+import random
 import re
 import sqlite3
 import threading
+from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote
@@ -31,7 +33,7 @@ from jobrunner.platform import funds, news, schemas, stock_rows
 from jobrunner.platform.calc import cagr_pct, dated, excess_pts, iso_dates, num, pct, snippet, spark, window_return_pct
 from jobrunner.platform.routes import today_ist
 from jobrunner.platform.state_store import KEY_RE, MAX_VALUE_BYTES, StateStore, VersionConflict
-from jobrunner.platform.universe import load_universe, symbol_of
+from jobrunner.platform.universe import Universe, UniverseStock, load_universe, symbol_of
 from jobrunner.platform.warehouse import TABLES, Warehouse
 from tests.jobrunner.platform_factories import (
     FUNDAMENTALS_SCHEMA,
@@ -801,3 +803,148 @@ def test_empty_warehouse_and_symbols_with_ampersand(tmp_path, platform_settings,
     }
     assert c.get("/api/funds").json()["funds"] == []
     assert c.get("/api/news").json()["summary"]["total"] == 0
+
+
+# Eager reference from before pagination moved to the compact index.
+def _reference_articles(frame: pd.DataFrame, symbol_of: dict[str, str]) -> tuple[news.Article, ...]:
+    """Every tracked article, one per URL, from a copy of ``silver_news``. Built once per table version."""
+    if frame.empty or any(col not in frame.columns for col in news._COLUMNS):
+        return ()
+    tracked = frame["ticker"].isin(symbol_of)
+    has_url = frame["url"].map(lambda u: isinstance(u, str) and bool(u.strip())).fillna(False).astype(bool)
+    frame = frame[tracked & has_url]
+    if frame.empty:
+        return ()
+    parsed = pd.to_datetime(frame["published_at_ist"], utc=True, errors="coerce", format="ISO8601")
+    sane = parsed.between(news._EARLIEST, news._LATEST, inclusive="left").fillna(False).astype(bool)  # NaT is not between
+    frame = frame[sane].assign(when=parsed[sane].dt.tz_convert(news.IST).dt.floor("s"))
+    frame = frame.sort_values("ticker", kind="stable")
+
+    symbols: dict[str, set[str]] = {}
+    for url, ticker in zip(frame["url"], frame["ticker"]):
+        symbols.setdefault(url, set()).add(symbol_of[ticker])
+    first = frame.drop_duplicates("url")  # an article's fields come from its first row by ticker
+    return tuple(
+        news._article(r.url, r.when, r.source, r.headline, r.content, r.sentiment_label, r.sentiment_compound,
+                 tuple(sorted(symbols[r.url])))
+        for r in first[list(news._FIELDS)].itertuples(index=False)
+    )
+
+
+def _reference_key(article):
+    return -article.when.value, article.id
+
+
+def _reference_counts(counts):
+    return {label: counts[label] for label in news.LABELS}
+
+
+def _reference_daily(articles, end):
+    days = [end - timedelta(days=n) for n in range(13, -1, -1)]
+    return [schemas.DayCounts(date=d.isoformat(), **_reference_counts(Counter(a.label for a in articles if a.day == d)))
+            for d in days]
+
+
+def _reference_news(articles, *, symbols, sentiment, source, start, end, cursor, limit, today):
+    sentiment, source = sentiment or None, source or None  # an empty param means no filter
+    after = news.decode_cursor(cursor) if cursor else None  # an empty cursor is the first page
+    newest = max((a.day for a in articles), default=None)
+
+    to = end if end is not None else today
+    frm = start if start is not None else to - timedelta(days=news.DEFAULT_WINDOW_DAYS - 1)
+    wanted = {s.strip().upper() for s in symbols if s.strip()}
+
+    # Two shared filters, then the two summary exceptions peel one filter each.
+    scoped = [
+        a
+        for a in articles
+        if (not wanted or wanted.intersection(a.symbols)) and (sentiment is None or a.label == sentiment)
+    ]
+    in_window = [a for a in scoped if frm <= a.day <= to]
+    filtered = [a for a in in_window if source is None or a.source == source]
+    filtered.sort(key=_reference_key)
+
+    daily_basis = [a for a in scoped if source is None or a.source == source]
+    covered = Counter(symbol for a in filtered for symbol in a.symbols)
+    ranked = sorted(covered.items(), key=lambda kv: (-kv[1], kv[0]))[:news.MOST_COVERED_LIMIT]
+    labels = Counter(a.label for a in filtered)
+
+    remaining = filtered if after is None else [a for a in filtered if _reference_key(a) > after]
+    page = remaining[:limit]
+
+    return news.NewsResponse(
+        as_of=None if newest is None else newest.isoformat(),
+        source=news.NEWS_SOURCE,
+        items=[news._item(a) for a in page],
+        next_cursor=news.encode_cursor(page[-1]) if len(remaining) > limit else None,
+        summary=news.NewsSummary(
+            total=len(filtered),
+            **_reference_counts(labels),
+            daily_14=_reference_daily(daily_basis, to),
+            most_covered=[news.CoveredSymbol(symbol=symbol, count=count) for symbol, count in ranked],
+            sources=sorted({a.source for a in in_window if a.source}),
+        ),
+    )
+
+
+def test_news_random_page_walks(tmp_path, monkeypatch):
+    rng = random.Random(47)
+    uni = Universe([UniverseStock(t, t, t) for t in "ABC"], [])
+    rows = [dict(ticker=rng.choice("ABCD"), url=rng.choice([None, " ", *map(str, range(80))]),
+                 published_at_ist=rng.choice(["2026-12-10", "2026-12-11T20:01:03.123Z", "2026-12-12",
+                                              "bad", "1969-01-01", "2250-01-01", None]),
+                 source=rng.choice(["one", "two", None]), sentiment_label=rng.choice([" bullish ", "neutral", None]),
+                 headline=rng.choice([None, f"H &amp; {i}"]), content=rng.choice([None, str(i)]),
+                 sentiment_compound=rng.choice([None, rng.random()])) for i in range(700)]
+    path = str(tmp_path / TABLES["silver_news"])
+    write_deltalake(path, pa.Table.from_pylist(rows))
+    wh = Warehouse(tmp_path)
+    articles = _reference_articles(wh.table("silver_news"), {t: t for t in "ABC"})
+    reads = []
+    original = Warehouse.rows
+
+    def observe(self, key, columns, filters):
+        if "content" in columns or "headline" in columns:
+            reads.append(filters)
+        return original(self, key, columns, filters)
+
+    monkeypatch.setattr(Warehouse, "rows", observe)
+    pages = 0
+    for i in range(40):
+        params = dict(symbols=rng.choice([[], [" a "], ["A", "B"]]), sentiment=rng.choice([None, "bullish"]),
+                      source=rng.choice([None, "one", "two"]), start=rng.choice([None, date(2026, 12, 12)]),
+                      end=None, today=date(2026, 12, 13), cursor=None, limit=rng.randint(1, 6))
+        while True:
+            reads.clear()
+            expected = _reference_news(articles, **params)
+            assert news.query_news(wh, uni, **params) == expected
+            assert reads == ([[("url", "in", [a.url for a in expected.items])]] if expected.items else [])
+            pages += 1
+            if not expected.next_cursor:
+                break
+            params["cursor"] = expected.next_cursor
+    assert pages >= 100
+    print("news pages", pages)
+
+
+def test_news_page_uses_the_index_version(tmp_path, monkeypatch):
+    uni = Universe([UniverseStock("A", "A", "A")], [])
+    path = str(tmp_path / TABLES["silver_news"])
+    data = pa.table(dict(ticker=["A"], headline=["old"], source=["paper"], url=["url"],
+                         published_at_ist=["2026-12-12"], content=["story"],
+                         sentiment_label=["bullish"], sentiment_compound=[0.1]))
+    write_deltalake(path, data)
+    wh = Warehouse(tmp_path, recheck_s=0)
+    original = Warehouse.rows
+
+    def replace(self, key, columns, filters):
+        write_deltalake(path, data.set_column(1, "headline", pa.array(["new"])), mode="overwrite")
+        assert wh.versions((key,)) == (1,)
+        return original(self, key, columns, filters)
+
+    monkeypatch.setattr(Warehouse, "rows", replace)
+    params = dict(symbols=[], sentiment=None, source=None, start=None, end=None,
+                  cursor=None, limit=1, today=date(2026, 12, 13))
+    assert news.query_news(wh, uni, **params).items[0].headline == "old"
+    monkeypatch.setattr(Warehouse, "rows", original)
+    assert news.query_news(wh, uni, **params).items[0].headline == "new"
