@@ -17,6 +17,7 @@ import requests
 import yfinance as yf
 
 from config import settings, store
+from config.market_args import require_market
 from config.markets import IN, Market
 from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import upsert_delta_table
@@ -589,4 +590,5 @@ def run_ingest_prices(
 
 
 if __name__ == "__main__":
+    require_market()
     run_ingest_prices()

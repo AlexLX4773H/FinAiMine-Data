@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from config import settings, store
+from config.market_args import require_market
 from config.settings import TABLE_PATHS, equity_tickers, new_run_id, ticker_to_nse_symbol
 from config.spark_config import read_delta_table
 from etl import run_state
@@ -622,7 +623,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser = argparse.ArgumentParser(description="Ingest public NSE shareholding, results, and profiles")
     parser.add_argument("--tickers", help="Comma-separated list of tickers (e.g. TCS.NS,HDFCBANK.NS)")
     parser.add_argument("--full", action="store_true", help="Allow 60-minute budget for initial load")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(require_market(argv))
     tickers = [t.strip().upper() for t in args.tickers.split(",") if t.strip()] if args.tickers else None
     run_ingest_nse_filings(tickers=tickers, full=args.full)
 

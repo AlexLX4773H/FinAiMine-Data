@@ -22,6 +22,7 @@ import pandas as pd
 import yfinance as yf
 
 from config import settings, store
+from config.market_args import require_market
 from config.markets import IN, Market
 from config.settings import new_run_id
 from config.store import KeyRange
@@ -418,4 +419,5 @@ def run_ingest_intraday(
 
 
 if __name__ == "__main__":
+    require_market()
     run_ingest_intraday()

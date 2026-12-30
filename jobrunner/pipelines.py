@@ -12,7 +12,7 @@ import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, TypeVar
 
 from config import store
-from config.markets import IN
+from config.markets import MARKETS
 from jobrunner import jobs, targets
 from jobrunner.config import Settings
 from jobrunner.db import Db, RunRow, StepRow
@@ -131,18 +131,26 @@ def definition_chips(steps: Sequence[StepRow], db: Db, settings: Settings) -> Li
              "href": None, "missing": step_state(step, settings) == "missing"} for step in steps]
 
 
-def _switched_off(job_id: str) -> bool:
-    """Is this ingest job's source switched off on the Config page? (The job then does nothing.)"""
+# Jobs that follow another source's switch.
+_SWITCH_OF = {"profile": "fundamentals"}
+
+
+def _switched_off(spec: jobs.JobSpec) -> bool:
+    """Is this ingest job's source switched off on its country's Config page? (The job then does nothing.)"""
+    job_id = spec.id.removeprefix(jobs.US_PREFIX)
+    if not job_id.startswith("ingest_"):
+        return False
+    name = job_id.removeprefix("ingest_")
     try:
-        source = getattr(store.load("ingestion", market=IN).sources, job_id.removeprefix("ingest_"), None)
+        source = getattr(store.load("ingestion", market=MARKETS[spec.market]).sources, _SWITCH_OF.get(name, name), None)
     except (store.ConfigError, OSError):
         return False
-    return job_id.startswith("ingest_") and source is not None and not source.enabled
+    return source is not None and not source.enabled
 
 
 def job_step(spec: jobs.JobSpec) -> Dict[str, Any]:
     return {"title": spec.title, "description": spec.description, "params": {}, "missing": False,
-            "href": f"/jobs/{spec.id}/notebook", "off": _switched_off(spec.id)}
+            "href": f"/jobs/{spec.id}/notebook", "off": _switched_off(spec)}
 
 
 def definition_steps(steps: Sequence[StepRow], db: Db, settings: Settings) -> List[Dict[str, Any]]:

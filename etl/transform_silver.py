@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from config import settings
+from config.market_args import require_market
 from config.markets import IN
 from config.settings import TABLE_PATHS, new_run_id, ticker_to_nse_symbol
 from config.spark_config import read_delta_table, write_delta_table
@@ -222,4 +223,5 @@ def run_silver_pipeline(run_id: Optional[str] = None):
 
 
 if __name__ == "__main__":
+    require_market()
     run_silver_pipeline()

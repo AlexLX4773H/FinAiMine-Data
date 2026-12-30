@@ -28,13 +28,13 @@ def test_job_groups_render_as_closed_folders(logged_in):
     page = logged_in.get("/").text
     for slug in ("ingest", "transform", "model", "checks", "maintenance", "schema", "backup"):
         assert f'data-folder="jobs:{slug}"' in page
-    assert page.count('class="folder-toggle" aria-expanded="false"') == 7
+    assert page.count('class="folder-toggle" aria-expanded="false"') == 14  # India's seven, then the US ones
 
 
 def test_folder_summary_counts_running_and_failed(logged_in, db, settings):
     _last_run(db, settings, "r1", "ingest_prices", "RUNNING")
     _last_run(db, settings, "r2", "ingest_news", "FAILED")
-    assert "9 jobs · ⟳ 1 running · ✗ 1 failed" in logged_in.get("/").text
+    assert "10 jobs · ⟳ 1 running · ✗ 1 failed" in logged_in.get("/").text
 
 
 def test_jobs_partial_renders_whole_table_for_polling(logged_in):

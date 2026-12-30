@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 
 from jobrunner import notebooks as nbs
-from jobrunner.jobs import PIPELINE_GROUP, JobSpec, available_jobs
+from jobrunner.jobs import JobSpec, available_jobs
 from jobrunner.nbrender import render_notebook
 from jobrunner.notebook_view import inspect_job, job_to_notebook
 from jobrunner.pages import Web
@@ -33,7 +33,7 @@ def register(app: FastAPI, web: Web) -> None:
         elif info.source is not None and info.source.is_file():
             source_text = info.source.read_text(encoding="utf-8", errors="replace")
         rel = info.source.relative_to(repo).as_posix() if info.source is not None else ""
-        back = "/pipelines" if spec.group == PIPELINE_GROUP else "/"
+        back = "/pipelines" if spec.is_pipeline else "/"
         return web.render(request, "job_notebook.html", active=back, spec=spec, info=info, cells=cells,
                           source_text=source_text, rel=rel, back=back,
                           back_label="Pipelines" if back == "/pipelines" else "Jobs")

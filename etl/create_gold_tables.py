@@ -6,6 +6,7 @@ import argparse
 import logging
 import sys
 
+from config.market_args import require_market
 from etl.table_ddl import TableDDL, recreate_medallion_tables
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -199,7 +200,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Drop and create Gold Delta tables with Spark SQL")
     parser.add_argument("--backup-before", action="store_true", help="Mirror existing tables to backup.* before dropping")
     parser.add_argument("--restore-after", action="store_true", help="Restore rows from backup.* after recreating")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(require_market(argv))
     create_gold_tables(backup_before=args.backup_before, restore_after=args.restore_after)
 
 

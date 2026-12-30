@@ -40,7 +40,7 @@ async def test_defaults_seeded_once(db, fake_queue, settings):
         s = JobScheduler(db, fake_queue, settings)
         s.start()
         s.shutdown()
-    assert [x.cron for x in db.list_schedules()] == ["0 19 * * mon-fri", "0 9 * * sat", "0 8 * * sun"]
+    assert [x.cron for x in db.list_schedules() if x.enabled] == ["0 19 * * mon-fri", "0 9 * * sat", "0 8 * * sun"]
 
 
 @pytest.mark.anyio
@@ -270,7 +270,7 @@ async def test_changing_a_schedule_forgets_what_was_missed(db, fake_queue, setti
     s = JobScheduler(db, fake_queue, settings)
     s.start()
     try:
-        first, second, third = db.list_schedules()
+        first, second, third = db.list_schedules()[:3]
         for x in (first, second, third):
             last_handled(db, x.id, timedelta(days=8))
         s.upsert(first.id, first.name, first.job_id, "5 19 * * mon-fri", {}, True)

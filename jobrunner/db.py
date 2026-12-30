@@ -317,8 +317,16 @@ _V10 = """
 ALTER TABLE schedules ADD COLUMN last_due_at TEXT;
 """
 
+# v11: which sets of built-in schedules were added, so a deleted one doesn't come back (Db.add_schedules_once).
+_V11 = """
+CREATE TABLE schedule_sets (
+  name     TEXT PRIMARY KEY,
+  added_at TEXT NOT NULL
+);
+"""
+
 MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8, 9: _V9,
-              10: _V10}
+              10: _V10, 11: _V11}
 SCHEMA_VERSION = max(MIGRATIONS)
 QUERY_HISTORY_KEEP = 500
 
@@ -882,6 +890,18 @@ class Db(TrackingStore):
                 (name, job_id, cron, _value("params", params), _value("enabled", enabled), utc_now_iso()),
             )
             return int(cur.lastrowid)
+
+    def add_schedules_once(self, set_name: str, schedules: Sequence[Tuple[str, str, str]]) -> bool:
+        """Insert (name, job id, cron) rows, switched off, the first time this set is seen. True if they were added."""
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute("INSERT OR IGNORE INTO schedule_sets (name, added_at) VALUES (?, ?)",
+                                (set_name, now)).rowcount:
+                return False
+            conn.executemany("INSERT INTO schedules (name, job_id, cron, enabled, last_due_at) VALUES (?, ?, ?, 0, ?)",
+                             [(*row, now) for row in schedules])
+        return True
 
     def update_schedule(self, schedule_id: int, **fields) -> None:
         if not fields:

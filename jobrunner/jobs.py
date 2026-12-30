@@ -1,19 +1,20 @@
 """
-The job catalog and strict parameter validation.
+The job catalog (India's jobs, then their US twins) and strict parameter validation.
 
 Jobs run as argument lists (never through a shell), wrapped in flock on the shared writer lock.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from config import store
-from config.markets import IN
+from config.markets import MARKETS, MarketId
 
 LOCK_BUSY_EXIT_CODE = 75  # flock --conflict-exit-code: another write job holds the lock
 PIPELINE_GROUP = "Pipelines"  # shown on the Pipelines tab, not the Jobs page
+US_PREFIX = "us_"  # of a US job's id; its group is India's with "US " in front
 
 
 @dataclass(frozen=True)
@@ -26,11 +27,16 @@ class JobSpec:
     params: Tuple[str, ...]
     timeout_min: float
     needs_module: Optional[str] = None
+    market: MarketId = "IN"  # the country it works for: the runner sets MARKET from it
+
+    @property
+    def is_pipeline(self) -> bool:
+        return self.group.removeprefix("US ") == PIPELINE_GROUP
 
 
 _PIPELINE = ("python", "run_pipeline.py")
 
-JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
+_INDIA_JOBS = (
     JobSpec("pipeline_daily", "Pipelines", "Full pipeline (incremental)",
             "Bronze → Silver → Gold → QA for the tracked tickers; prices continue from each ticker's "
             "last loaded date.",
@@ -73,6 +79,9 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
             "A link to each tracked company's logo into silver/company_logos. Looks a stock up again after 30 days, "
             "or on every run if it has no logo yet.",
             ("python", "-m", "etl.ingest_logos"), (), 15),
+    JobSpec("ingest_fx_rates", "Ingest", "Exchange rate USD/INR (yfinance)",
+            "One US dollar in rupees per finished day into bronze/fx_rates and silver/fx_rates.",
+            ("python", "-m", "etl.ingest_fx_rates"), (), 10),
     JobSpec("transform_silver", "Transform", "Build Silver tables",
             "Clean, type and de-duplicate Bronze; score news sentiment.",
             ("python", "-m", "etl.transform_silver"), (), 30),
@@ -130,14 +139,130 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in [
     JobSpec("restore_gold_tables", "Backup", "Restore Gold tables",
             "Restore rows from backup.gold_* back into Gold tables (column-aligned).",
             ("python", "-m", "etl.restore_tables", "--layer", "gold"), (), 30),
-]}
+)
+
+# The US twin of each Indian job: title, description, minutes (about 500 stocks instead of about 70). Jobs that
+# aren't here have no twin: the NSE and AMFI sources, and the Spark smoke test, which tests the cluster.
+_US_TWINS: Dict[str, Tuple[str, str, float]] = {
+    "pipeline_daily": (
+        "US full pipeline (incremental)",
+        "Bronze → Silver → Gold → QA for the tracked US tickers; prices continue from each ticker's last loaded date.", 180),
+    "pipeline_train": (
+        "US full pipeline + train models",
+        "The full US pipeline, then retrain the US return models and append predictions.", 240),
+    "pipeline_models": (
+        "US train models and predict",
+        "Score past US guesses, train all three models and check the results. Uses stored data.", 240),
+    "backfill_5y": (
+        "US backfill (configured years)",
+        "The full US pipeline, fetching every stock from backfill_years in the US ingestion.json. The first load "
+        "takes hours.", 480),
+    "ingest_prices": (
+        "US prices (yfinance)", "Daily OHLCV for the tracked US tickers into us_bronze/prices.", 60),
+    "ingest_intraday": (
+        "US intraday prices (5-minute)",
+        "5-minute OHLCV bars for the tracked US tickers into us_bronze/prices_intraday (last 60 days, kept up to "
+        "retention).", 60),
+    "ingest_news": (
+        "US news (RSS + yfinance)",
+        "Yahoo Finance, CNBC and MarketWatch RSS, Google News and yfinance news into us_bronze/news.", 60),
+    "ingest_fundamentals": (
+        "US fundamentals, profiles and ownership (yfinance)",
+        "Revenue, net income, EPS, P/E and more into us_bronze/fundamentals. The same answers fill the company "
+        "profiles and ownership, so each stock is asked for once.", 60),
+    "ingest_instruments": (
+        "US instrument lists (Nasdaq, NYSE)",
+        "Every stock and ETF listed on the US exchanges into us_bronze/instruments, from Nasdaq's symbol lists.", 15),
+    "ingest_logos": (
+        "US company logos (Wikidata, Wikipedia, websites)",
+        "A link to each tracked company's logo into us_silver/company_logos. Looks a stock up again after 30 days, "
+        "or on every run if it has no logo yet.", 60),
+    "ingest_fx_rates": (
+        "US exchange rate USD/INR (yfinance)",
+        "One US dollar in rupees per finished day into us_bronze/fx_rates and us_silver/fx_rates.", 10),
+    "transform_silver": (
+        "US Silver tables", "Clean, type and de-duplicate US Bronze; score the sentiment of new articles.", 60),
+    "transform_gold": (
+        "US Gold tables", "Technical features, sentiment aggregates and the portfolio summary for the US.", 60),
+    "score_predictions": (
+        "US score past predictions",
+        "Score matured US prediction guesses against current Gold prices (insert-only).", 30),
+    "train_models": (
+        "US train models + predictions",
+        "Fit registered multi-horizon return models on US data, backtest, and append guesses.", 240),
+    "qa_checks": (
+        "US data quality checks",
+        "Duplicate keys, impossible prices, zero-filled values, prediction dates in the US tables.", 30),
+    "check_sources": (
+        "US check data sources", "Is every US data source reachable: Yahoo, the SEC, Nasdaq's lists and the news feeds?", 10),
+    "delta_maintenance": (
+        "US Delta maintenance (OPTIMIZE + VACUUM)",
+        "Compact small files in every US table, then remove files older than 7 days.", 120),
+    "reset_state": (
+        "US reset last loaded dates",
+        "Forget the last loaded date of some US stocks; the next run fetches them from the configured start.", 5),
+    "rebuild_state": (
+        "US rebuild run state from tables",
+        "Read the first and last date of every US stock from the US Bronze tables into the run state.", 60),
+    **{f"create_{layer}_tables": (
+        f"US create {layer.title()} tables (Spark SQL)",
+        f"Drop and recreate all US {layer.title()} Delta tables with their Spark SQL schema.", 60)
+       for layer in ("bronze", "silver", "gold")},
+    **{f"backup_{layer}_tables": (
+        f"US backup {layer.title()} tables",
+        f"Mirror all US {layer.title()} tables into us_backup.{layer}_* Delta tables.", 60)
+       for layer in ("bronze", "silver", "gold")},
+    **{f"restore_{layer}_tables": (
+        f"US restore {layer.title()} tables",
+        f"Restore rows from us_backup.{layer}_* back into US {layer.title()} tables (column-aligned).", 60)
+       for layer in ("bronze", "silver", "gold")},
+}
+_US_IDS = {"backfill_5y": "us_backfill"}
+
+# Jobs only the US has, each shown after the job named first.
+_US_ONLY = {
+    "ingest_fundamentals": (
+        JobSpec("us_ingest_profile", "US Ingest", "US company profiles and ownership (yfinance)",
+                "Sector, industry, shares and who owns them, into us_bronze and us_silver. The fundamentals job already "
+                "does this; run it alone to fill only these tables.",
+                ("python", "-m", "etl.us_profile"), (), 60),
+        JobSpec("us_ingest_sec_filings", "US Ingest", "US quarterly and yearly results (SEC)",
+                "Revenue, profit, equity and debt from the 10-K and 10-Q reports at the SEC. Fetches a company again when "
+                "it has filed a new report.",
+                ("python", "-m", "etl.ingest_sec_filings"), (), 90),
+    ),
+}
+
+
+def _for_us(spec: JobSpec) -> JobSpec:
+    return replace(spec, argv=(*spec.argv, "--market", "US"), market="US")
+
+
+def _us_jobs() -> List[JobSpec]:
+    out = []
+    for spec in _INDIA_JOBS:
+        if spec.id in _US_TWINS:
+            title, description, minutes = _US_TWINS[spec.id]
+            out.append(_for_us(replace(spec, id=_US_IDS.get(spec.id, US_PREFIX + spec.id), group=f"US {spec.group}",
+                                       title=title, description=description, timeout_min=minutes)))
+        out.extend(_for_us(extra) for extra in _US_ONLY.get(spec.id, ()))
+    return out
+
+
+JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in (*_INDIA_JOBS, *_us_jobs())}
 
 # What run_pipeline.py does, in order, as the jobs that do the same work one at a time.
 # tests/test_ingest_windows.py runs run_pipeline.py against this list, so the two can't drift apart.
 _PIPELINE_STEPS = ("ingest_prices", "ingest_intraday", "ingest_bhavcopy", "ingest_news", "ingest_fundamentals",
                     "ingest_nse_filings", "ingest_mutual_funds",
-                    "ingest_instruments", "ingest_logos", "transform_silver", "transform_gold", "score_predictions",
-                    "train_models", "qa_checks")
+                    "ingest_instruments", "ingest_logos", "ingest_fx_rates", "transform_silver", "transform_gold",
+                    "score_predictions", "train_models", "qa_checks")
+# The same for the US (tests/jobrunner/test_us_jobs.py). us_ingest_profile isn't a step: the fundamentals step
+# stores the profiles from the same Yahoo answers, and a second step would ask for every stock again.
+_US_PIPELINE_STEPS = ("us_ingest_prices", "us_ingest_intraday", "us_ingest_news", "us_ingest_fundamentals",
+                      "us_ingest_sec_filings", "us_ingest_instruments", "us_ingest_logos", "us_ingest_fx_rates",
+                      "us_transform_silver", "us_transform_gold", "us_score_predictions", "us_train_models",
+                      "us_qa_checks")
 
 _MODEL_PIPELINE_STEPS = ("score_predictions", "train_models", "qa_checks")
 
@@ -145,17 +270,20 @@ _MODEL_PIPELINE_STEPS = ("score_predictions", "train_models", "qa_checks")
 def pipeline_steps(job_id: str) -> List[JobSpec]:
     """The jobs a built-in pipeline goes through, in order. ValueError if job_id isn't one."""
     spec = JOBS.get(job_id)
-    if spec is None or spec.group != PIPELINE_GROUP:
+    if spec is None or not spec.is_pipeline:
         raise ValueError(f"not a built-in pipeline: {job_id}")
-    if job_id == "pipeline_models":
-        return [JOBS[step] for step in _MODEL_PIPELINE_STEPS]
+    is_us = spec.market == "US"
+    if "--models-only" in spec.argv:
+        return [JOBS[US_PREFIX + step if is_us else step] for step in _MODEL_PIPELINE_STEPS]
     trains = "--train" in spec.argv
-    return [JOBS[step] for step in _PIPELINE_STEPS if trains or step != "train_models"]
+    steps = _US_PIPELINE_STEPS if is_us else _PIPELINE_STEPS
+    return [JOBS[step] for step in steps if trains or not step.endswith("train_models")]
 
 
 _TICKERS_RE = re.compile(r"^[A-Z0-9&^.\-]{1,20}(,[A-Z0-9&^.\-]{1,20}){0,99}$")
 _PERIOD_RE = re.compile(r"^(\d{1,2}(d|mo|y)|max)$")
-_REQUIRED = {"reset_state": ("source", "keys")}  # a run without these could only fail
+# A run without these could only fail.
+_REQUIRED = {"reset_state": ("source", "keys"), "us_reset_state": ("source", "keys")}
 _TRUE = {"on", "true", "1"}
 
 
@@ -192,7 +320,7 @@ def group_jobs(specs: Sequence[JobSpec], last: Mapping[str, Any]) -> List[JobGro
     groups: List[JobGroup] = []
     for spec in specs:
         if not groups or groups[-1].name != spec.group:
-            groups.append(JobGroup(spec.group, spec.group.lower(), [], 0, 0))
+            groups.append(JobGroup(spec.group, spec.group.lower().replace(" ", "-"), [], 0, 0))
         run = last.get(spec.id)
         group = groups[-1]
         group.rows.append((spec, run))
@@ -207,9 +335,9 @@ VIEWS = ("jobs", "pipelines")
 
 
 def groups_for_view(view: str, repo_dir: Path, last: Mapping[str, Any]) -> List[JobGroup]:
-    """The Jobs page shows every group but Pipelines; the Pipelines tab shows only that group."""
+    """The Jobs page shows every group but the two of pipelines; the Pipelines tab shows only those."""
     want_pipelines = view == "pipelines"
-    specs = [s for s in available_jobs(repo_dir) if (s.group == PIPELINE_GROUP) == want_pipelines]
+    specs = [s for s in available_jobs(repo_dir) if s.is_pipeline == want_pipelines]
     return group_jobs(specs, last)
 
 
@@ -230,7 +358,7 @@ def validate_params(job_id: str, params: Mapping[str, str]) -> Dict[str, str]:
             if not _TICKERS_RE.match(value):
                 raise ValueError(f"invalid {key}")
         elif key == "source":
-            if value not in store.windowed_sources(market=IN):
+            if value not in store.windowed_sources(market=MARKETS[spec.market]):
                 raise ValueError("invalid source")
         elif key == "period":
             if not _PERIOD_RE.match(value):

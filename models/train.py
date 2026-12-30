@@ -33,6 +33,7 @@ import numpy as np
 import pandas as pd
 
 from config import settings
+from config.market_args import require_market
 from config.markets import IN
 from config.settings import ARTIFACTS_DIR, TABLE_PATHS, is_index_ticker, new_run_id
 from config.spark_config import read_delta_table, upsert_delta_table, write_delta_table
@@ -667,4 +668,5 @@ def _train_and_predict_all(
 
 
 if __name__ == "__main__":
+    require_market()
     train_and_predict_all()

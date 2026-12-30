@@ -18,6 +18,7 @@ import pandas as pd
 import yfinance as yf
 
 from config import settings, store
+from config.market_args import require_market
 from config.settings import TABLE_PATHS, equity_tickers, new_run_id
 from config.spark_config import upsert_delta_table
 from etl import run_state
@@ -27,6 +28,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+
+class ProfileError(RuntimeError):
+    """Fundamentals were stored, but the profiles and ownership from the same answers were not."""
+
 
 DEFAULT_WORKERS = 4
 THROTTLE_PAUSE_S = 30.0
@@ -353,4 +359,5 @@ def run_ingest_us_profile(
 
 
 if __name__ == "__main__":
+    require_market()
     run_ingest_us_profile()

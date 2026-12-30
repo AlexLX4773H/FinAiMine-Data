@@ -32,6 +32,13 @@ DEFAULT_SCHEDULES = (
     ("Weekly maintenance", "delta_maintenance", "0 8 * * sun"),
 )
 
+# Added once to every database, switched off: the owner turns them on. 06:00 in India is after New York's close.
+US_SCHEDULES = (
+    ("US daily refresh", "us_pipeline_daily", "0 6 * * tue-sat"),
+    ("US daily retrain", "us_train_models", "30 6 * * tue-sat"),
+    ("US weekly maintenance", "us_delta_maintenance", "30 8 * * sun"),
+)
+
 # After a reboot Docker starts every container at once: give the network and Spark a moment first.
 CATCH_UP_DELAY = timedelta(minutes=2)
 CATCH_UP_EVERY = timedelta(minutes=5)
@@ -90,9 +97,11 @@ class JobScheduler:
         self._scheduler: Optional[AsyncIOScheduler] = None
 
     def start(self) -> None:
-        if not self.db.list_schedules():
+        # India's defaults come back whenever none of the owner's schedules are left; ours for the US don't count.
+        if all(self._works_for_us(schedule) for schedule in self.db.list_schedules()):
             for name, job_id, cron in DEFAULT_SCHEDULES:
                 self.db.insert_schedule(name, job_id, cron, {})
+        self.db.add_schedules_once("us", US_SCHEDULES)
         self._scheduler = AsyncIOScheduler(
             timezone=self.settings.tz,
             job_defaults={"coalesce": True, "misfire_grace_time": 3600, "max_instances": 1},
@@ -152,6 +161,13 @@ class JobScheduler:
         return self.queue.enqueue(schedule.job_id, schedule.params, "schedule", started_by=started_by)
 
     # ---------------------------------------------------------------- internals
+    @staticmethod
+    def _works_for_us(schedule: ScheduleRow) -> bool:
+        try:
+            return targets.market_of(schedule.job_id) == "US"
+        except ValueError:  # a target nothing understands any more is still the owner's
+            return False
+
     def _register(self, schedule: ScheduleRow) -> None:
         assert self._scheduler is not None
         key = f"schedule-{schedule.id}"

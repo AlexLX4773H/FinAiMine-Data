@@ -21,6 +21,7 @@ import requests
 import yfinance as yf
 
 from config import settings, store
+from config.market_args import require_market
 from config.settings import (
     NEWSAPI_KEY,
     TABLE_PATHS,
@@ -772,4 +773,5 @@ def _ingest_news(names: List[str], rid: str, google_news_rss: bool, lookback_day
 
 
 if __name__ == "__main__":
+    require_market()
     run_ingest_news()

@@ -12,6 +12,7 @@ from typing import Any, Mapping, Optional, Sequence
 import pandas as pd
 
 from config import settings, store
+from config.market_args import require_market
 from config.settings import TABLE_PATHS, equity_tickers, new_run_id
 from config.spark_config import read_delta_table, upsert_delta_table
 from etl import run_state
@@ -725,7 +726,7 @@ def run_ingest_sec_filings(
 def main(argv: Optional[list[str]] = None) -> None:
     parser = argparse.ArgumentParser(description="Ingest US quarterly and yearly results from SEC EDGAR")
     parser.add_argument("--tickers", help="Comma-separated list of tickers (e.g. AAPL,MSFT)")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(require_market(argv))
     tickers = [t.strip().upper() for t in args.tickers.split(",") if t.strip()] if args.tickers else None
     try:
         run_ingest_sec_filings(tickers=tickers)

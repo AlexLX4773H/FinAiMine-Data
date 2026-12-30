@@ -20,10 +20,12 @@ import pyarrow as pa
 from deltalake import DeltaTable, write_deltalake
 from pandas.api import types as ptypes
 
+from config.resources import format_mib, parse_size_mib
 from config.settings import (
     DELTA_ENGINE,
     DELTA_JARS_BAKED,
     DELTA_WAREHOUSE_PATH,
+    MARKET,
     SPARK_CORES_MAX,
     SPARK_DRIVER_BIND_ADDRESS,
     SPARK_DRIVER_HOST,
@@ -74,6 +76,14 @@ def _ensure_event_log_dir(uri: str) -> None:
         Path(url2pathname(urlparse(uri).path)).mkdir(parents=True, exist_ok=True)
 
 
+def us_result_limit(driver_memory: str) -> str:
+    """What one read may hand to the driver in a US job: two thirds of its memory, at least Spark's default of 1 GB.
+
+    A year of US news or guesses is about half a gigabyte, so the default would stop these jobs after two years.
+    """
+    return format_mib(max(1024, parse_size_mib(driver_memory) * 2 // 3))
+
+
 def get_spark(required: bool = False):
     """
     SparkSession with Delta Lake.
@@ -110,6 +120,8 @@ def get_spark(required: bool = False):
             .config("spark.driver.extraJavaOptions", _DRIVER_JAVA_OPTIONS)
             .config("spark.executor.extraJavaOptions", "-Duser.timezone=Asia/Kolkata")
         )
+        if MARKET == "US":
+            builder = builder.config("spark.driver.maxResultSize", us_result_limit(SPARK_DRIVER_MEMORY))
         if SPARK_CORES_MAX:
             builder = builder.config("spark.cores.max", SPARK_CORES_MAX)
         if SPARK_EVENT_LOG_DIR:

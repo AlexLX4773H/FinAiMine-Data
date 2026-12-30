@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Dict, List, Mapping, Tuple
 
+from config.markets import MarketId
 from jobrunner import jobs
 from jobrunner.config import Settings
 from jobrunner.db import Db, StepRow
@@ -54,6 +55,13 @@ def parse(target: str) -> Tuple[str, str]:
 def step_target(step: StepRow) -> str:
     """The run target of a pipeline step."""
     return step.target if step.kind == "job" else f"notebook:{step.target}"
+
+
+def market_of(target: str) -> MarketId:
+    """The country a run works for: its job's. Notebooks and pipelines are India's; a pipeline's steps have their own."""
+    kind, ref = parse(target)
+    spec = jobs.JOBS.get(ref) if kind == "job" else None
+    return spec.market if spec else "IN"
 
 
 def _notebook_title(ref: str) -> str:
@@ -134,12 +142,22 @@ def child_argv(target: Target, params: Mapping[str, str], run_id: str, settings:
     raise ValueError("a pipeline has no single command")
 
 
+# Name, country, and whether it holds the built-in pipelines or the other jobs.
+BUILT_IN_GROUPS: Tuple[Tuple[str, MarketId, bool], ...] = (
+    ("Jobs", "IN", False), ("Built-in pipelines", "IN", True),
+    ("US jobs", "US", False), ("US built-in pipelines", "US", True),
+)
+
+
 def all_targets(db: Db, settings: Settings) -> List[Tuple[str, List[Tuple[str, str]]]]:
     """Everything a schedule or a pipeline step can start, as (group, [(target, label)]); empty groups left out."""
     available = jobs.available_jobs(settings.repo_dir)
+
+    def of(market: MarketId, pipelines: bool) -> List[Tuple[str, str]]:
+        return [(j.id, j.title) for j in available if j.market == market and j.is_pipeline == pipelines]
+
     groups = [
-        ("Jobs", [(j.id, j.title) for j in available if j.group != jobs.PIPELINE_GROUP]),
-        ("Built-in pipelines", [(j.id, j.title) for j in available if j.group == jobs.PIPELINE_GROUP]),
+        *((name, of(market, pipelines)) for name, market, pipelines in BUILT_IN_GROUPS),
         ("Your pipelines", [(f"pipeline:{p.id}", p.name) for p in db.list_pipelines()]),
         ("Notebooks", [(f"notebook:{rel}", rel) for rel in list_notebooks(settings.notebooks_dir)]),
     ]

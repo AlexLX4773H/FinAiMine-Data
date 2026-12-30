@@ -31,6 +31,16 @@ from jobrunner.hardening import child_env
 logger = logging.getLogger(__name__)
 
 
+def child_environment(target: str, run_id: str, extra: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+    """The environment of one job or notebook. MARKET is its own country's, whatever the app's environment says."""
+    env = {**child_env(), "PYTHONUNBUFFERED": "1", **(extra or {})}
+    env["FINAIMINE_JOB_RUN_ID"] = run_id  # lets the job's run state link back to /runs/<id>
+    env["MARKET"] = targets.market_of(target)
+    if env["MARKET"] != "US":
+        env.pop("SEC_CONTACT_EMAIL", None)  # only the US jobs ask the SEC
+    return env
+
+
 class RunQueue:
     def __init__(self, db: Db, settings: Settings, env: Optional[Mapping[str, str]] = None,
                  grace_s: float = 20.0) -> None:
@@ -310,8 +320,7 @@ class RunQueue:
                 log.write(f"# run={run.id} job={run.job_id} trigger={run.trigger} params={params} "
                           f"started={utc_now_iso()}\n")
                 log.flush()
-                # FINAIMINE_JOB_RUN_ID lets the job's run state link back to /runs/<id>.
-                env = {**child_env(), "PYTHONUNBUFFERED": "1", **self.env, "FINAIMINE_JOB_RUN_ID": run.id}
+                env = child_environment(run.job_id, run.id, self.env)
                 try:
                     proc = await asyncio.create_subprocess_exec(
                         *argv, cwd=str(self.settings.repo_dir), stdout=log,

@@ -6,6 +6,7 @@ import argparse
 import logging
 import sys
 
+from config.market_args import require_market
 from etl.table_ddl import backup_medallion_tables
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -19,7 +20,7 @@ def main(argv=None):
         default="all",
         help="Which medallion layer to back up",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(require_market(argv))
     backup_medallion_tables(args.layer)
 
 

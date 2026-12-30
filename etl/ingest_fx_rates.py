@@ -12,6 +12,7 @@ import pandas as pd
 import yfinance as yf
 
 from config import settings
+from config.market_args import require_market
 from config.spark_config import read_delta_table, upsert_delta_table
 from etl import run_state
 
@@ -246,7 +247,7 @@ def run_ingest_fx_rates(
 def main(argv: Optional[list[str]] = None) -> None:
     parser = argparse.ArgumentParser(description="Ingest daily USD/INR exchange rates from Yahoo Finance")
     parser.add_argument("--backfill", action="store_true", help="Fetch 10 years of USD/INR history")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(require_market(argv))
     try:
         run_ingest_fx_rates(backfill=args.backfill)
     except Exception as exc:

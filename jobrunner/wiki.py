@@ -18,7 +18,7 @@ from etl.table_ddl import medallion_ddls
 from jobrunner import notebooks
 from jobrunner.config import Settings
 from jobrunner.db import Db
-from jobrunner.jobs import PIPELINE_GROUP, available_jobs, pipeline_steps
+from jobrunner.jobs import US_PREFIX, available_jobs, pipeline_steps
 from jobrunner.nbrender import markdown_html
 from jobrunner.tables import Column, table_schema
 from workspace.catalog import LAYERS, layer_of, sql_name
@@ -618,14 +618,14 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
     built_ins = []
     for spec in available_jobs(settings.repo_dir):
         entry_id = _id("job", spec.id)
-        is_pipeline = spec.group == PIPELINE_GROUP
-        if is_pipeline:
+        if spec.is_pipeline:
             entry_id = _id("pipeline", spec.id)
             built_ins.append(spec.id)
         details = ""
-        if spec.id.startswith("create_"):
+        script = spec.id.removeprefix(US_PREFIX)
+        if script.startswith("create_"):
             details = "Recreates the active schema. Reads active tables and writes mirrors with backup_before. Reads mirrors and restores active rows with restore_after."
-        if spec.id == "delta_maintenance":
+        if script == "delta_maintenance":
             details = "Reads file metadata and compacts or removes physical files while retaining the current logical table contents."
         add(entry_id, spec.title, spec.description, details, group=spec.group, timeout_min=spec.timeout_min,
             open_url=f"/jobs/{spec.id}/notebook", open_label="View job notebook")

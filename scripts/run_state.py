@@ -16,6 +16,7 @@ import sys
 from typing import List, Optional, Sequence
 
 from config import store
+from config.market_args import require_market
 from etl import run_state
 
 
@@ -51,7 +52,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    args = _parser().parse_args(argv)
+    args = _parser().parse_args(require_market(argv))
     if args.command == "reset":
         keys = [key.strip() for key in args.keys.split(",") if key.strip()]
         reset(args.source, keys)

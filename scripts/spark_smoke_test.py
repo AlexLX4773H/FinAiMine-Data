@@ -16,6 +16,7 @@ import pandas as pd
 import requests
 from deltalake import DeltaTable
 
+from config.market_args import require_market
 from config.settings import DELTA_ENGINE, DELTA_WAREHOUSE_PATH, SPARK_MASTER
 from config.spark_config import get_spark, upsert_delta_table, write_delta_table
 
@@ -67,4 +68,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    require_market()
     sys.exit(main())

@@ -14,6 +14,7 @@ import requests
 import yfinance as yf
 
 from config import settings, store
+from config.market_args import require_market
 from config.settings import FMP_KEY, TABLE_PATHS, equity_tickers, new_run_id
 from config.spark_config import upsert_delta_table
 from etl import run_state, us_profile
@@ -442,7 +443,10 @@ def _ingest_fundamentals_us(
         logger.info("US fundamentals: cleared pb_ratio for %d tickers (below %.2f or currency mismatch).", pb_cleared_count, US_MIN_PB_RATIO)
 
     df = _write_fundamentals(all_records, rid, ingested_at=ingested_at)
-    us_profile.store_profiles(infos, rid, now=ref)
+    try:
+        us_profile.store_profiles(infos, rid, now=ref)
+    except Exception as exc:  # recorded as failed, but run_pipeline.py can go on: the fundamentals are stored
+        raise us_profile.ProfileError(f"company profiles not stored ({type(exc).__name__}: {exc})") from exc
     return df, failed
 
 
@@ -470,4 +474,5 @@ def _ingest_fundamentals(names: List[str], rid: str) -> pd.DataFrame:
 
 
 if __name__ == "__main__":
+    require_market()
     run_ingest_fundamentals()

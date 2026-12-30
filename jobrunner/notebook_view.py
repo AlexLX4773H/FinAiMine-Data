@@ -149,7 +149,8 @@ def job_to_notebook(spec: JobSpec, repo_dir: Path) -> dict:
     nb.metadata["language_info"] = {"name": "python"}
     source = info.source.read_text(encoding="utf-8")
     cells = [("markdown", header)] + split_cells(source)
-    if "argv" in source or "argparse" in source:
+    if "argv" in source or "argparse" in source or spec.market != "IN":
+        # A notebook works on India's tables: with its --market argument, another country's job stops there.
         # In a kernel, sys.argv is the kernel's own ("-f kernel.json"): give the Run cell the job's arguments.
         kind, run_code = cells[-1]
         cells[-1] = (kind, f"import sys\nsys.argv = {_job_argv(spec, rel)!r}  # as when the job runs\n{run_code}")

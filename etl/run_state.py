@@ -180,7 +180,7 @@ def _load_for_record(source: str, keys_known: bool) -> SourceState:
 def bootstrap(source: str, write: bool = True) -> SourceState:
     """Rebuild a windowed source's keys from its Bronze table, keeping its run records (unless the file is broken)."""
     table_key, key_col, date_col = bootstrap_tables()[source]
-    df = read_delta_table(settings.TABLE_PATHS[table_key])
+    df = read_delta_table(settings.TABLE_PATHS[table_key], columns=[c for c in (key_col, date_col) if c])
     if key_col is None and not df.empty:
         df = df.assign(_market=BHAVCOPY_KEY)
     keys = bootstrap_from_frame(df, key_col or "_market", date_col)

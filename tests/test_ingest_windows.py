@@ -255,7 +255,8 @@ def test_the_pipeline_pages_list_what_run_pipeline_really_does(cfg, monkeypatch)
                  "run_ingest_news": "ingest_news", "run_ingest_fundamentals": "ingest_fundamentals",
                  "run_ingest_nse_filings": "ingest_nse_filings",
                  "run_ingest_mutual_funds": "ingest_mutual_funds", "run_ingest_instruments": "ingest_instruments",
-                 "run_ingest_logos": "ingest_logos", "run_silver_pipeline": "transform_silver",
+                 "run_ingest_logos": "ingest_logos", "run_ingest_fx_rates": "ingest_fx_rates",
+                 "run_silver_pipeline": "transform_silver",
                  "run_gold_pipeline": "transform_gold", "run_score_predictions": "score_predictions",
                  "train_and_predict_all": "train_models", "run_qa": "qa_checks"}
     ran = []
@@ -337,7 +338,8 @@ def test_score_predictions_failure_still_runs_train_and_qa_then_fails(cfg, monke
     for name in (
         "run_ingest_prices", "run_ingest_intraday", "run_ingest_bhavcopy", "run_ingest_news",
         "run_ingest_fundamentals", "run_ingest_nse_filings", "run_ingest_mutual_funds",
-        "run_ingest_instruments", "run_ingest_logos", "run_silver_pipeline", "run_gold_pipeline",
+        "run_ingest_instruments", "run_ingest_logos", "run_ingest_fx_rates", "run_silver_pipeline",
+        "run_gold_pipeline",
     ):
         monkeypatch.setattr(run_pipeline, name, lambda **kw: None)
     monkeypatch.setattr(run_pipeline, "train_and_predict_all", lambda **kw: sequence.append("train"))
@@ -350,7 +352,7 @@ def test_pipeline_backfill_flag_reaches_prices_and_funds(cfg, monkeypatch):
     seen = {}
     monkeypatch.setattr(run_pipeline, "run_ingest_prices", lambda **kw: seen.setdefault("prices", kw))
     monkeypatch.setattr(run_pipeline, "run_ingest_mutual_funds", lambda **kw: seen.setdefault("funds", kw))
-    for name in ("run_ingest_intraday", "run_ingest_bhavcopy", "run_ingest_instruments", "run_ingest_logos", "run_ingest_news", "run_ingest_fundamentals", "run_ingest_nse_filings", "run_silver_pipeline",
+    for name in ("run_ingest_intraday", "run_ingest_bhavcopy", "run_ingest_instruments", "run_ingest_logos", "run_ingest_fx_rates", "run_ingest_news", "run_ingest_fundamentals", "run_ingest_nse_filings", "run_silver_pipeline",
                  "run_gold_pipeline", "run_score_predictions", "run_qa"):
         monkeypatch.setattr(run_pipeline, name, lambda **kw: None)
     run_pipeline.main(["--tickers", "TCS.NS", "--backfill", "--skip-news"])

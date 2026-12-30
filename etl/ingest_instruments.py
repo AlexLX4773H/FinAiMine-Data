@@ -19,6 +19,7 @@ import pandas as pd
 import requests
 
 from config import settings
+from config.market_args import require_market
 from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import read_delta_table, write_delta_table
 from etl import run_state
@@ -340,4 +341,5 @@ def run_ingest_instruments(run_id: Optional[str] = None) -> pd.DataFrame:
 
 
 if __name__ == "__main__":
+    require_market()
     run_ingest_instruments()

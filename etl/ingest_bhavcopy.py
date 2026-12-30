@@ -11,6 +11,7 @@ from typing import List, Optional
 import pandas as pd
 
 from config import store
+from config.market_args import require_market
 from config.markets import IN
 from config.settings import TABLE_PATHS, new_run_id, nse_symbol_to_ticker
 from config.spark_config import upsert_delta_table
@@ -148,4 +149,5 @@ def run_ingest_bhavcopy(days: Optional[List[datetime.date]] = None, run_id: Opti
 
 
 if __name__ == "__main__":
+    require_market()
     run_ingest_bhavcopy()

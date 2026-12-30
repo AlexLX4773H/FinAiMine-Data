@@ -37,7 +37,7 @@ def register(app: FastAPI, web: Web) -> None:
     def editor(request: Request, pipeline_id: Optional[int], name: str, description: str,
                rows: List[Dict[str, str]], status_code: int = 200, error: Optional[str] = None):
         job_groups = [(group, items) for group, items in targets.all_targets(db, settings)
-                      if group in ("Jobs", "Built-in pipelines")]
+                      if group in {name for name, _, _ in targets.BUILT_IN_GROUPS}]
         known_jobs = {value for _, items in job_groups for value, _ in items}
         notebooks = list_notebooks(settings.notebooks_dir)
         return web.render(request, "pipeline_edit.html", status_code, active="/pipelines", pipeline_id=pipeline_id,

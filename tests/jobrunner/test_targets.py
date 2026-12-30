@@ -9,6 +9,8 @@ from jobrunner import jobs, targets
 from jobrunner.db import StepRow
 from jobrunner.notebooks import NotebookPathError, resolve_notebook
 
+US_GROUPS = ["US jobs", "US built-in pipelines"]
+
 
 @pytest.fixture
 def nb_settings(settings, tmp_path):
@@ -190,17 +192,17 @@ def test_all_targets_groups(db, nb_settings):
     (nb / ".ipynb_checkpoints" / "a-checkpoint.ipynb").write_text("{}", encoding="utf-8")
     pid = db.save_pipeline(None, "Mine", "", [StepRow("job", "qa_checks", {}, 30.0)])
     groups = targets.all_targets(db, nb_settings)
-    assert [name for name, _ in groups] == ["Jobs", "Built-in pipelines", "Your pipelines", "Notebooks"]
+    assert [name for name, _ in groups] == ["Jobs", "Built-in pipelines", *US_GROUPS, "Your pipelines", "Notebooks"]
     by_name = dict(groups)
     available = jobs.available_jobs(nb_settings.repo_dir)
-    assert by_name["Jobs"] == [(j.id, j.title) for j in available if j.group != jobs.PIPELINE_GROUP]
-    assert by_name["Built-in pipelines"] == [(j.id, j.title) for j in available if j.group == jobs.PIPELINE_GROUP]
+    assert by_name["Jobs"] == [(j.id, j.title) for j in available if j.market == "IN" and not j.is_pipeline]
+    assert by_name["Built-in pipelines"] == [(j.id, j.title) for j in available if j.market == "IN" and j.is_pipeline]
     assert by_name["Your pipelines"] == [(f"pipeline:{pid}", "Mine")]
     assert by_name["Notebooks"] == [("notebook:a.ipynb", "a.ipynb"), ("notebook:sub/b.ipynb", "sub/b.ipynb")]
 
 
 def test_all_targets_leaves_out_empty_groups(db, nb_settings):
-    assert [name for name, _ in targets.all_targets(db, nb_settings)] == ["Jobs", "Built-in pipelines"]
+    assert [name for name, _ in targets.all_targets(db, nb_settings)] == ["Jobs", "Built-in pipelines", *US_GROUPS]
 
 
 # --------------------------------------------------------------------------- safe notebook paths

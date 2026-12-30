@@ -11,6 +11,7 @@ from typing import List, Optional
 import pandas as pd
 
 from config import store
+from config.market_args import require_market
 from config.markets import IN
 from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import upsert_delta_table
@@ -156,4 +157,5 @@ def run_ingest_mutual_funds(scheme_codes: Optional[List[str]] = None, run_id: Op
 
 
 if __name__ == "__main__":
+    require_market()
     run_ingest_mutual_funds()

@@ -6,17 +6,22 @@ FinAiMine-Data — master pipeline (Grok Plan v1).
   python run_pipeline.py --train
   python run_pipeline.py --backfill       # fetch every stock and fund from backfill_years (ingestion.json)
   python run_pipeline.py --models-only    # score past guesses, train all three models and run QA (no downloads)
+
+The process works for one country, set by the MARKET environment variable (empty = India). --market US stops the
+run when MARKET says otherwise; the job app passes it with every US job.
 """
 
 import argparse
 import logging
 import sys
-from typing import List, Optional
+from typing import Callable, List, Optional
 
-from config import store
+from config import settings, store
+from config.market_args import require_market
 from config.settings import new_run_id
 from etl.ingest_bhavcopy import run_ingest_bhavcopy
 from etl.ingest_fundamentals import run_ingest_fundamentals
+from etl.ingest_fx_rates import run_ingest_fx_rates
 from etl.ingest_instruments import run_ingest_instruments
 from etl.ingest_intraday import run_ingest_intraday
 from etl.ingest_logos import run_ingest_logos
@@ -24,10 +29,12 @@ from etl.ingest_mutual_funds import run_ingest_mutual_funds
 from etl.ingest_news import run_ingest_news
 from etl.ingest_nse_filings import run_ingest_nse_filings
 from etl.ingest_prices import run_ingest_prices
+from etl.ingest_sec_filings import run_ingest_sec_filings
 from etl.qa import run_qa
 from etl.score_predictions import run_score_predictions
 from etl.transform_gold import run_gold_pipeline
 from etl.transform_silver import run_silver_pipeline
+from etl.us_profile import ProfileError
 from models.train import TrainingReport, train_and_predict_all, train_and_predict_with_report
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -38,6 +45,45 @@ def parse_tickers(raw: Optional[str]) -> Optional[List[str]]:
     if not raw:
         return None
     return [t.strip().upper() for t in raw.split(",") if t.strip()]
+
+
+def _optional(what: str, step: Callable[..., object], **kwargs) -> None:
+    """Run a step whose failure (recorded in its run state) must not keep the later steps from running."""
+    try:
+        step(**kwargs)
+    except Exception:
+        logger.warning("%s failed; continuing pipeline.", what, exc_info=True)
+
+
+def _us_bronze(names: List[str], tickers: Optional[List[str]], rid: str, skip_news: bool, period: Optional[str],
+               backfill: bool) -> None:
+    """The US downloads. As in India, the run stops when prices, news or fundamentals can't be stored."""
+    run_ingest_prices(tickers=names, period=period, run_id=rid, backfill=backfill)
+    _optional("Intraday ingest", run_ingest_intraday, tickers=names, run_id=rid)
+    if not skip_news:
+        run_ingest_news(tickers=names, run_id=rid)
+    try:  # also stores the company profiles and ownership, from the same Yahoo answers
+        run_ingest_fundamentals(tickers=names, run_id=rid)
+    except ProfileError:
+        logger.warning("Company profiles failed; continuing pipeline.", exc_info=True)
+    _optional("SEC filings ingest", run_ingest_sec_filings, tickers=tickers, run_id=rid)
+    _optional("Instrument lists", run_ingest_instruments, run_id=rid)
+    _optional("Company logos", run_ingest_logos, tickers=tickers, run_id=rid)
+    _optional("Exchange rates", run_ingest_fx_rates, run_id=rid, backfill=backfill)
+
+
+def _india_bronze(names: List[str], rid: str, skip_news: bool, period: Optional[str], backfill: bool) -> None:
+    run_ingest_prices(tickers=names, period=period, run_id=rid, backfill=backfill)
+    _optional("Intraday ingest", run_ingest_intraday, tickers=names, run_id=rid)
+    run_ingest_bhavcopy(run_id=rid)
+    if not skip_news:
+        run_ingest_news(tickers=names, run_id=rid)
+    run_ingest_fundamentals(tickers=names, run_id=rid)
+    _optional("NSE filings ingest", run_ingest_nse_filings, tickers=names, run_id=rid)
+    run_ingest_mutual_funds(run_id=rid, backfill=backfill)
+    run_ingest_instruments(run_id=rid)
+    run_ingest_logos(run_id=rid)
+    _optional("Exchange rates", run_ingest_fx_rates, run_id=rid, backfill=backfill)
 
 
 def run_full_pipeline(
@@ -55,22 +101,10 @@ def run_full_pipeline(
     logger.info("==========================================")
 
     logger.info(">>> STEP 1: BRONZE")
-    run_ingest_prices(tickers=names, period=period, run_id=rid, backfill=backfill)
-    try:
-        run_ingest_intraday(tickers=names, run_id=rid)
-    except Exception:
-        logger.warning("Intraday ingest failed; continuing pipeline.", exc_info=True)
-    run_ingest_bhavcopy(run_id=rid)
-    if not skip_news:
-        run_ingest_news(tickers=names, run_id=rid)
-    run_ingest_fundamentals(tickers=names, run_id=rid)
-    try:
-        run_ingest_nse_filings(tickers=names, run_id=rid)
-    except Exception:
-        logger.warning("NSE filings ingest failed; continuing pipeline.", exc_info=True)
-    run_ingest_mutual_funds(run_id=rid, backfill=backfill)
-    run_ingest_instruments(run_id=rid)
-    run_ingest_logos(run_id=rid)
+    if settings.MARKET == "US":
+        _us_bronze(names, tickers, rid, skip_news, period, backfill)
+    else:
+        _india_bronze(names, rid, skip_news, period, backfill)
 
     logger.info(">>> STEP 2: SILVER")
     run_silver_pipeline(run_id=rid)
@@ -157,7 +191,7 @@ def main(argv=None):
                         help="Ignore last loaded dates: fetch from backfill_years (ingestion.json)")
     parser.add_argument("--models-only", action="store_true",
                         help="Score past guesses, train all three models on stored data, and run QA (no downloads)")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(require_market(argv))
     if args.models_only:
         conflicting = [
             flag for flag, set_val in (

@@ -31,6 +31,7 @@ import requests
 import yfinance as yf
 
 from config import settings, store
+from config.market_args import require_market
 from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import read_delta_table, upsert_delta_table
 from etl import run_state
@@ -736,13 +737,14 @@ def _identities_us(
     return out
 
 
-def run_ingest_logos(run_id: Optional[str] = None) -> pd.DataFrame:
+def run_ingest_logos(run_id: Optional[str] = None, tickers: Optional[Sequence[str]] = None) -> pd.DataFrame:
+    """Look up missing and old logos of the tracked stocks, or only of those also in ``tickers``."""
     if not store.load("ingestion").sources.logos.enabled:
         logger.info("Company logos are switched off in ingestion.json; skipping.")
         return pd.DataFrame()
     rid = run_id or new_run_id()
     with run_state.recording("logos", rid) as rec:
-        stocks = [s for s in store.load("universe").stocks if s.enabled]
+        stocks = [s for s in store.load("universe").stocks if s.enabled and (tickers is None or s.ticker in tickers)]
         given = {s.ticker: s.logo_url for s in stocks if s.logo_url}
         previous = read_delta_table(TABLE_PATHS["silver_company_logos"])
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -774,4 +776,5 @@ def run_ingest_logos(run_id: Optional[str] = None) -> pd.DataFrame:
 
 
 if __name__ == "__main__":
+    require_market()
     run_ingest_logos()
