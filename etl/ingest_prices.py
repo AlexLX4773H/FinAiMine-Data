@@ -33,6 +33,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger(__name__)
 
 US_BATCH_SIZE = 50
+US_PROBE_PERIOD = "5d"  # long enough to hold a session, whatever the weekend and holidays
 _NUMERIC_COLS = ["open", "high", "low", "close", "adj_close", "volume", "dividends", "stock_splits"]
 _OHLCV_FIELD_MAP = (
     ("open", "Open"),
@@ -209,12 +210,17 @@ def _order_and_batch(
 def _fetch_us_batch(
     batch: List[str],
     *,
+    index_ticker: str,
     period: Optional[str],
     window: Optional[run_state.Window],
     sleep_fn: Callable[[float], None],
     rate_limit_waits: Sequence[int],
 ) -> Tuple[str, pd.DataFrame]:
-    """Fetch one US batch, retrying empty multi-ticker answers and rate-limit errors."""
+    """Fetch one US batch, retrying rate-limit errors and empty multi-ticker answers.
+
+    yfinance hides why an answer is empty. If the index has rows, Yahoo is answering and the batch has no data:
+    tickers that are gone share the oldest window, so treating them as a refusal would block everyone else.
+    """
     for attempt in range(len(rate_limit_waits) + 1):
         try:
             if period:
@@ -222,9 +228,9 @@ def _fetch_us_batch(
             else:
                 df = fetch_yfinance_prices(batch, start=window.start,
                                            end=window.end + datetime.timedelta(days=1))
-            if len(batch) > 1 and (df is None or df.empty):
+            if len(batch) > 1 and df.empty and fetch_yfinance_prices([index_ticker], period=US_PROBE_PERIOD).empty:
                 raise EmptyDownload("rate limit suspected: no rows for any ticker in the batch")
-            return "ok", (df if df is not None else pd.DataFrame())
+            return "ok", df
         except Exception as exc:
             if not is_rate_limit_error(exc):
                 logger.error("Prices download failed for batch of %d ticker(s): %s", len(batch), exc)
@@ -317,7 +323,7 @@ def _run_us_ingest_prices(
     succeeded_pairs: List[Tuple[Optional[run_state.Window], str]] = []
     dropped_tickers: set[str] = set()
     rate_limited_tickers: set[str] = set()
-    # Map window (or None for period=) -> missing tickers from batches that returned rows.
+    # Map window (or None for period=) -> tickers a batch returned no rows for, though Yahoo was answering.
     missing_by_window: Dict[Optional[run_state.Window], List[str]] = {}
     rate_limited = False
     total_rows = 0
@@ -335,7 +341,7 @@ def _run_us_ingest_prices(
             if (not raw_df.empty and "ticker" in raw_df.columns)
             else set()
         )
-        if collect_missing and raw_present:
+        if collect_missing and (raw_present or len(batch) > 1):
             missing = [t for t in batch if t.upper() not in raw_present]
             if missing:
                 bucket = missing_by_window.setdefault(w, [])
@@ -367,7 +373,8 @@ def _run_us_ingest_prices(
             sleep_fn(pause_s)
         call_idx += 1
         status, raw_df = _fetch_us_batch(
-            batch, period=period, window=w, sleep_fn=sleep_fn, rate_limit_waits=rate_limit_waits
+            batch, index_ticker=market.index_ticker, period=period, window=w,
+            sleep_fn=sleep_fn, rate_limit_waits=rate_limit_waits,
         )
         if status == "rate_limited":
             rate_limited = True
@@ -379,7 +386,7 @@ def _run_us_ingest_prices(
         if status == "ok":
             _consume_batch(w, batch, raw_df, collect_missing=True)
 
-    # Single retry pass for tickers that were missing from batches that did return rows.
+    # Single retry pass for the tickers that got no rows.
     if not rate_limited and missing_by_window:
         retry_plan: List[Tuple[Optional[run_state.Window], List[str]]] = []
         for w, missing in missing_by_window.items():
@@ -392,7 +399,8 @@ def _run_us_ingest_prices(
             logger.info("Retrying %d missing ticker(s)%s.", len(batch),
                         f" for {w.start} to {w.end}" if w is not None else "")
             status, raw_df = _fetch_us_batch(
-                batch, period=period, window=w, sleep_fn=sleep_fn, rate_limit_waits=rate_limit_waits
+                batch, index_ticker=market.index_ticker, period=period, window=w,
+                sleep_fn=sleep_fn, rate_limit_waits=rate_limit_waits,
             )
             if status == "rate_limited":
                 rate_limited = True

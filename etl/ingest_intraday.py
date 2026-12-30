@@ -4,7 +4,8 @@ Loads only the last 60 closed sessions (the market index's dates in ``bronze_pri
 FINAL (``_ingested_at`` after ``market.final`` that day) nor already covered by run state
 (``state/intraday.json``); a covered session among the last few that has no rows is asked for again. When
 nothing is missing, makes zero Yahoo API calls. yfinance hides download errors, so a ticker counts as
-covered only when rows came back for it; an entirely empty answer is handled like a rate limit.
+covered only when rows came back for it; an entirely empty answer is handled like a rate limit. Outside
+India the index is asked for first: if it has rows, Yahoo is answering and those tickers have no data.
 
 If ``bronze_prices`` shows a share split after a ticker's last stored intraday session (or within
 its stored window and newer than those rows' ``_ingested_at``), refetches the ticker's full
@@ -21,7 +22,7 @@ import pandas as pd
 import yfinance as yf
 
 from config import settings, store
-from config.markets import Market
+from config.markets import IN, Market
 from config.settings import new_run_id
 from config.store import KeyRange
 from etl import intraday_store, run_state
@@ -192,6 +193,10 @@ def fetch_yfinance_intraday(tickers: Sequence[str], start: date, end: date) -> O
     )
 
 
+def _is_empty(raw: Optional[pd.DataFrame]) -> bool:
+    return raw is None or raw.dropna(how="all").empty
+
+
 def _merge_key_range(old: Optional[KeyRange], start: date, end: date) -> KeyRange:
     if old is None:
         return KeyRange(covered_from=start, last_date=end)
@@ -330,8 +335,13 @@ def run_ingest_intraday(
             for attempt in range(len(rate_limit_waits) + 1):
                 try:
                     raw = fetch(batch.tickers, batch.start, batch.end)
-                    if len(batch.tickers) > 1 and (raw is None or raw.dropna(how="all").empty):
-                        raise EmptyDownload("rate limit suspected: no rows for any ticker in the batch")
+                    if len(batch.tickers) > 1 and _is_empty(raw):
+                        # Dead tickers share the oldest window, so stopping here would block everyone else.
+                        # India keeps its behaviour: every empty batch counts as a refusal.
+                        if market == IN or _is_empty(fetch((market.index_ticker,), batch.start, batch.end)):
+                            raise EmptyDownload("rate limit suspected: no rows for any ticker in the batch")
+                        logger.warning("No intraday rows for any of %d ticker(s), though Yahoo is answering: %s",
+                                       len(batch.tickers), ", ".join(batch.tickers))
                     batch_ok = True
                     break
                 except Exception as exc:

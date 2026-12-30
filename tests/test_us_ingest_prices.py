@@ -190,8 +190,11 @@ def test_us_empty_batch_retries_then_stops_keeping_loaded(us_env, monkeypatch, u
     with caplog.at_level(logging.WARNING):
         df = ingest_prices.run_ingest_prices(tickers=tickers, run_id="r-empty", backfill=True, sleep_fn=sleeps.append)
 
-    # 1 good batch + 1 empty batch + len(RATE_LIMIT_WAITS_S) retries; batch 3 never attempted.
-    assert len(calls) == 1 + 1 + len(ingest_intraday.RATE_LIMIT_WAITS_S)
+    # 1 good batch + 1 empty batch + len(RATE_LIMIT_WAITS_S) retries; batch 3 never attempted. After each empty
+    # answer the index is asked for, and it is empty too: Yahoo is refusing.
+    waits = len(ingest_intraday.RATE_LIMIT_WAITS_S)
+    assert [len(c) for c in calls] == [50] + [50, 1] * (1 + waits)
+    assert calls[2] == ["^GSPC"]
     assert sleeps == [1.0, *ingest_intraday.RATE_LIMIT_WAITS_S]
     assert len(upserts) == 1
     assert set(df["ticker"]) == set(ordered[:50])
@@ -212,14 +215,14 @@ def test_us_empty_batch_recovers_on_retry(us_env, monkeypatch, upserts):
     def fake_download(tickers, period=None, start=None, end=None, **kw):
         tlist = list(tickers)
         calls.append(tlist)
-        if len(calls) == 2:
+        if len(calls) in (2, 3):  # the batch, then the index
             return pd.DataFrame()
         return _make_yf_frame(tlist, [pd.Timestamp(start), pd.Timestamp(end) - pd.Timedelta(days=1)])
 
     monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
     df = ingest_prices.run_ingest_prices(tickers=tickers, run_id="r-recover", sleep_fn=sleeps.append)
 
-    assert len(calls) == 4
+    assert [len(c) for c in calls] == [50, 50, 1, 50, 5]
     assert sleeps == [1.0, ingest_intraday.RATE_LIMIT_WAITS_S[0], 1.0]
     assert [len(u["df"]) for u in upserts] == [100, 100, 10]
     assert len(df) == 210
@@ -490,6 +493,35 @@ def test_us_period_and_backfill_are_batched(us_env, monkeypatch, upserts):
     assert calls[0]["tickers"][0] == "^GSPC"
     assert all(c["start"] == "2016-12-29" and c["end"] == "2026-12-30" for c in calls)
     assert sleeps == [1.0]
+
+
+@pytest.mark.parametrize("dead", [["GONE1", "GONE2"], [f"GONE{i:03d}" for i in range(60)]])
+def test_us_tickers_without_data_do_not_stop_the_others(us_env, monkeypatch, upserts, dead):
+    """Dead tickers keep an old last date, so their window comes first. It must not block the daily prices."""
+    live = ["^GSPC", "AAPL", "MSFT"]
+    old = KeyRange(covered_from=date(2016, 12, 29), last_date=date(2026, 3, 2))
+    recent = KeyRange(covered_from=date(2016, 12, 29), last_date=TODAY - timedelta(days=1))
+    store.save_state("prices", SourceState(source="prices", keys={**{t: old for t in dead},
+                                                                  **{t: recent for t in live}}))
+    asked, sleeps = [], []
+
+    def fake_download(tickers, period=None, start=None, end=None, **kw):
+        asked.append(list(tickers))
+        if set(tickers) <= set(dead):
+            return pd.DataFrame()
+        return _make_yf_frame(list(tickers), [pd.Timestamp(TODAY)])
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
+    df = ingest_prices.run_ingest_prices(tickers=dead + live, run_id="r-dead", sleep_fn=sleeps.append)
+
+    assert set(asked[0]) <= set(dead)  # the dead ones were indeed first
+    assert set(df["ticker"]) == set(live)
+    assert set(sleeps) == {1.0}  # no waiting: Yahoo answered for the index
+    st = store.load_state("prices")
+    assert all(st.keys[t].last_date == TODAY for t in live)
+    assert all(st.keys[t] == old for t in dead)
+    assert st.last_attempt.no_data == sorted(dead)
+    assert sum(len(u["df"]) for u in upserts) == 3  # the rows of the index check aren't stored
 
 
 def test_us_nothing_loaded_behaves_like_india(us_env, monkeypatch, upserts, caplog):

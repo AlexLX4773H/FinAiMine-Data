@@ -190,6 +190,34 @@ def test_us_intraday_job_uses_new_york_days_and_the_sp500(job):
     assert calls == [(date(2026, 12, 28),) * 2, (WINTER, WINTER)]
 
 
+@pytest.mark.parametrize("market, index_works, saved", [(US, True, ["LIVE"]), (US, False, []), (IN, True, [])])
+def test_intraday_tickers_without_data_do_not_stop_the_others_in_the_us(job, market, index_works, saved):
+    """Two dead tickers are asked for from the oldest session, so before everyone else."""
+    paths = job(market)
+    monday = date(2026, 12, 28)
+    write_prices(paths["bronze_prices"], [(market.index_ticker, d.isoformat(), 6900.0, 0.0) for d in (monday, WINTER)])
+    store.save_state("intraday", store.SourceState(source="intraday", keys={
+        "LIVE": store.KeyRange(covered_from=monday, last_date=monday)}))
+    intraday_store.upsert_bars(intraday_store.parse_yf_intraday_frame(
+        yahoo([local(market, monday, 9, 30), local(market, monday, 15, 55 if market is US else 25)]), ["LIVE"],
+        run_id="r0", ingested_at=local(market, monday, 20, 0).isoformat()))
+    asked, waits = [], []
+
+    def fetch(tickers, start, end):
+        asked.append(tuple(tickers))
+        if set(tickers) <= {"GONE1", "GONE2"} or (tickers == (market.index_ticker,) and not index_works):
+            return pd.DataFrame()
+        return yahoo([local(market, WINTER, 15, 25)])
+
+    result = ingest_intraday.run_ingest_intraday(["GONE1", "GONE2", "LIVE"], "r1", fetcher=fetch, sleep_fn=waits.append,
+                                                 pause_s=0, now_fn=lambda: local(market, WINTER, 20, 0))
+    assert asked[0] == ("GONE1", "GONE2")
+    assert sorted(set(result["ticker"])) == saved
+    assert waits == ([] if saved else [30, 60, 120])
+    if saved:
+        assert store.load_state("intraday").last_attempt.no_data == ["GONE1", "GONE2"]
+
+
 @pytest.mark.parametrize("now, stored", [
     (utc(2026, 12, 29, 21, 10), ["2026-12-28"]), (utc(2026, 12, 29, 21, 16), ["2026-12-28", "2026-12-29"]),
 ])
