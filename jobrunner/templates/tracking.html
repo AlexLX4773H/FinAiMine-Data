@@ -22,13 +22,13 @@
   </ul>
   {% endif %}
   <p class="muted">Symbols requested from the dashboard. Enabled symbols are included the next time the relevant ingestion job runs with the default universe.
-    {% if is_india %}<a href="/sql?q=SELECT%20*%20FROM%20operations.tracking_requests%20ORDER%20BY%20requested_at%20DESC">View operations.tracking_requests in SQL</a>{% endif %}
+    {% if sql_tracking_url %}<a href="{{ sql_tracking_url }}">View {{ sql_tracking_table }} in SQL</a>{% endif %}
   </p>
 </div>
 {% if notice %}<div class="notice" role="status">{{ notice }}</div>{% endif %}
 {% if problem %}<div class="alert" role="alert">{{ problem }}</div>{% endif %}
 {% if not universe_available %}
-  <div class="alert" role="alert">The ingestion universe is unavailable. {% if is_india %}<a href="/config?tab=universe">Review the Universe config</a>{% else %}Review us/universe.json in the config folder{% endif %} to enable requests or update review status.</div>
+  <div class="alert" role="alert">The ingestion universe is unavailable. <a href="{{ config_universe_url }}">Review the Universe config</a> to enable requests or update review status.</div>
 {% endif %}
 {% if rows %}
 {% if can('contributor') %}

@@ -5,12 +5,12 @@
   <pre class="mono config-text config-old">{{ shown.text }}</pre>
   <div class="config-actions">
     {% if can('contributor') %}
-    <form method="post" action="/config/{{ shown.name }}/restore/{{ shown.version }}" class="inline-form">
+    <form method="post" action="/config/{{ shown.name }}/restore/{{ shown.version }}{{ market_query }}" class="inline-form">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
       <button class="btn btn-primary btn-sm">Restore this version</button>
     </form>
     {% endif %}
-    <a class="btn btn-ghost btn-sm" href="/config?tab=history">Back to the history</a>
+    <a class="btn btn-ghost btn-sm" href="{{ history_back_url }}">Back to the history</a>
   </div>
 </section>
 {% endif %}
@@ -29,9 +29,9 @@
         <td class="nowrap">{{ e.saved_at|time }}</td>
         <td>replaced by {{ e.who }}</td>
         <td class="actions-col">
-          <a class="btn btn-ghost btn-sm" href="/config/{{ name }}/history/{{ e.version }}">View</a>
+          <a class="btn btn-ghost btn-sm" href="/config/{{ name }}/history/{{ e.version }}{{ market_query }}">View</a>
           {% if can('contributor') %}
-          <form method="post" action="/config/{{ name }}/restore/{{ e.version }}" class="inline-form">
+          <form method="post" action="/config/{{ name }}/restore/{{ e.version }}{{ market_query }}" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{ csrf }}">
             <button class="btn btn-ghost btn-sm" aria-label="Restore {{ e.version }}">Restore</button>
           </form>

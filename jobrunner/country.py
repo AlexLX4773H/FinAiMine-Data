@@ -13,7 +13,7 @@ from datetime import date, datetime
 from functools import cached_property, partial
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlencode
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -22,6 +22,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from config import store
 from config.markets import IN, MARKETS, US, Market
+from jobrunner import tokens
+from jobrunner.auth import bearer_token
 from jobrunner.intraday_live import IntradayLiveService
 from jobrunner.platform.universe import Universe, load_universe
 from jobrunner.platform.warehouse import Warehouse
@@ -125,9 +127,27 @@ def india_only(request: Request) -> None:
         raise HTTPException(404, "Not Found")
 
 
+def market_url(path: str, market: Market, **query: Any) -> str:
+    """A workspace address that stays in this country; India's are as they always were."""
+    params = query if market == IN else {PARAM: market.query, **query}
+    return path + ("?" + urlencode(params) if params else "")
+
+
+def countries_for(request: Request, today: Any) -> list[Country]:
+    markets = MARKETS.values() if sees_us(request.state.user) else [IN]
+    return [Country(market, request, today) for market in markets]
+
+
 # ------------------------------------------------------------------ the check on the way out
 def _refusal(request: Request) -> tuple[int, str] | None:
     """Why this request's account may not have a US answer now, read afresh; None when it still may."""
+    if getattr(request.state, "auth", None) == "token":
+        raw = bearer_token(request)
+        db = getattr(request.app.state, "db", None)
+        user = tokens.resolve(db, raw) if (raw and db is not None) else None
+        if user is None:
+            return 401, "invalid token"
+        return None if sees_us(user) else (403, US_ACCESS_DENIED_MSG)
     scope = getattr(request.state, "session_scope", SCOPE_WORKSPACE)
     user: CurrentUser | None = request.app.state.users.resolve_readonly(session_for_scope(request, scope), scope=scope)
     if user is None:

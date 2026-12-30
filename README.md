@@ -120,6 +120,24 @@ Some choices worth knowing:
   - **Honest limits:** No probabilities or confidence percentages are invented. Stocks with short histories (< 80 sessions), without a finite `adj_close`, or without a price for the newest session, do not receive new guesses, and past tests leave out rows with short histories too. Direction accuracy measures how often the sign was right; it does not establish that the model can pick which stocks will perform best. Walk-forward backtests purge training rows whose label window reaches into each test fold, and past performance does not guarantee future results.
 - **NSE filings and Funds Calculator:** `ingest_nse_filings` fetches shareholding patterns, quarterly/annual results and company profiles (macro, sector, industry, issued shares, face value) into additive Bronze/Silver tables created on first write without running `create_*_tables`. Failures never stop the full pipeline. The Funds Calculator uses `silver.mutual_funds`, then `silver.fund_nav_cache`, then `mfapi.in` on demand (never enlarging tracked funds), supports Past performance (0.005% stamp duty from 1 Jul 2020, XIRR for SIP, CAGR for lump sum) and Expected return modes.
 
+### US stocks
+
+FinAiMine-Data also supports S&P 500 stocks in completely separate databases (`us_bronze`, `us_silver`, `us_gold`, `us_operations`, `us_backup`), config files (`config_store/us/`), run state, jobs (`us_*`), pipelines and schedules. Nothing is shared with India's data.
+
+- **Who can see it:** only **Writer**, **Contributor** and **Admin** accounts. Viewers and Readers see only India. That rule is fixed in code with no setting to change it.
+- **What is collected and from where (all free, no paid API key):**
+  - Daily prices, splits, dividends and 5-minute intraday bars from Yahoo Finance (`yfinance`; session 09:30–16:00 `America/New_York`, final after 16:15 `America/New_York`).
+  - Fundamentals, company profiles and dated ownership snapshots (insiders % and institutions %) from Yahoo Finance.
+  - Quarterly and yearly financial results (10-K and 10-Q) from SEC EDGAR (`data.sec.gov` and `www.sec.gov`, paced at up to 5 requests/s).
+  - Listed US equities and ETFs from Nasdaq Trader symbol files (`nasdaqlisted.txt`, `otherlisted.txt`).
+  - US news from Yahoo Finance, CNBC and MarketWatch RSS feeds, optional Google News US search, and yfinance news.
+  - Daily `USD/INR` exchange rates (`USDINR=X` from Yahoo Finance) in `us_bronze.fx_rates` / `us_silver.fx_rates` for cross-country conversion.
+  - Company logo links from Wikidata (matched by SEC CIK), English Wikipedia and official company websites.
+- **Starting list:** 503 S&P 500 share classes plus `^GSPC`, checked in at `config/defaults/us/universe.json`. Add or remove stocks on **Config** (`United States` tab) or via **Tracking requests**.
+- **First load:** run the **US backfill (configured years)** pipeline (`us_backfill`, which takes hours for 503 stocks and 10 years of history), then **US train models and predict** (`us_pipeline_models`).
+- **Schedules:** three US schedules are added once, **switched off** until your first backfill succeeds: **US daily refresh** (`06:00` Tue–Sat IST), **US daily retrain** (`06:30` Tue–Sat IST) and **US weekly maintenance** (`08:30` Sun IST).
+- **`SEC_CONTACT_EMAIL`:** optional setting in `.env`, sent only to `sec.gov` hosts in the `User-Agent` header and never logged. While it is empty, the 503 starting stocks (which already include CIKs) still download SEC results; newly added stocks without a `cik` in `us/universe.json` are skipped.
+
 This is a research tool, not financial advice.
 
 ## The workspace
@@ -382,7 +400,8 @@ Settings live in `deploy/casaos/.env`. After a change, run the start command aga
 | `FINAIMINE_CONFIG_DIR` | Config files and load history. Give FinAiMine-AI the same folder when it runs on this host |
 | `FINAIMINE_NOTEBOOKS_DIR` | Your notebooks |
 | `FINAIMINE_STATE_DIR` | Accounts, job history and logs. Leave empty to use a Docker volume |
-| `NEWSAPI_KEY`, `FMP_KEY` | Optional extra news and fundamentals |
+| `NEWSAPI_KEY`, `FMP_KEY` | Optional extra news and fundamentals (India only) |
+| `SEC_CONTACT_EMAIL` | Optional contact email sent only to `sec.gov` hosts for SEC EDGAR requests; never logged. Empty works for the 503 starting US stocks |
 
 > [!WARNING]
 > Only set `JOBRUNNER_CLIENT_IP_HEADER` when a proxy in front of FinAiMine-Data (such as Cloudflare Tunnel) always overwrites that header on every request. Otherwise clients can send a fake header to bypass login rate limiting.

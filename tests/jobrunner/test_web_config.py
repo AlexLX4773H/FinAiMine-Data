@@ -9,6 +9,7 @@ import pytest
 from config import store
 from config.store import Attempt, KeyRange, RunMark, SourceState
 from jobrunner.pages import config as config_page
+from tests.jobrunner.us_world import workspace_login, world  # noqa: F401
 
 SAVED = "Saved. Jobs use it from their next run."
 STALE = "Not saved: this file changed since you opened it."
@@ -219,3 +220,181 @@ def test_state_tab_says_how_to_fix_a_broken_state_file(client_as):
     page = _text(client_as("reader").get("/config?tab=state"))
     assert 'run the job "Rebuild run state from tables"' in page
     assert "The next successful run of news replaces it." in page
+
+
+def _snapshot_tree(folder):
+    if not folder.exists():
+        return {}
+    return {
+        p.relative_to(folder).as_posix(): p.read_bytes()
+        for p in sorted(folder.rglob("*"))
+        if p.is_file()
+    }
+
+
+def _snapshot_india():
+    in_root = store.root(market=store.settings.MARKET_PROFILE)
+    return {
+        k: v for k, v in _snapshot_tree(in_root).items()
+        if not k.startswith("us/")
+    }
+
+
+def test_us_config_requires_writer_and_shows_country_tabs(client_as):
+    r = client_as("reader")
+    assert r.get("/config?market=us").status_code == 403
+    assert "market=us" not in r.get("/config").text
+
+    w = client_as("writer")
+    page = w.get("/config?market=us")
+    assert page.status_code == 200
+    assert page.headers.get("cache-control") == "private, no-store"
+    assert "/DATA/FinAiMine/config/us" in page.text
+    assert 'href="/config"' in page.text and 'href="/config?market=us"' in page.text
+    assert "mutual fund" not in page.text.lower() and "AMFI" not in page.text
+    assert "503 stocks" in page.text
+
+    ing = w.get("/config?market=us&tab=ingestion").text
+    assert "SEC filings" in ing
+    assert "Bhavcopy" not in ing and "Mutual funds" not in ing and "NSE" not in ing
+
+    # Unknown market is 422
+    assert w.get("/config?market=uk").status_code == 422
+
+
+def test_us_config_save_restore_reset_leave_india_untouched(client_as, fake_queue):
+    from config.markets import US
+
+    store.ensure_seeded()
+    store.ensure_seeded(market=US)
+    store.save_state("prices", SourceState(source="prices", keys={"TCS.NS": RANGE}))
+    store.save_state("prices", SourceState(source="prices", keys={"AAPL": RANGE}), market=US)
+    in_before = _snapshot_india()
+
+    c = client_as("contributor")
+    text, tag = store.read_text("ingestion", market=US)
+    new_text = text.replace('"backfill_years": 10', '"backfill_years": 7', 1)
+    r = _post(c, "/config/ingestion?market=us", {"text": new_text, "etag": tag})
+    assert r.status_code == 200 and SAVED in r.text
+    assert store.load("ingestion", market=US).backfill_years == 7
+    assert store.load("ingestion").backfill_years == 10
+
+    version = store.list_history("ingestion", market=US)[0].version
+    hist = c.get(f"/config/ingestion/history/{version}?market=us")
+    assert hist.status_code == 200 and '"backfill_years": 10' in _text(hist)
+    assert f"/config/ingestion/restore/{version}?market=us" in hist.text
+    rest = _post(c, f"/config/ingestion/restore/{version}?market=us")
+    assert rest.status_code == 200 and "Restored" in rest.text
+    assert store.load("ingestion", market=US).backfill_years == 10
+
+    # Reset US run state queues us_reset_state and refuses foreign keys
+    bad = _post(c, "/config/state/prices/reset?market=us", {"keys": ["TCS.NS"]})
+    assert bad.status_code == 400 and fake_queue.enqueued == []
+    ok = _post(c, "/config/state/prices/reset?market=us", {"keys": ["AAPL"]})
+    assert ok.status_code == 200 and "Queued" in ok.text
+    assert fake_queue.enqueued == [("us_reset_state", {"source": "prices", "keys": "AAPL"}, "manual")]
+
+    assert _snapshot_india() == in_before
+
+
+def test_us_config_api_tokens(client, db, fake_queue):
+    from config.markets import US
+    from jobrunner import tokens
+
+    store.ensure_seeded(market=US)
+    store.save_state("prices", SourceState(source="prices", keys={"AAPL": RANGE}), market=US)
+
+    reader_tok = tokens.create(db, "tok-reader", "reader")
+    writer_tok = tokens.create(db, "tok-writer", "writer")
+    revoked_tok = tokens.create(db, "tok-revoked", "writer")
+    tokens.revoke(db, "tok-revoked")
+
+    # Reader token: 403 on US
+    r = client.get("/api/config?market=us", headers={"Authorization": f"Bearer {reader_tok}"})
+    assert r.status_code == 403
+    assert r.headers.get("cache-control") == "private, no-store"
+
+    # Revoked token: 401 on US
+    r = client.get("/api/config?market=us", headers={"Authorization": f"Bearer {revoked_tok}"})
+    assert r.status_code == 401
+
+    # Writer token: 200 on US config & state, and reset queues us_reset_state
+    auth = {"Authorization": f"Bearer {writer_tok}"}
+    assert client.get("/api/config?market=us", headers=auth).status_code == 200
+    st = client.get("/api/state/prices?market=us", headers=auth)
+    assert st.status_code == 200 and "AAPL" in st.json()["keys"]
+    bad = client.post("/api/state/prices/reset?market=us", json={"keys": ["TCS.NS"]}, headers=auth)
+    assert bad.status_code == 422 and fake_queue.enqueued == []
+    ok = client.post("/api/state/prices/reset?market=us", json={"keys": ["AAPL"]}, headers=auth)
+    assert ok.status_code == 202
+    assert fake_queue.enqueued == [("us_reset_state", {"source": "prices", "keys": "AAPL"}, "manual")]
+
+
+def test_us_config_uses_new_york_date_and_handles_503_rows(app, client_as):
+    import time
+    from config.markets import US
+    from jobrunner.country import today_ist, today_new_york
+
+    # India is already on Monday 2026-12-14 while New York is still on Friday 2026-12-11.
+    app.dependency_overrides[today_ist] = lambda: date(2026, 12, 14)
+    app.dependency_overrides[today_new_york] = lambda: date(2026, 12, 11)
+    store.ensure_seeded(market=US)
+    u = store.load("universe", market=US)
+    keys = {s.ticker: KeyRange(covered_from=date(2021, 12, 11), last_date=date(2026, 12, 10)) for s in u.stocks}
+    assert len(keys) == 503
+    store.save_state("prices", SourceState(source="prices", keys=keys), market=US)
+
+    w = client_as("writer")
+    t0 = time.perf_counter()
+    ing = w.get("/config?market=us&tab=ingestion").text
+    st = w.get("/config?market=us&tab=state").text
+    uni = w.get("/config?market=us&tab=universe").text
+    elapsed = time.perf_counter() - t0
+
+    assert elapsed < 1.0, f"US config tabs took {elapsed:.3f}s"
+    assert "from 2016-12-11" in ing  # New York date - 10 years, not India's 2016-12-14
+    assert "2026-12-10" in st and '<td class="num">1</td>' in st  # Thu -> Fri is 1 weekday behind (not 2)
+    assert "config-universe" in uni and "503 stocks" in uni
+
+
+def test_jobs_page_uses_job_market_options(client_as):
+    w = client_as("writer")
+    page = w.get("/").text
+    assert 'placeholder="AAPL,BRK-B"' in page
+    assert 'placeholder="TCS.NS,INFY.NS · 119551 · NSE"' in page
+    pipelines = w.get("/pipelines").text
+    assert 'placeholder="AAPL,MSFT,^GSPC"' in pipelines
+    assert 'placeholder="RELIANCE.NS,TCS.NS,^NSEI"' in pipelines
+    # us_reset_state select must only contain prices and intraday, never bhavcopy or mutual_funds
+    start = page.index('/jobs/us_reset_state/run')
+    snippet = page[start:start + 900]
+    assert '<option value="prices">prices</option>' in snippet
+    assert '<option value="intraday">intraday</option>' in snippet
+    assert 'bhavcopy' not in snippet and 'mutual_funds' not in snippet
+
+
+def test_tracking_page_us_links_to_config_and_sql_only_when_table_exists(world):
+    from pathlib import Path
+    import pyarrow as pa
+    from deltalake import write_deltalake
+    from config.markets import US
+
+    w = workspace_login(world, "writer1")
+    # Table absent: no SQL link
+    no_tbl = w.get("/tracking-requests?market=us").text
+    assert "us_operations.tracking_requests" not in no_tbl
+    # Break US universe to verify link to US Config page
+    us_uni = world.config / "us" / "universe.json"
+    saved = us_uni.read_bytes()
+    us_uni.write_text("{broken", encoding="utf-8")
+    try:
+        broken = w.get("/tracking-requests?market=us").text
+        assert 'href="/config?market=us&amp;tab=universe"' in broken
+    finally:
+        us_uni.write_bytes(saved)
+    # Create US tracking table: SQL link appears
+    tracking_path = Path(world.db.tracking(US).tracking_path)
+    write_deltalake(str(tracking_path), pa.table({"request_id": pa.array([], type=pa.string())}), mode="overwrite")
+    with_tbl = w.get("/tracking-requests?market=us").text
+    assert "View us_operations.tracking_requests in SQL" in with_tbl
+    assert "us_operations.tracking_requests" in with_tbl

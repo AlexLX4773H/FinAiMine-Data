@@ -21,19 +21,28 @@
       {% endfor %}
     </select>
   </div>
+  <div>
+    <label for="wiki-country">Country</label>
+    <select name="country" id="wiki-country">
+      <option value="">All countries</option>
+      {% for key, label in countries.items() %}
+      <option value="{{ key }}"{% if key == country %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
   <button class="btn btn-primary" type="submit">Search</button>
-  {% if q or kind %}<a class="btn btn-ghost" href="/wiki">Clear</a>{% endif %}
+  {% if q or kind or country %}<a class="btn btn-ghost" href="/wiki">Clear</a>{% endif %}
 </form>
 <div class="wiki-layout">
   <nav class="wiki-index card" aria-label="Wiki entries">
     <div class="wiki-count muted">{{ result_count }} {{ 'result' if result_count == 1 else 'results' }}</div>
     {% for label, entries in groups if entries %}
-    <details{% if q or kind or loop.first or (selected and selected.id in entries|map(attribute='id')|list) %} open{% endif %}>
+    <details{% if q or kind or country or loop.first or (selected and selected.id in entries|map(attribute='id')|list) %} open{% endif %}>
       <summary>{{ label }} <span class="muted">{{ entries|length }}</span></summary>
       <ul>
         {% for entry in entries %}
         <li>
-          <a href="{{ entry.href }}"{% if selected and entry.id == selected.id %} aria-current="page"{% endif %}>{{ entry.title }}</a>
+          <a href="{{ entry.href }}"{% if selected and entry.id == selected.id %} aria-current="page"{% endif %}>{{ entry.title }}{% if entry.market == 'us' %} <span class="wiki-country">US</span>{% endif %}</a>
         </li>
         {% endfor %}
       </ul>
@@ -44,7 +53,7 @@
   <article class="wiki-document card" aria-labelledby="wiki-title">
     <div class="wiki-document-head">
       <div>
-        <h2 id="wiki-title">{{ selected.title }}</h2>
+        <h2 id="wiki-title">{{ selected.title }}{% if selected.market == 'us' %} <span class="wiki-country">US</span>{% endif %}</h2>
         <p>{{ selected.summary }}</p>
       </div>
       {% if selected.open_url %}<a class="btn btn-ghost btn-sm" href="{{ selected.open_url }}">{{ selected.open_label }}</a>{% endif %}

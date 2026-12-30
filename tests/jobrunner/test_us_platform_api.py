@@ -173,6 +173,12 @@ SAMPLE = {"{symbol}": "AAPL", "{key:path}": "watchlist", "{code}": "120716", "{p
           "{name}": "universe", "{version}": "1", "{source}": "prices"}
 
 
+CONFIG_ROUTES = {
+    "/api/config", "/api/config/{name}", "/api/config/{name}/history",
+    "/api/config/{name}/restore/{version}", "/api/state", "/api/state/{source}", "/api/state/{source}/reset",
+}
+
+
 def test_no_api_route_gives_a_reader_anything_of_the_us(world):
     """Asks every registered route for the US as a Reader. A new route must refuse, ignore the question, or 404."""
     c = world.client("reader")
@@ -190,11 +196,17 @@ def test_no_api_route_gives_a_reader_anything_of_the_us(world):
                 # The Wiki is this repository's own text about models and tables, not US data.
                 assert route.path == "/api/wiki" or not any(word in r.text for word in ("Apple", "Berkshire", "BRK-B", "^GSPC", "us_gold")), path
                 if _depends_on(route.dependant, country):
-                    assert r.status_code == (405 if method == "HEAD" else 403), f"{method} {route.path}"
+                    if method == "HEAD":
+                        expected = 405
+                    elif route.path in CONFIG_ROUTES and asker is c:
+                        expected = 401
+                    else:
+                        expected = 403
+                    assert r.status_code == expected, f"{method} {route.path}"
                     seen.add(route.path)
         reads_market = "market" in {p.alias for p in route.dependant.query_params}
         assert not reads_market, f"{route.path} reads market itself; use jobrunner.country.country"
-    assert seen == {re.sub(r"AAPL", "{symbol}", p.partition("?")[0]) for p, _ in US_ROUTES} | {"/api/tracking/search"}
+    assert seen == {re.sub(r"AAPL", "{symbol}", p.partition("?")[0]) for p, _ in US_ROUTES} | {"/api/tracking/search"} | CONFIG_ROUTES
 
 
 def test_a_readers_token_reaches_no_us_state_or_config(world, monkeypatch):
@@ -204,8 +216,11 @@ def test_a_readers_token_reaches_no_us_state_or_config(world, monkeypatch):
     for path in ("/api/config", "/api/config/universe", "/api/config/universe/history", "/api/state",
                  "/api/state/prices"):
         plain = c.get(path)
-        assert plain.status_code == 200 and c.get(_us(path)).content == plain.content, path
+        assert plain.status_code == 200
         assert "AAPL" not in plain.text
+        us = c.get(_us(path))
+        assert (us.status_code, us.json()) == (403, {"detail": DENIED}), path
+        assert _is_private(us), path
     for path in ("/api/config/us", "/api/config/us%2Funiverse", "/api/state/sec_filings", "/api/state/us%2Fprices"):
         assert c.get(path).status_code == 404, path
     for path, _ in US_PATHS:  # the dashboard's routes take no token at all

@@ -30,7 +30,7 @@
             hx-post="/jobs/{{ spec.id }}/run?view={{ view }}" hx-target="#job-table" hx-swap="innerHTML">
         <input type="hidden" name="csrf_token" value="{{ csrf }}">
         {% if 'tickers' in spec.params %}
-        <label>Tickers <input name="tickers" placeholder="RELIANCE.NS,TCS.NS,^NSEI" autocomplete="off" spellcheck="false"></label>
+        <label>Tickers <input name="tickers" placeholder="{{ 'AAPL,MSFT,^GSPC' if spec.market == 'US' else 'RELIANCE.NS,TCS.NS,^NSEI' }}" autocomplete="off" spellcheck="false"></label>
         {% endif %}
         {% if 'period' in spec.params %}
         <label>Period <input name="period" placeholder="10d · 1mo · 10y · max" size="10"></label>
@@ -38,11 +38,11 @@
         {% if 'source' in spec.params %}
         <label>Source <select name="source">
           {%- if 'keys' not in spec.params %}<option value="">All sources</option>{% endif %}
-          {%- for source in windowed_sources %}<option value="{{ source }}">{{ source }}</option>{% endfor -%}
+          {%- for source in windowed_sources_by_market[spec.market] %}<option value="{{ source }}">{{ source }}</option>{% endfor -%}
         </select></label>
         {% endif %}
         {% if 'keys' in spec.params %}
-        <label>Keys <input name="keys" placeholder="TCS.NS,INFY.NS · 119551 · NSE" autocomplete="off" spellcheck="false"></label>
+        <label>Keys <input name="keys" placeholder="{{ 'AAPL,BRK-B' if spec.market == 'US' else 'TCS.NS,INFY.NS · 119551 · NSE' }}" autocomplete="off" spellcheck="false"></label>
         {% endif %}
         {% if 'skip_news' in spec.params %}
         <label class="check"><input type="checkbox" name="skip_news" value="on"> Skip news</label>

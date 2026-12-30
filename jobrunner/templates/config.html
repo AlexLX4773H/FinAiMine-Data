@@ -3,11 +3,18 @@
 {% block content %}
 <div class="page-head">
   <h1>Config</h1>
+  {% if countries %}
+  <nav class="tabs" aria-label="Country">
+    {% for item in countries %}
+    <a class="tab{{ ' active' if item.active }}" href="{{ item.href }}"{% if item.active %} aria-current="page"{% endif %}>{{ item.label }}</a>
+    {% endfor %}
+  </nav>
+  {% endif %}
   <p class="muted">What data to collect and how. The files are in <span class="mono">{{ host_path }}</span>; jobs read them when they start. Times are India time (IST).</p>
 </div>
 <nav class="tabs" aria-label="Config views">
-  {%- for id, label in tabs %}
-  <a class="tab{{ ' active' if tab == id }}" href="/config?tab={{ id }}"{% if tab == id %} aria-current="page"{% endif %}>{{ label }}</a>
+  {%- for id, label, href in tabs %}
+  <a class="tab{{ ' active' if tab == id }}" href="{{ href }}"{% if tab == id %} aria-current="page"{% endif %}>{{ label }}</a>
   {%- endfor %}
 </nav>
 <div class="config-body">

@@ -12,16 +12,16 @@ from markupsafe import Markup
 
 from workspace.catalog import workspace_paths
 from config import settings as cfg
-from config.markets import IN
+from config.markets import IN, US
 from etl.run_state import bootstrap_tables
 from etl.table_ddl import medallion_ddls
 from jobrunner import notebooks
 from jobrunner.config import Settings
 from jobrunner.db import Db
-from jobrunner.jobs import US_PREFIX, available_jobs, pipeline_steps
+from jobrunner.jobs import JOBS, US_PREFIX, available_jobs, pipeline_steps
 from jobrunner.nbrender import markdown_html
 from jobrunner.tables import Column, table_schema
-from workspace.catalog import LAYERS, layer_of, sql_name
+from workspace.catalog import LAYERS, layer_of, market_of, sql_name
 
 KINDS = {
     "guide": "Guide", "model": "Prediction models", "table": "Tables", "source": "Sources",
@@ -47,6 +47,30 @@ MODEL_PAGES: tuple[tuple[str, str, str], ...] = (
      "Target dates, realised returns, exclusion reasons, repeat runs, leaderboard rules, and where outcomes are stored."),
 )
 _MODEL_PAGE_SLUGS = frozenset(slug for slug, _, _ in MODEL_PAGES)
+US_MODEL_PAGES: tuple[tuple[str, str, str], ...] = (
+    ("us-overview", "US stocks: how to read a prediction",
+     "What a US prediction means, what 0.0% means, the eight horizons, tables, minimums, and honest limits."),
+    ("us-models", "US stocks: how the models work",
+     "The three active US models, their inputs (no ownership, no delivery), centering, size shrinking, and tree settings."),
+    ("us-testing", "US stocks: testing and scoring",
+     "Expanding walk-forward tests, survivorship bias, the 30 December 2026 results on 502 stocks, and New York scoring rules."),
+)
+_US_MODEL_PAGE_SLUGS = frozenset(slug for slug, _, _ in US_MODEL_PAGES)
+_ALL_MODEL_PAGE_SLUGS = _MODEL_PAGE_SLUGS | _US_MODEL_PAGE_SLUGS
+_US_MODEL_LINKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "us-overview": (
+        ("us_gold_prediction_guesses", "us_gold_prediction_outcomes", "us_gold_prediction_backtests", "us_gold_predictions"),
+        ("us_train_models", "us_score_predictions"),
+    ),
+    "us-models": (
+        ("us_gold_stock_features", "us_silver_company_profile", "us_gold_prediction_guesses"),
+        ("us_train_models",),
+    ),
+    "us-testing": (
+        ("us_gold_prediction_backtests", "us_gold_prediction_outcomes", "us_gold_stock_features"),
+        ("us_train_models", "us_score_predictions"),
+    ),
+}
 _MODEL_PAGES_DIR = Path(__file__).resolve().parent / "wiki_pages" / "prediction_models"
 ALLOWED_WIKI_DIAGRAMS = frozenset({
     "overview-flow.svg",
@@ -335,16 +359,282 @@ GETTING_STARTED = (
     ("silver_prices",),
 )
 
+US_TABLE_DOCS = {
+    "us_bronze_prices": (
+        "Daily OHLCV and corporate actions per US ticker and session",
+        "Loads unadjusted bars, adjusted close, dividends, splits and close_source (yfinance when close is present, null otherwise) "
+        "from Yahoo Finance in batches of 50 with ^GSPC first (etl/ingest_prices.py). Today's daily price is stored only after 16:15 New York time "
+        "(America/New_York, DST-aware). Because Yahoo rescales a stock's full history after a dividend, split or spin-off, any stock with one of those "
+        "in its answer is held back while older stored rows are missing from the response: nothing is written until its full history arrives "
+        "(clearing only a tiny share, at most max(1, 1%), of old-scale days Yahoo no longer returns). Retries rate limits and handles empty batches "
+        "using a ^GSPC probe so missing tickers do not block the rest. No official index archive fallback.",
+        ("source:us_yahoo_finance",), "us_ingest_prices",
+    ),
+    "us_bronze_prices_intraday": (
+        "5-minute OHLCV bars per US ticker, interval and bar start (partitioned by New York session_date)",
+        "Written only through etl/intraday_store.py (deltalake merge with an inter-process lock; newer _ingested_at wins per bar). "
+        "A finished session (ingested strictly after 16:15 New York time) is loaded once and not fetched again, except once when its first answer "
+        "was cut short (same-evening answer whose last bar starts before 15:30 New York time), and after a share split (that evening and once more "
+        "the next day). Live dashboard refresh runs only while the US market is open (09:30 to 16:00 New York time); nothing is fetched while closed. "
+        "Index volume is stored as null. No silver copy: read with session_date and ticker filters. "
+        "Retention drops partitions older than sources.intraday.retention_days (default 365). Yahoo only serves the last 60 sessions.",
+        ("source:us_yahoo_finance", "table:us_bronze_prices"), "us_ingest_intraday",
+    ),
+    "us_bronze_news": (
+        "Raw US market and company articles linked to tickers",
+        "Stores headline, URL, publisher, summary text, publication time in UTC (published_at) and in New York time "
+        "(published_at_local, America/New_York, DST-aware) from Yahoo Finance, CNBC and MarketWatch RSS feeds, optional Google News US search "
+        "(when sources.news.google_news_rss is on), and yfinance news fetched with 4 threads (30 s throttle pause, stopping after 3 throttles). "
+        "Undated items are dropped so they are not re-inserted on every run. Ambiguous ticker names require explicit ticker forms or the full "
+        "legal name, and banks quoted only as analyst sources are skipped when another company is named. Rows key on (ticker, url) when a URL "
+        "exists, else (ticker, headline, published_at). External news API keys are not used for US news.",
+        ("source:us_news_feeds", "source:us_yahoo_finance"), "us_ingest_news",
+    ),
+    "us_bronze_fundamentals": (
+        "Raw US company fundamentals per ticker, reporting period (TTM) and provider",
+        "Loaded solely from Yahoo Finance Ticker.info using 4 threads (etl/ingest_fundamentals.py; no paid or keyed fundamentals API is used for the US). "
+        "The same Yahoo answer also populates us_bronze/us_silver company_profile and shareholding, so each stock is requested once. "
+        "Missing financialCurrency is never assumed to be USD (a US-listed share may trade in USD and report accounts in another currency); "
+        "foreign-currency revenue and net income are converted to USD using the 12-month average daily exchange rate from Yahoo Finance "
+        "(at least 200 valid closes), or left null when unavailable. pb_ratio is cleared when below 0.02 or when reporting and quote currencies differ.",
+        ("source:us_yahoo_finance",), "us_ingest_fundamentals",
+    ),
+    "us_bronze_instruments": (
+        "Listed US stocks, ADRs, ordinary partnership/trust units and ETFs from Nasdaq Trader symbol lists",
+        "Loads nasdaqlisted.txt (source = 'nasdaq_listed') and otherlisted.txt (source = 'nasdaq_other') via etl/ingest_instruments.py. "
+        "Drops test issues, warrants, rights, preferred shares, non-ordinary units and debt/notes; replaces dots with hyphens in tickers (for example BRK-B). "
+        "Validates the trailing File Creation Time line to catch truncated downloads. Contains no ISINs (isin and isin_alt are always null). "
+        "A list that fails or drops below its minimum size keeps its rows from the last good load.",
+        ("source:us_nasdaq_lists",), "us_ingest_instruments",
+    ),
+    "us_bronze_shareholding": (
+        "Dated US ownership percentage snapshots per ticker and as_of_date",
+        "Stores insiders_pct and institutions_pct from Yahoo Finance Ticker.info (heldPercentInsiders and heldPercentInstitutions multiplied by 100), "
+        "keyed by (ticker, as_of_date) in New York time (etl/us_profile.py). Values may exceed 100% because Yahoo figures are never clamped. "
+        "No free historical archive exists, so history builds up from the first run. Filled by the same Yahoo call as us_ingest_fundamentals "
+        "(or alone via us_ingest_profile). No quarterly holder-category breakdown is available.",
+        ("source:us_yahoo_finance",), "us_ingest_fundamentals",
+    ),
+    "us_bronze_financial_results": (
+        "Raw quarterly and yearly US financial results from SEC EDGAR 10-K and 10-Q filings",
+        "Reads USD us-gaap values from SEC companyfacts JSON (etl/ingest_sec_filings.py). Tries an ordered list of revenue tags "
+        "(Revenues, RevenuesNetOfInterestExpense, RevenueFromContractWithCustomerExcludingAssessedTax, "
+        "RevenueFromContractWithCustomerIncludingAssessedTax, SalesRevenueNet) and NetIncomeLoss for profit; leaves revenue null if none fits. "
+        "A fourth quarter is derived as year minus nine months using figures known on the year's first filing date and marked revision = 'derived'. "
+        "Fiscal quarters may end on any weekday (not only calendar month ends). Dual share classes sharing one CIK download once. "
+        "EPS, equity, debt, paid-up capital and face value remain null. Re-downloads only after a new 10-K or 10-Q; missing filings retry after 7 days. "
+        "Stocks without a cik in us/universe.json are skipped while SEC_CONTACT_EMAIL is empty.",
+        ("source:us_sec_edgar",), "us_ingest_sec_filings",
+    ),
+    "us_bronze_company_profile": (
+        "US company sector, industry, share count and market cap snapshot from Yahoo Finance",
+        "Keyed by ticker (etl/us_profile.py). Stores sector (also copied into macro so model context does not classify operating companies as funds), "
+        "industry, issued_shares (preferring impliedSharesOutstanding across all share classes over sharesOutstanding), and market_cap. "
+        "Filled by the same Yahoo call as us_ingest_fundamentals (or alone via us_ingest_profile). "
+        "basic_industry, face_value, book_value, roe_pct, debt_to_equity, dividend_yield_pct, trailing_eps, trailing_pe and price_to_book remain null.",
+        ("source:us_yahoo_finance",), "us_ingest_fundamentals",
+    ),
+    "us_bronze_fx_rates": (
+        "Daily USD/INR exchange rate observations from Yahoo Finance for the US warehouse",
+        "Stores one USD/INR close per finished day (rate_date before today in Europe/London) keyed by (rate_date, base, quote) "
+        "from USDINR=X (etl/ingest_fx_rates.py). Invalid rates (null, non-finite, or outside 20 to 300) are dropped and never zero-filled. "
+        "First run backfills 10 years; later runs fetch a 7-day overlap. Stored separately from India's copy so the two countries share no database. "
+        "The reverse rate (INR/USD) is one divided by the stored rate.",
+        ("source:us_yahoo_finance",), "us_ingest_fx_rates",
+    ),
+    "us_silver_prices": (
+        "Clean daily US equity and index bars per ticker and session",
+        "Types OHLCV, deduplicates (ticker, date) keeping latest _ingested_at, repairs unadjusted share-split breaks (divisor recorded in split_factor, "
+        "1.0 when untouched; odd_ratios disabled for US), preserves close_source, and computes daily_return and price_change "
+        "(etl/transform_silver.py). Contains no delivery columns.",
+        ("table:us_bronze_prices",), "us_transform_silver",
+    ),
+    "us_silver_news": (
+        "Deduplicated US ticker headlines with VADER sentiment scores",
+        "Normalizes ticker and text, deduplicates per (ticker, headline) keeping latest, and scores combined headline and content with VADER "
+        "(Bullish >= 0.05, Bearish <= -0.05, else Neutral; etl/transform_silver.py). Reuses stored scores for unchanged articles on later runs. "
+        "Keeps published_at_local in New York time.",
+        ("table:us_bronze_news",), "us_transform_silver",
+    ),
+    "us_silver_fundamentals": (
+        "Clean US company financial metrics per ticker, period and provider",
+        "Types numeric columns, deduplicates per (ticker, period) keeping latest, and derives profit_margin = net_income / revenue * 100 "
+        "(null when revenue is missing or not positive; etl/transform_silver.py).",
+        ("table:us_bronze_fundamentals",), "us_transform_silver",
+    ),
+    "us_silver_company_logos": (
+        "Link to each tracked US company's logo, one row per ticker",
+        "Stores links only, never images (etl/ingest_logos.py). Lookup order: Wikidata item matched by 10-digit SEC CIK (P5531) logo image (P154, "
+        "preferring filenames without 'white'), English Wikipedia article lead image, matching logo file inside that article, and finally the "
+        "official website icon from Yahoo Finance (apple-touch-icon, SVG, or largest icon >= 48 px, falling back to /apple-touch-icon.png). "
+        "Checks Wikipedia matches against the company's official website host. Rechecks found logos after 30 days and missing ones every run. "
+        "logo_url in us/universe.json always wins. No ISIN lookup and no fund house sites.",
+        ("source:us_wikimedia", "source:us_company_websites", "source:us_yahoo_finance", "table:us_bronze_instruments"), "us_ingest_logos",
+    ),
+    "us_silver_shareholding": (
+        "Dated US ownership percentage snapshots (insiders % and institutions %)",
+        "Mirrors us_bronze.shareholding keyed by (ticker, as_of_date) in New York time (etl/us_profile.py). Percentages may exceed 100% and are "
+        "never clamped. History builds from the first run only; US prediction models do not read this table.",
+        ("table:us_bronze_shareholding",), "us_ingest_fundamentals",
+    ),
+    "us_silver_financial_results": (
+        "Cleaned SEC EDGAR quarterly and yearly US financial results",
+        "Converted from us_bronze.financial_results by bronze_to_silver_results (etl/ingest_sec_filings.py). Consolidated USD values, keeping "
+        "revision = 'derived' for fourth quarters calculated from year minus nine months, and fiscal quarters ending on any weekday. "
+        "Missing EPS, equity, debt and face value remain null.",
+        ("table:us_bronze_financial_results",), "us_ingest_sec_filings",
+    ),
+    "us_silver_company_profile": (
+        "US company sector, industry, share count and market cap snapshot",
+        "Mirrors us_bronze.company_profile keyed by ticker (etl/us_profile.py). Provides sector and macro classification for sector-gb and "
+        "issued_shares for company fundamentals. Today's sector classification is applied across history.",
+        ("table:us_bronze_company_profile",), "us_ingest_fundamentals",
+    ),
+    "us_silver_fx_rates": (
+        "Daily USD/INR exchange rates for cross-country conversion in the US warehouse",
+        "Mirrors valid finished USD/INR closes from us_bronze.fx_rates keyed by (rate_date, base, quote) with no transform step "
+        "(etl/ingest_fx_rates.py). If Silver lacks rows Bronze already has, the next run fills them. INR/USD is one divided by the stored rate.",
+        ("table:us_bronze_fx_rates",), "us_ingest_fx_rates",
+    ),
+    "us_gold_sentiment_agg": (
+        "Daily US article counts and mean sentiment per ticker",
+        "Groups scored articles from us_silver.news by ticker and New York calendar date derived from published_at_local (DST-aware; "
+        "etl/transform_gold.py), counting Bullish, Bearish and Neutral labels and rounding avg_sentiment to 3 decimals.",
+        ("table:us_silver_news",), "us_transform_gold",
+    ),
+    "us_gold_stock_features": (
+        "Session-level US stock features, indicators and market context per ticker",
+        "Combines cleaned OHLCV, SMA 20/50/200, EMA 12/26, MACD, Bollinger Bands, RSI 14, ATR 14, 52-week range, 20-day volatility, "
+        "S&P 500 (^GSPC) relative returns, and daily news sentiment (etl/transform_gold.py). The legacy column name nifty_return holds "
+        "the S&P 500 daily return in this table. Contains no delivery columns.",
+        ("table:us_silver_prices", "table:us_gold_sentiment_agg"), "us_transform_gold",
+    ),
+    "us_gold_predictions": (
+        "Default US model's 1D return predictions and per-ticker walk-forward stats",
+        "Projects the default active model's (pooled-gb) 1D guesses into the legacy schema: as-of date, predicted_return, implied_close, "
+        "direction (BULLISH/BEARISH), model_version, walk-forward MAE vs zero return, and direction accuracy vs always-up (models/train.py).",
+        ("table:us_gold_stock_features",), "us_train_models",
+    ),
+    "us_gold_prediction_guesses": (
+        "Append-only multi-horizon US prediction guesses from every registered model run",
+        "Stores guess_id, model_id, model_version, run_id, ticker, as_of_date, horizon (1D through 1Y), horizon_sessions, issued_at, "
+        "origin_close, predicted_return, implied_close, direction (UP/DOWN), train_end_date and target_date_est (models/train.py). "
+        "Active models: pooled-gb v3.0 (20 shared inputs), stock-gb v1.0 (20 shared inputs only; no ownership, no delivery), and sector-gb v1.0 "
+        "(34 inputs using us_silver.company_profile). A guess of 0.0% means no difference from the usual move but is still labelled UP; "
+        "in the first training on 30 December 2026, pooled-gb's 1D guess was 0.0% for 454 of 502 stocks.",
+        ("table:us_gold_stock_features", "table:us_silver_company_profile"), "us_train_models",
+    ),
+    "us_gold_prediction_outcomes": (
+        "Insert-only scored outcomes for matured US prediction guesses",
+        "Evaluates pending guesses against current us_gold.stock_features adj_close on the S&P 500 (^GSPC) market calendar "
+        "(etl/score_predictions.py). A session is final strictly after 16:15 New York time. Records target_date, realized_return, right, "
+        "always_up_right, abs_error, counted flag and exclusion reason (late if issued at or after 09:30 New York time on the next session, "
+        "repeat, no_price after 10 sessions, price_break outside -35% / +50%). Never modified once written.",
+        ("table:us_gold_prediction_guesses", "table:us_gold_stock_features"), "us_score_predictions",
+    ),
+    "us_gold_prediction_backtests": (
+        "Walk-forward backtest summaries for US models per version, run and horizon",
+        "Stores tested_from, tested_to, sample count n, right_pct, always_up_pct, UP/DOWN said and right counts, MAE, zero-return baseline_mae, "
+        "and non-overlapping periods count (models/train.py). Testing today's S&P 500 members over ten years flatters results because companies "
+        "that dropped out are missing. In the first full US training (30 December 2026, 502 stocks, from 28 December 2021), no model beat "
+        "always-up at any horizon.",
+        ("table:us_gold_stock_features", "table:us_silver_company_profile"), "us_train_models",
+    ),
+    "us_gold_portfolio_summary": (
+        "Latest US feature snapshot and daily-return rank per ticker",
+        "Keeps the latest full row per ticker from us_gold.stock_features, adds summary_date in New York time, and ranks by daily_return "
+        "(etl/transform_gold.py). Legacy column nifty_return holds the S&P 500 daily return. Contains no delivery columns.",
+        ("table:us_gold_stock_features",), "us_transform_gold",
+    ),
+}
+
+US_SOURCES = {
+    "us_yahoo_finance": (
+        "Yahoo Finance (US)",
+        "Free, unofficial source via yfinance for daily prices, splits and dividends, 5-minute intraday bars, news, fundamentals, "
+        "company profiles, ownership snapshots, daily exchange rates (USDINR=X), and official website URLs for logo lookup. "
+        "Rate-limited; jobs batch or run 4 threads with throttle pauses and stop early to preserve already-loaded data.",
+    ),
+    "us_sec_edgar": (
+        "SEC EDGAR",
+        "Free public JSON API on data.sec.gov (submissions and companyfacts) and www.sec.gov (company_tickers.json) for 10-K and 10-Q "
+        "financial results (etl/sec_client.py, etl/ingest_sec_filings.py). HTTPS only, redirects refused, paced to at most 5 requests per second "
+        "(below the SEC limit of 10), and stops for the run on HTTP 403 or 429. SEC_CONTACT_EMAIL is optional, sent only to sec.gov hosts in "
+        "the User-Agent header, and never logged. While it is empty, the 503 starting stocks (which already carry a cik in us/universe.json) "
+        "still download results; newly added stocks without a cik are skipped because ticker-to-CIK lookup is not attempted.",
+    ),
+    "us_nasdaq_lists": (
+        "Nasdaq Trader symbol lists",
+        "Free public files nasdaqlisted.txt and otherlisted.txt on www.nasdaqtrader.com/dynamic/SymDir/ listing US equities, ADRs, "
+        "ordinary partnership/trust units and ETFs (etl/ingest_instruments.py). Filters out test issues, warrants, rights, preferreds, "
+        "non-ordinary units and notes. Checks the trailing File Creation Time line to catch truncated downloads. Contains no ISINs.",
+    ),
+    "us_news_feeds": (
+        "US news RSS feeds",
+        "Free Yahoo Finance S&P 500 RSS, CNBC (top news and finance) and MarketWatch top stories feeds, plus optional Google News US search "
+        "(hl=en-US&gl=US&ceid=US:en, controlled by sources.news.google_news_rss in us/ingestion.json; etl/ingest_news.py).",
+    ),
+    "us_wikimedia": (
+        "Wikidata and Wikipedia (US logos)",
+        "Supplies links to US company logos from Wikidata (matched by 10-digit SEC CIK property P5531 for logo image P154), "
+        "English Wikipedia lead images, and logo files used inside confirmed articles (etl/ingest_logos.py). "
+        "One polite request at a time with pacing and Retry-After handling.",
+    ),
+    "us_company_websites": (
+        "US company websites (logo fallback)",
+        "Fallback source for logo icons (apple-touch-icon, SVG, or largest icon >= 48 px, falling back to /apple-touch-icon.png) "
+        "from the company's official website listed on Yahoo Finance when Wikidata and Wikipedia have no confirmed logo (etl/ingest_logos.py). "
+        "Plain public HTTPS only; browsers load these links directly.",
+    ),
+}
+
+US_API_READERS = {
+    "us_silver_news": "US news feed and article sentiment.",
+    "us_silver_fundamentals": "US stock snapshots and stock detail.",
+    "us_silver_company_logos": "US logos on stock rows.",
+    "us_silver_company_profile": "US stock detail sector and issued shares.",
+    "us_silver_financial_results": "US stock financial performance and TTM fundamentals.",
+    "us_silver_shareholding": "US stock ownership snapshot card.",
+    "us_silver_fx_rates": "Cross-country currency conversion.",
+    "us_bronze_prices_intraday": "US intraday 1/2/5-session charts with live refresh during New York market hours.",
+    "us_gold_sentiment_agg": "US stock snapshots and stock detail.",
+    "us_gold_stock_features": "US market overview, stock snapshots, stock history and S&P 500 history.",
+    "us_gold_predictions": "US stock snapshots and stock detail.",
+    "us_gold_prediction_guesses": "US predictions leaderboard, latest guesses, stock guess history and StockDetail forecasts.",
+    "us_gold_prediction_outcomes": "US predictions leaderboard and stock guess history.",
+    "us_gold_prediction_backtests": "US predictions leaderboard backtest comparisons.",
+}
+
+_US_GUIDE_DETAILS = (
+    "US stocks live in separate databases (us_bronze, us_silver, us_gold, us_operations, us_backup), separate config files "
+    "(us/universe.json, us/ingestion.json, us/scoring.json), separate run state (us/state/) and history (us/.history/), and separate "
+    "us_* jobs, pipelines and schedules. Only Writer, Contributor and Admin accounts may see US data; Viewers and Readers see only India. "
+    "That rule is fixed in code with no setting to change it. "
+    "The starting list holds 503 S&P 500 share classes (500 companies; three have two classes) plus the ^GSPC index, stored in a fixed "
+    "repository file (config/defaults/us/universe.json) originally built once from Wikipedia (scripts/build_us_universe.py). It does not "
+    "follow index changes automatically: add or remove stocks on the US Config page (/config?market=us&tab=universe) or by approving "
+    "US Tracking requests (/tracking-requests?market=us). "
+    "All US sources are free and require no paid API key. SEC_CONTACT_EMAIL is optional and sent only to sec.gov hosts. "
+    "US regular trading hours are 09:30 to 16:00 America/New_York, with daily prices treated as final strictly after 16:15 America/New_York; "
+    "daylight saving is handled automatically via ZoneInfo. "
+    "First-time setup: run us_backfill (takes hours for 503 stocks and 10 years of history), then run us_pipeline_models "
+    "(or us_train_models) to score and train the three US models, and finally switch on the three US schedules on the Schedules page "
+    "(they are created switched off: US daily refresh, US daily retrain, US weekly maintenance). "
+    "Cross-country conversion uses us_bronze.fx_rates and us_silver.fx_rates, which store one finished day of USD/INR from Yahoo Finance "
+    "(USDINR=X). The reverse rate (rupees to dollars) is one divided by the stored rate. A price is converted at the rate of its own date "
+    "or the latest earlier date; if that rate is more than 7 days older than the price, nothing is converted and the original currency is shown."
+)
+
 # Match recognized operations and configured table names only. Never serialize code, prose or outputs.
 _SQL_TABLE = re.compile(
     r"\b(?P<verb>from|join|(?:insert\s+(?:into|overwrite)|merge\s+into|update|"
     r"delete\s+from|(?:create|replace|drop|alter|truncate)\s+table)(?:\s+if\s+(?:not\s+)?exists)?)"
-    r"\s+`?(?P<layer>bronze|silver|gold|backup|operations)`?\s*\.\s*`?(?P<table>[a-z_][a-z0-9_]*)`?",
+    r"\s+`?(?P<layer>(?:us_)?(?:bronze|silver|gold|backup|operations))`?\s*\.\s*`?(?P<table>[a-z_][a-z0-9_]*)`?",
     re.IGNORECASE,
 )
 _PY_TABLE = re.compile(
     r"""\b(?:(?P<reader>spark\.table|read_delta_table)|(?P<writer>upsert_delta_table|write_delta_table|saveAsTable))"""
-    r"""\s*\([^\n]*?(?:TABLE_PATHS\s*\[\s*)?['"](?P<table>(?:bronze|silver|gold|backup|operations)[._][a-z_][a-z0-9_]*)['"]""",
+    r"""\s*\([^\n]*?(?:TABLE_PATHS\s*\[\s*)?[fF]?['"](?P<table>(?:us_)?(?:bronze|silver|gold|backup|operations)[._][a-z_][a-z0-9_]*)['"]""",
     re.IGNORECASE,
 )
 _NOTEBOOK_SCAN_LIMIT = 2 * 1024 * 1024
@@ -402,13 +692,50 @@ def _id(kind: str, key: str) -> str:
     return f"{kind}:{key}"
 
 
+def entry_market(entry: dict) -> str:
+    """Country of a wiki entry: 'in', 'us' or 'both'. Unknown entries fail closed as 'us'."""
+    if entry.get("market") in ("in", "us", "both"):
+        return entry["market"]
+    kind = entry.get("kind") or ""
+    key = entry.get("key") or ""
+    if not kind and isinstance(entry.get("id"), str):
+        kind, _, key = entry["id"].partition(":")
+    if kind == "guide":
+        if key == "warehouse":
+            return "in"
+        if key == "us-warehouse":
+            return "us"
+        return "us"
+    if kind == "model":
+        if key in _MODEL_PAGE_SLUGS:
+            return "in"
+        if key in _US_MODEL_PAGE_SLUGS or key.startswith("us-"):
+            return "us"
+        return "us"
+    if kind == "source":
+        if key in US_SOURCES or key.startswith(US_PREFIX):
+            return "us"
+        if key in SOURCES:
+            return "in"
+        return "us"
+    if kind == "table":
+        return "us" if key.startswith(US_PREFIX) else "in"
+    if kind in ("job", "pipeline"):
+        spec = JOBS.get(key)
+        if spec is not None:
+            if spec.id == "spark_smoke_test":
+                return "both"
+            return "us" if spec.market == "US" else "in"
+    return "us"
+
+
 def wiki_href(entry_id: str, **filters: str) -> str:
     return "/wiki?" + urlencode({"entry": entry_id, **{key: value for key, value in filters.items() if value}})
 
 
 @lru_cache(maxsize=None)
 def _read_model_markdown(slug: str) -> str:
-    if slug not in _MODEL_PAGE_SLUGS:
+    if slug not in _ALL_MODEL_PAGE_SLUGS:
         raise ValueError(f"Unknown model wiki page: {slug}")
     return (_MODEL_PAGES_DIR / f"{slug}.md").read_text(encoding="utf-8")
 
@@ -457,7 +784,7 @@ def render_wiki_markdown(source: str) -> Markup:
 
 def render_model_page(slug: str) -> Markup | None:
     """Return rendered HTML for a registered prediction-model wiki page, or None."""
-    if slug not in _MODEL_PAGE_SLUGS:
+    if slug not in _ALL_MODEL_PAGE_SLUGS:
         return None
     return render_wiki_markdown(_read_model_markdown(slug))
 
@@ -504,9 +831,10 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         "Stock details include NSE-sourced Shareholding (four-category split: promoters, DIIs, FIIs and residual public = 100 - promoters - DII - FII; first published revision per quarter, strict pre-session date join for models), Fundamentals (TTM EPS, P/E, P/B, ROE, Book value, Face value, Sector P/E as the middle P/E of the profitable tracked companies in the same NSE sector, shown when there are at least three, Dividend yield, Debt to equity, Market cap; missing values stay null, negative earnings produce null P/E), and Financial performance (Quarterly/Yearly total income and total profit, period-over-period change, consolidated first with standalone fallback). "
         "The Funds Calculator offers Past performance (SIP or lump sum, Direct/Regular sibling switch, stamp duty 0.005% from 1 Jul 2020, XIRR for SIP, CAGR for lump sum, exit loads/taxes/IDCW excluded; young funds start at their first NAV) and Expected return (no fund needed; monthly SIP rate = annual/12, start-of-month instalment). "
         "The Train models and predict pipeline (pipeline_models, run_pipeline.py --models-only) runs score_predictions, train_models and qa_checks on stored data with no downloads, and exits non-zero if Gold is unusable or any model that should have run fails. "
-        "New tables are created on first write without running destructive create_*_tables jobs. Provider outages (NSE filings or mfapi.in) keep earlier stored data usable and do not stop the full pipeline.")
+        "New tables are created on first write without running destructive create_*_tables jobs. Provider outages (NSE filings or mfapi.in) keep earlier stored data usable and do not stop the full pipeline.",
+        market="in")
     for slug, title, summary in MODEL_PAGES:
-        add(_id("model", slug), title, summary, "")
+        add(_id("model", slug), title, summary, "", market="in")
     for idx, (slug, _, _) in enumerate(MODEL_PAGES):
         entry_id = _id("model", slug)
         if idx + 1 < len(MODEL_PAGES):
@@ -520,18 +848,45 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
             target_id = _id("job", job_id)
             link(entry_id, "Related jobs", target_id)
             link(target_id, "Explained in", entry_id)
+    add("guide:us-warehouse", "US stocks: warehouse and data flow",
+        "Free US feeds enter us_bronze. us_silver cleans and scores the data. us_gold builds features, sentiment, a snapshot and return models.",
+        _US_GUIDE_DETAILS, market="us")
+    for slug, title, summary in US_MODEL_PAGES:
+        add(_id("model", slug), title, summary, "", market="us")
+    for idx, (slug, _, _) in enumerate(US_MODEL_PAGES):
+        entry_id = _id("model", slug)
+        if idx + 1 < len(US_MODEL_PAGES):
+            link(entry_id, "Read next", _id("model", US_MODEL_PAGES[idx + 1][0]))
+        table_keys, job_ids = _US_MODEL_LINKS[slug]
+        for key in table_keys:
+            table_id = _id("table", key)
+            link(entry_id, "Related tables", table_id)
+            link(table_id, "Explained in", entry_id)
+        for job_id in job_ids:
+            target_id = _id("job", job_id)
+            link(entry_id, "Related jobs", target_id)
+            link(target_id, "Explained in", entry_id)
     for key, (title, summary) in SOURCES.items():
-        add(_id("source", key), title, summary)
+        add(_id("source", key), title, summary, market="in")
         link("guide:warehouse", "External sources", _id("source", key))
+    for key, (title, summary) in US_SOURCES.items():
+        add(_id("source", key), title, summary, market="us")
+        link("guide:us-warehouse", "External sources", _id("source", key))
 
     paths = workspace_paths()
     specs = {spec.key: spec for layer in LAYERS for spec in medallion_ddls(layer)}
     for key, path in paths.items():
         entry_id = _id("table", key)
+        is_us_table = market_of(key) == US
         layer = layer_of(key)
-        original = key.removeprefix("backup_")
-        schema_status, columns = _schema(path, specs.get(original))
-        if layer == "backup":
+        base_layer = layer.removeprefix(US_PREFIX)
+        base_key = key.removeprefix(US_PREFIX)
+        original = key.removeprefix("us_backup_") if key.startswith("us_backup_") else key.removeprefix("backup_")
+        if key.startswith("us_backup_"):
+            original = US_PREFIX + original
+        spec_key = original.removeprefix(US_PREFIX)
+        schema_status, columns = _schema(path, specs.get(spec_key))
+        if base_layer == "backup":
             title = sql_name(original)
             summary = f"Recovery mirror of {title}"
             details = "The backup job replaces this mirror from the active table. The restore job reads it and aligns columns by name before overwriting active rows."
@@ -547,8 +902,24 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
                        "Configured status and UTC timestamps reflect the last configuration check. "
                        "Market pipelines do not populate or reset this table.")
             link(entry_id, "Sources", "source:yahoo_finance")
+        elif key == "us_operations_tracking_requests":
+            summary = "US tracking requests from the dashboard, one row per account and Yahoo Finance symbol."
+            details = ("Data validates symbols via yfinance. Stored in its own Delta table with the same accounts, secret and SQLite write lock "
+                       "as India's tracking table. When an account is deleted, its US rows are re-keyed to random IDs too. "
+                       "Only Writer, Contributor and Admin accounts may see or review US requests; a contributor or admin enables, rejects or holds "
+                       "them on Tracking requests (?market=us), updating us/universe.json for future US runs. "
+                       "US pipelines do not populate or reset this table.")
+            link(entry_id, "Sources", "source:us_yahoo_finance")
         elif key in TABLE_DOCS:
             summary, details, inputs, producer = TABLE_DOCS[key]
+            for source in inputs:
+                flow(source, entry_id)
+            if producer:
+                producer_id = _id("job", producer)
+                link(entry_id, "Primary producer", producer_id)
+                access(producer_id, [source.split(":", 1)[1] for source in inputs if source.startswith("table:")], [key])
+        elif key in US_TABLE_DOCS:
+            summary, details, inputs, producer = US_TABLE_DOCS[key]
             for source in inputs:
                 flow(source, entry_id)
             if producer:
@@ -559,6 +930,8 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
             summary, details = "Configured Delta table", "The live schema is shown when the Delta log is readable."
         if key in API_READERS:
             details += " Platform uses this table for " + API_READERS[key].lower()
+        elif key in US_API_READERS:
+            details += " Platform uses this table for " + US_API_READERS[key].lower()
         extra = {}
         if key == "bronze_instruments":
             extra["sql_examples"] = [
@@ -579,9 +952,13 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
                  "LIMIT 10"),
             ]
         add(entry_id, sql_name(key), summary, details, layer=layer, schema_status=schema_status, columns=columns,
+            market="us" if is_us_table else "in",
             open_url="/sql?" + urlencode({"q": f"SELECT * FROM {sql_name(key)} LIMIT 100"}), open_label="Open in SQL editor",
             **extra)
-        link("guide:warehouse", layer.title() + " tables", entry_id)
+        if is_us_table:
+            link("guide:us-warehouse", base_layer.title() + " tables", entry_id)
+        else:
+            link("guide:warehouse", layer.title() + " tables", entry_id)
 
     for layer in LAYERS:
         active = [key for key in cfg.TABLE_PATHS if layer_of(key) == layer]
@@ -600,6 +977,36 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
     access("job:qa_checks", ["silver_prices", "silver_fundamentals", "gold_stock_features", "gold_predictions", "gold_prediction_guesses", "gold_prediction_outcomes"])
     access("job:delta_maintenance", cfg.TABLE_PATHS, cfg.TABLE_PATHS)
     for key, (summary, _, sources, producer) in TABLE_DOCS.items():
+        for source in sources:
+            if producer and source.startswith("source:"):
+                link(_id("job", producer), "External sources", source)
+                link(source, "Ingestion jobs", _id("job", producer))
+
+    us_tables_all = [US_PREFIX + k for k in cfg.table_paths_for(US)]
+    for layer in LAYERS:
+        us_active = [key for key in us_tables_all if layer_of(key) == f"us_{layer}"]
+        us_backups = [f"us_backup_{key.removeprefix(US_PREFIX)}" for key in us_active]
+        access(_id("job", f"us_create_{layer}_tables"), [*us_active, *us_backups], [*us_active, *us_backups])
+        access(_id("job", f"us_backup_{layer}_tables"), us_active, us_backups)
+        access(_id("job", f"us_restore_{layer}_tables"), us_backups, us_active)
+    us_boot = bootstrap_tables(US)
+    access("job:us_rebuild_state", [US_PREFIX + spec[0] for spec in us_boot.values()])
+    for source in ("us_yahoo_finance", "us_sec_edgar", "us_nasdaq_lists", "us_news_feeds"):
+        link("job:us_check_sources", "External sources", _id("source", source))
+        link(_id("source", source), "Source checks", "job:us_check_sources")
+    for source, (key, _, _) in us_boot.items():
+        access(_id("job", f"us_ingest_{source}"), [US_PREFIX + key])
+    access("job:us_ingest_profile", [], [
+        "us_bronze_company_profile", "us_silver_company_profile", "us_bronze_shareholding", "us_silver_shareholding",
+    ])
+    link("job:us_ingest_profile", "External sources", "source:us_yahoo_finance")
+    link("source:us_yahoo_finance", "Ingestion jobs", "job:us_ingest_profile")
+    access("job:us_qa_checks", [
+        "us_silver_prices", "us_silver_fundamentals", "us_gold_stock_features",
+        "us_gold_predictions", "us_gold_prediction_guesses", "us_gold_prediction_outcomes",
+    ])
+    access("job:us_delta_maintenance", us_tables_all, us_tables_all)
+    for key, (_, _, sources, producer) in US_TABLE_DOCS.items():
         for source in sources:
             if producer and source.startswith("source:"):
                 link(_id("job", producer), "External sources", source)
@@ -627,15 +1034,17 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
             details = "Recreates the active schema. Reads active tables and writes mirrors with backup_before. Reads mirrors and restores active rows with restore_after."
         if script == "delta_maintenance":
             details = "Reads file metadata and compacts or removes physical files while retaining the current logical table contents."
+        job_market = "both" if spec.id == "spark_smoke_test" else ("us" if spec.market == "US" else "in")
         add(entry_id, spec.title, spec.description, details, group=spec.group, timeout_min=spec.timeout_min,
-            open_url=f"/jobs/{spec.id}/notebook", open_label="View job notebook")
+            market=job_market, open_url=f"/jobs/{spec.id}/notebook", open_label="View job notebook")
     for key in built_ins:
         steps = [spec.id for spec in pipeline_steps(key)]
         workflow(_id("pipeline", key), [_id("job", step) for step in steps])
 
     for key, (title, summary, reads) in REPO_NOTEBOOKS.items():
         entry_id = _id("notebook", "repo/" + key)
-        add(entry_id, title, summary, "Repository notebook", path=f"notebooks/{key}")
+        nb_market = "us" if any(market_of(r) == US for r in reads) else ("in" if reads else "both")
+        add(entry_id, title, summary, "Repository notebook", path=f"notebooks/{key}", market=nb_market)
         access(entry_id, reads)
 
     def is_tutorial(rel: str, path: Path) -> bool:
@@ -659,7 +1068,9 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
                 summary = "Notebook with detected warehouse analysis or queries."
             else:
                 summary = "Workspace notebook. Its purpose has not been documented."
-        fields = {"path": rel}
+        touched = set(reads) | set(writes)
+        nb_market = "us" if any(market_of(k) == US for k in touched) else ("in" if touched else "both")
+        fields = {"path": rel, "market": nb_market}
         if path is not None:
             fields.update(open_url="/notebooks", open_label="Browse workspace notebooks")
         add(entry_id, title, summary, details, **fields)
@@ -673,13 +1084,32 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
     if _id("notebook", notebooks.EXAMPLE_NOTEBOOK.name) not in entries:
         notebook_entry(notebooks.EXAMPLE_NOTEBOOK.name, None)
 
+    def _combined_market(targets: list[str]) -> str:
+        markets = set()
+        for target in targets:
+            if target in entries:
+                markets.add(entry_market(entries[target]))
+            else:
+                _, _, tkey = target.partition(":")
+                if tkey.startswith(US_PREFIX):
+                    markets.add("us")
+        if "us" in markets:
+            return "us"
+        if "in" in markets:
+            return "in"
+        return "both"
+
+    custom_mixed: set[str] = set()
     for pipeline in db.list_pipelines():
         entry_id = _id("pipeline", str(pipeline.id))
         steps = [_id(step.kind, step.target) for step in db.get_steps(pipeline.id)]
+        existing = [step if step in entries else step.replace("job:", "pipeline:", 1) for step in steps]
+        p_market = _combined_market(existing)
+        if p_market == "us" and any(step in entries and entry_market(entries[step]) != "us" for step in existing):
+            custom_mixed.add(entry_id)
         add(entry_id, pipeline.name, f"Custom pipeline with {len(steps)} configured steps.",
             "Steps run in the configured order. Table access is derived from documented jobs and recognized notebook references.",
-            open_url=f"/pipelines/{pipeline.id}", open_label="View pipeline")
-        existing = [step if step in entries else step.replace("job:", "pipeline:", 1) for step in steps]
+            market=p_market, open_url=f"/pipelines/{pipeline.id}", open_label="View pipeline")
         workflow(entry_id, existing)
         entries[entry_id]["steps"] = [
             {"position": position, "id": step, "title": entries[step]["title"], "href": entries[step]["href"]}
@@ -690,14 +1120,22 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
     for schedule in db.list_schedules():
         entry_id = _id("schedule", str(schedule.id))
         state = "Enabled" if schedule.enabled else "Paused"
-        add(entry_id, schedule.name, f"{state} schedule for a configured run target.",
-            f"Schedule in {settings.tz}.", cron=schedule.cron, enabled=schedule.enabled,
-            open_url="/schedules", open_label="View schedules")
         target = schedule.job_id
         if ":" not in target:
             target = _id("pipeline" if target in built_ins else "job", target)
+        s_market = _combined_market([target])
+        if s_market == "us" and target in entries and entry_market(entries[target]) != "us":
+            custom_mixed.add(entry_id)
+        add(entry_id, schedule.name, f"{state} schedule for a configured run target.",
+            f"Schedule in {settings.tz}.", cron=schedule.cron, enabled=schedule.enabled,
+            market=s_market, open_url="/schedules", open_label="View schedules")
         workflow(entry_id, [target], label="Run target")
 
+    for entry_id, entry in entries.items():
+        entry["market"] = entry_market(entry)
+
+    # Keep countries strictly separated in links. Only mixed custom pipelines and schedules keep
+    # forward links to the Indian/both entries they touch; those entries never link back.
     for entry_id, entry in entries.items():
         if entry["kind"] == "table":
             # Follow production data flow to find workflows affected indirectly. Recovery mirrors have
@@ -707,19 +1145,29 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
             direct = set(edges[entry_id]["Read by"] + edges[entry_id]["Written by"])
             while stack:
                 downstream = stack.pop(0)
-                if downstream in visited or downstream.startswith("table:backup_"):
+                if downstream in visited or downstream.startswith(("table:backup_", "table:us_backup_")):
                     continue
                 visited.add(downstream)
                 stack.extend(edges[downstream]["Downstream tables"])
                 for operation in edges[downstream]["Read by"] + edges[downstream]["Written by"]:
                     if operation not in direct:
                         link(entry_id, "Indirect downstream workflows", operation)
-        links = {
-            label: [{key: entries[target][key] for key in ("id", "title", "href")}
-                    for target in destinations if target in entries]
-            for label, destinations in edges[entry_id].items()
-        }
-        entry["links"] = {label: destinations for label, destinations in links.items() if destinations}
+        origin_market = entry["market"]
+        links = {}
+        for label, destinations in edges[entry_id].items():
+            kept = []
+            for target in destinations:
+                if target not in entries:
+                    continue
+                dest_market = entries[target]["market"]
+                if origin_market in ("in", "both") and dest_market == "us":
+                    continue
+                if origin_market == "us" and dest_market != "us" and entry_id not in custom_mixed:
+                    continue
+                kept.append({key: entries[target][key] for key in ("id", "title", "href")})
+            if kept:
+                links[label] = kept
+        entry["links"] = links
         text = [entry["title"], entry["summary"], entry["details"]]
         if entry["kind"] == "model":
             text.append(_read_model_markdown(entry["key"]))

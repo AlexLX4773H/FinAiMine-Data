@@ -4,7 +4,7 @@
   <h2>{{ s.source }}</h2>
   {% if s.error %}
   <div class="alert" role="alert">state/{{ s.source }}.json has a problem: {{ s.error }}
-    {% if s.windowed %}Its ingest stops until it's fixed: fix the file, or run the job "Rebuild run state from tables" (Maintenance).{% else %}The next successful run of {{ s.source }} replaces it.{% endif %}</div>
+    {% if s.windowed %}Its ingest stops until it's fixed: fix the file, or run the job "{{ rebuild_job_title }}" (Maintenance).{% else %}The next successful run of {{ s.source }} replaces it.{% endif %}</div>
   {% elif st is none %}
   <p class="muted">No runs recorded yet.</p>
   {% else %}
@@ -22,7 +22,7 @@
     {% if st.last_attempt and st.last_attempt.no_data %}<dt>No rows for</dt><dd class="mono">{{ st.last_attempt.no_data|join(', ') }}</dd>{% endif %}
   </dl>
   {% if s.windowed and s.key_rows %}
-  <form method="post" action="/config/state/{{ s.source }}/reset" class="config-keys">
+  <form method="post" action="/config/state/{{ s.source }}/reset{{ market_query }}" class="config-keys">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
     <div class="table-scroll">
     <table class="table small" data-sortable>

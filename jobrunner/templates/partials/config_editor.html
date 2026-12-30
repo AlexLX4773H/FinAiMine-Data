@@ -6,11 +6,11 @@
   </div>
   {% elif file.name == 'universe' %}
   <p>{% for label, enabled in s.counts %}{{ label }} ({{ enabled }} on){{ ' · ' if not loop.last }}{% endfor %}</p>
-  <p>For a mutual fund, keep the AMFI <code>scheme_code</code> and add the optional
-    <code>yahoo_symbol</code> from the tracking request to match the exact share class.</p>
+  {% if is_india %}<p>For a mutual fund, keep the AMFI <code>scheme_code</code> and add the optional
+    <code>yahoo_symbol</code> from the tracking request to match the exact share class.</p>{% endif %}
   <div class="table-scroll config-universe">
   <table class="table small" data-sortable>
-    <thead><tr><th>Type</th><th>Ticker or scheme</th><th>Name</th><th>On</th><th>Loaded from</th><th>Last date</th></tr></thead>
+    <thead><tr><th>Type</th><th>{{ 'Ticker or scheme' if is_india else 'Ticker' }}</th><th>Name</th><th>On</th><th>Loaded from</th><th>Last date</th></tr></thead>
     <tbody>
     {% for kind, key, name, enabled, loaded in s.rows %}
       <tr>
@@ -38,13 +38,13 @@
   {% endif %}
 </div>
 <div class="card pad">
-  <form method="post" action="/config/{{ file.name }}{{ '' if can('contributor') else '/validate' }}" class="config-editor">
+  <form method="post" action="/config/{{ file.name }}{{ '' if can('contributor') else '/validate' }}{{ market_query }}" class="config-editor">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
     <input type="hidden" name="etag" value="{{ file.etag }}">
     <label for="config-text" class="muted small">{{ file.name }}.json</label>
     <textarea id="config-text" name="text" class="mono config-text" rows="26" spellcheck="false" autocomplete="off">{{ file.text }}</textarea>
     <div class="config-actions">
-      <button class="btn btn-ghost btn-sm" formaction="/config/{{ file.name }}/validate">Validate</button>
+      <button class="btn btn-ghost btn-sm" formaction="/config/{{ file.name }}/validate{{ market_query }}">Validate</button>
       {%- if can('contributor') %}
       <button class="btn btn-primary btn-sm">Save</button>
       {%- endif %}

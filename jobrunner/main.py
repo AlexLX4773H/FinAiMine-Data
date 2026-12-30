@@ -343,7 +343,10 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
                                  job_notebook=lambda spec: inspect_job(spec, settings.repo_dir),
                                  links={"master": settings.link_master, "history": settings.link_history,
                                         "live": settings.link_live},
-                                 role_label=lambda role: ROLE_LABELS[role], windowed_sources=store.windowed_sources(market=IN))
+                                 role_label=lambda role: ROLE_LABELS[role],
+                                 windowed_sources=store.windowed_sources(market=IN),
+                                 windowed_sources_by_market={"IN": store.windowed_sources(market=IN),
+                                                             "US": store.windowed_sources(market=US)})
     limiter = LoginRateLimiter()
     signup_limiter = SignupRateLimiter()
     app.state.settings = settings

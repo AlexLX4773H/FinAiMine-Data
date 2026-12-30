@@ -6,17 +6,17 @@ One country at a time: ``?market=us`` is the US, for people who may see it. The 
 import logging
 from collections import Counter
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Set
-from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
-from config.markets import IN, MARKETS, Market
+from config.markets import IN
 from config.store import ConfigError, StaleError
 from jobrunner.auth import origin_allowed
-from jobrunner.country import PARAM, Country, country
+from jobrunner.country import Country, countries_for, country, market_url
 from jobrunner.pages import Web
 from jobrunner.tracking import (
     BatchValidationError,
@@ -30,7 +30,6 @@ from jobrunner.tracking import (
     review_requested_symbols,
     workspace_requests,
 )
-from jobrunner.users import sees_us
 
 logger = logging.getLogger(__name__)
 
@@ -130,10 +129,8 @@ def _status_meta(row, configured: bool, configured_at: Optional[str], universe_a
     }
 
 
-def _url(path: str, market: Market, **query: Any) -> str:
-    """A review address that stays in this country; India's are as they always were."""
-    params = query if market == IN else {PARAM: market.query, **query}
-    return path + ("?" + urlencode(params) if params else "")
+_url = market_url
+_countries_for = countries_for
 
 
 def _pending(c: Country) -> int:
@@ -144,9 +141,9 @@ def _pending(c: Country) -> int:
         return 0
 
 
-def _countries_for(request: Request, today: Any) -> List[Country]:
-    markets = MARKETS.values() if sees_us(request.state.user) else [IN]
-    return [Country(market, request, today) for market in markets]
+def _tracking_exists(c: Country) -> bool:
+    path = getattr(c.tracking, "tracking_path", None)
+    return bool(path and (Path(path) / "_delta_log").is_dir())
 
 
 def register(app: FastAPI, web: Web) -> None:
@@ -197,6 +194,14 @@ def register(app: FastAPI, web: Web) -> None:
             }
             for other in _countries_for(request, c.today)
         ]
+        sql_table = "operations.tracking_requests" if market == IN else "us_operations.tracking_requests"
+        sql_url = (
+            "/sql?q=SELECT%20*%20FROM%20operations.tracking_requests%20ORDER%20BY%20requested_at%20DESC"
+            if market == IN else (
+                "/sql?q=SELECT%20*%20FROM%20us_operations.tracking_requests%20ORDER%20BY%20requested_at%20DESC"
+                if _tracking_exists(c) else ""
+            )
+        )
         response = web.render(
             request, "tracking.html", status_code, active="/tracking-requests",
             rows=rows, statuses=statuses, status_meta=status_meta, status_counts=status_counts,
@@ -206,6 +211,8 @@ def register(app: FastAPI, web: Web) -> None:
             countries=countries if len(countries) > 1 else [], is_india=market == IN,
             market_query=_url("", market), selected_symbols=selected_symbols or set(),
             submitted_codes=submitted_codes or {},
+            config_universe_url=_url("/config", market, tab="universe"),
+            sql_tracking_url=sql_url, sql_tracking_table=sql_table,
         )
         response.headers["Cache-Control"] = "private, no-store"
         return response

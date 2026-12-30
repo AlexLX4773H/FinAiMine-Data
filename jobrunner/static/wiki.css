@@ -9,6 +9,19 @@
 .wiki-search label { display: block; margin-bottom: 4px; }
 .wiki-search > div:first-child { flex: 1 1 240px; max-width: 440px; }
 .wiki-search input { width: 100%; }
+.wiki-country {
+  display: inline-block;
+  margin-inline-start: 4px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  vertical-align: middle;
+  color: var(--silver);
+  background: var(--surface-2);
+}
 .wiki-layout {
   display: grid;
   grid-template-columns: minmax(190px, 260px) minmax(0, 1fr);

@@ -8,16 +8,21 @@ from jobrunner.pages import Web
 from jobrunner.wiki import KINDS, build_catalog, render_model_page, wiki_href
 
 
+COUNTRIES = {"in": "India", "us": "United States"}
+
+
 def register(app: FastAPI, web: Web) -> None:
     @app.get("/wiki", dependencies=web.need("reader"))
-    def wiki_page(request: Request, q: str = "", kind: str = "", entry: str = ""):
+    def wiki_page(request: Request, q: str = "", kind: str = "", country: str = "", entry: str = ""):
         catalog = build_catalog(web.settings, web.db)
         q = q.strip()[:200]
         kind = kind if kind in KINDS else ""
+        country = country if country in COUNTRIES else ""
         terms = q.casefold().split()
         results = [
             item for item in catalog
             if (not kind or kind == item["kind"])
+            and (not country or item["market"] in (country, "both"))
             and all(term in (item["key"] + " " + item["text"]).casefold() for term in terms)
         ]
         selected = next((item for item in catalog if item["id"] == entry), None)
@@ -25,10 +30,11 @@ def register(app: FastAPI, web: Web) -> None:
             selected = results[0]
         body_html = render_model_page(selected["key"]) if selected and selected["kind"] == "model" else None
         groups = [
-            (label, [dict(item, href=wiki_href(item["id"], q=q, kind=kind)) for item in results if item["kind"] == key])
+            (label, [dict(item, href=wiki_href(item["id"], q=q, kind=kind, country=country)) for item in results if item["kind"] == key])
             for key, label in KINDS.items()
         ]
         response = web.render(request, "wiki.html", active="/wiki", q=q, kind=kind, kinds=KINDS,
+                              country=country, countries=COUNTRIES,
                               groups=groups, result_count=len(results), selected=selected, body_html=body_html)
         response.headers["Cache-Control"] = "private, no-store"
         return response
