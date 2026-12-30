@@ -1,0 +1,597 @@
+"""Tests for US daily price ingestion in batches with throttling survival (Task 6b).
+
+No network calls: yf.download is mocked with recorded/synthetic frames.
+"""
+
+from datetime import date, datetime, time, timedelta, timezone
+import logging
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from config import settings, spark_config, store
+from config.markets import IN, US
+from config.store import KeyRange, SourceState
+from etl import ingest_intraday, ingest_prices, run_state
+
+FIELDS = ["Open", "High", "Low", "Close", "Adj Close", "Volume", "Dividends", "Stock Splits"]
+TODAY = date(2026, 12, 29)  # Tuesday, standard time in New York (EST, UTC-5)
+
+
+def _utc(y, m, d, hh, mm, ss=0):
+    return datetime(y, m, d, hh, mm, ss, tzinfo=timezone.utc)
+
+
+def _make_yf_frame(tickers, days, *, missing=(), close_val=100.0):
+    """Build a yfinance-shaped MultiIndex frame for the requested tickers and dates."""
+    cols = pd.MultiIndex.from_product([tickers, FIELDS])
+    frame = pd.DataFrame(np.nan, index=pd.DatetimeIndex(days, name="Date"), columns=cols)
+    missing_set = set(missing)
+    for t in tickers:
+        if t in missing_set:
+            continue
+        frame[(t, "Open")] = close_val * 0.99
+        frame[(t, "High")] = close_val * 1.01
+        frame[(t, "Low")] = close_val * 0.98
+        frame[(t, "Close")] = close_val
+        frame[(t, "Adj Close")] = close_val
+        frame[(t, "Volume")] = 1000.0
+        frame[(t, "Dividends")] = 0.0
+        frame[(t, "Stock Splits")] = 0.0
+    return frame
+
+
+def _configure_market(load_settings, tmp_path, monkeypatch, market_id: str, now_utc: datetime):
+    profile = IN if market_id == "IN" else US
+    monkeypatch.setattr(spark_config, "DELTA_ENGINE", "deltalake")
+    s = load_settings({"MARKET": market_id, "CONFIG_STORE_PATH": str(tmp_path / "cfg")})
+    monkeypatch.setattr(settings, "MARKET", profile.id)
+    monkeypatch.setattr(settings, "MARKET_PROFILE", profile)
+    monkeypatch.setattr(settings, "CURRENCY", profile.currency)
+    monkeypatch.setattr(ingest_prices, "TABLE_PATHS", dict(s.TABLE_PATHS))
+    monkeypatch.setattr(run_state, "market_today", lambda market=None: now_utc.astimezone(profile.tz).date())
+    monkeypatch.setattr(ingest_prices, "_now_utc", lambda: now_utc)
+    store.ensure_seeded(env={})
+    return s
+
+
+@pytest.fixture
+def in_env(load_settings, tmp_path, monkeypatch):
+    # 16:00 IST (after 15:45 IST finality) on TODAY
+    now = datetime.combine(TODAY, time(16, 0), tzinfo=IN.tz).astimezone(timezone.utc)
+    return _configure_market(load_settings, tmp_path, monkeypatch, "IN", now)
+
+
+@pytest.fixture
+def us_env(load_settings, tmp_path, monkeypatch):
+    # 16:30 EST (after 16:15 EST finality) on TODAY
+    now = datetime.combine(TODAY, time(16, 30), tzinfo=US.tz).astimezone(timezone.utc)
+    return _configure_market(load_settings, tmp_path, monkeypatch, "US", now)
+
+
+@pytest.fixture
+def upserts(monkeypatch):
+    calls = []
+
+    def fake_upsert(df, path, **kw):
+        calls.append({"df": df.copy(), "path": path, "kw": dict(kw)})
+
+    monkeypatch.setattr(ingest_prices, "upsert_delta_table", fake_upsert)
+    return calls
+
+
+# ------------------------------------------------------------------ India pin (must pass before edits)
+def test_india_single_call_per_window_single_upsert_and_same_state(in_env, monkeypatch, upserts):
+    """Pin India's exact behavior: no batching at 50, one yf.download per window, one upsert total."""
+    tickers = [f"IND{i:02d}.NS" for i in range(59)] + ["^NSEI"]
+    known_old = KeyRange(covered_from=date(2021, 12, 29), last_date=date(2026, 12, 20))
+    store.save_state("prices", SourceState(source="prices", keys={"IND00.NS": known_old}))
+
+    calls = []
+
+    def fake_download(tickers, period=None, start=None, end=None, **kw):
+        calls.append({
+            "tickers": list(tickers),
+            "period": period,
+            "start": start,
+            "end": end,
+            "actions": kw.get("actions"),
+            "group_by": kw.get("group_by"),
+            "auto_adjust": kw.get("auto_adjust"),
+            "threads": kw.get("threads"),
+            "progress": kw.get("progress"),
+        })
+        days = [pd.Timestamp(start), pd.Timestamp(end) - pd.Timedelta(days=1)]
+        return _make_yf_frame(list(tickers), days)
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
+    df = ingest_prices.run_ingest_prices(tickers=tickers, run_id="r-in")
+
+    # 3 windows: IND00.NS gap, 59 new tickers (all in one call, NOT split at 50!), IND00.NS forward
+    assert len(calls) == 3
+    by_size = sorted((len(c["tickers"]), c["start"], c["end"]) for c in calls)
+    assert by_size == [
+        (1, "2016-12-29", "2021-12-29"),
+        (1, "2026-12-15", "2026-12-30"),
+        (59, "2016-12-29", "2026-12-30"),
+    ]
+    assert all(c["actions"] is True and c["group_by"] == "ticker" and c["auto_adjust"] is False for c in calls)
+    # Exactly ONE upsert call for all windows combined.
+    assert len(upserts) == 1
+    assert upserts[0]["kw"]["key_cols"] == ["ticker", "date", "source"]
+    assert upserts[0]["kw"]["partition_by"] == ["ticker"]
+    assert len(df) == len(upserts[0]["df"]) == 122  # 59*2 + 1*2 + 1*2
+    st = store.load_state("prices")
+    assert st.keys["IND00.NS"] == KeyRange(covered_from=date(2016, 12, 29), last_date=TODAY)
+    assert st.keys["^NSEI"] == KeyRange(covered_from=date(2016, 12, 29), last_date=TODAY)
+    assert st.last_attempt.no_data == []
+
+
+# ------------------------------------------------------------------ US tests
+def test_us_batches_of_50_with_index_first_and_immediate_upserts(us_env, monkeypatch, upserts):
+    tickers = [f"S{i:03d}" for i in range(103)] + ["BRK-B", "^GSPC"]
+    calls = []
+    sleeps = []
+    save_calls = []
+    orig_save = store.save_state
+
+    def tracking_save(source, st):
+        save_calls.append(source)
+        return orig_save(source, st)
+
+    monkeypatch.setattr(store, "save_state", tracking_save)
+
+    def fake_download(tickers, period=None, start=None, end=None, **kw):
+        tlist = list(tickers)
+        calls.append({"tickers": tlist, "start": start, "end": end})
+        days = [pd.Timestamp(start), pd.Timestamp(end) - pd.Timedelta(days=1)]
+        return _make_yf_frame(tlist, days)
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
+    df = ingest_prices.run_ingest_prices(tickers=tickers, run_id="r-us", sleep_fn=sleeps.append)
+
+    assert [len(c["tickers"]) for c in calls] == [50, 50, 5]
+    assert calls[0]["tickers"][0] == "^GSPC"
+    assert any("BRK-B" in c["tickers"] for c in calls)
+    assert "BRK-B" in set(df["ticker"])
+    assert sleeps == [1.0, 1.0]
+    # Upserted per batch immediately, state saved ONCE at the end.
+    assert [len(u["df"]) for u in upserts] == [100, 100, 10]
+    assert save_calls == ["prices"]
+    st = store.load_state("prices")
+    assert len(st.keys) == 105
+    assert st.keys["BRK-B"] == KeyRange(covered_from=date(2016, 12, 29), last_date=TODAY)
+    assert st.keys["^GSPC"] == KeyRange(covered_from=date(2016, 12, 29), last_date=TODAY)
+    assert st.last_attempt.no_data == []
+    assert st.last_success.rows == 210
+
+
+def test_us_empty_batch_retries_then_stops_keeping_loaded(us_env, monkeypatch, upserts, caplog):
+    tickers = ["^GSPC"] + [f"S{i:03d}" for i in range(119)]
+    old_range = KeyRange(covered_from=date(2020, 1, 2), last_date=date(2025, 6, 1))
+    # Pre-populate state for a ticker in batch 2 and batch 3 to ensure they keep old dates.
+    ordered = ["^GSPC"] + sorted(t for t in tickers if t != "^GSPC")
+    b2_sample, b3_sample = ordered[50], ordered[105]
+    store.save_state("prices", SourceState(source="prices", keys={b2_sample: old_range, b3_sample: old_range}))
+
+    # Make all tickers share one window by setting backfill=True.
+    calls = []
+    sleeps = []
+
+    def fake_download(tickers, period=None, start=None, end=None, **kw):
+        tlist = list(tickers)
+        calls.append(tlist)
+        if len(calls) == 1:
+            return _make_yf_frame(tlist, [pd.Timestamp(start), pd.Timestamp(end) - pd.Timedelta(days=1)])
+        return pd.DataFrame()  # stays empty on initial call and every retry
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
+    with caplog.at_level(logging.WARNING):
+        df = ingest_prices.run_ingest_prices(tickers=tickers, run_id="r-empty", backfill=True, sleep_fn=sleeps.append)
+
+    # 1 good batch + 1 empty batch + len(RATE_LIMIT_WAITS_S) retries; batch 3 never attempted.
+    assert len(calls) == 1 + 1 + len(ingest_intraday.RATE_LIMIT_WAITS_S)
+    assert sleeps == [1.0, *ingest_intraday.RATE_LIMIT_WAITS_S]
+    assert len(upserts) == 1
+    assert set(df["ticker"]) == set(ordered[:50])
+    st = store.load_state("prices")
+    assert st.keys["^GSPC"] == KeyRange(covered_from=date(2016, 12, 29), last_date=TODAY)
+    assert st.keys[b2_sample] == old_range
+    assert st.keys[b3_sample] == old_range
+    assert st.last_attempt.status == "succeeded"
+    assert st.last_success.rows == 100
+    assert "70" in caplog.text
+
+
+def test_us_empty_batch_recovers_on_retry(us_env, monkeypatch, upserts):
+    tickers = ["^GSPC"] + [f"S{i:03d}" for i in range(104)]
+    calls = []
+    sleeps = []
+
+    def fake_download(tickers, period=None, start=None, end=None, **kw):
+        tlist = list(tickers)
+        calls.append(tlist)
+        if len(calls) == 2:
+            return pd.DataFrame()
+        return _make_yf_frame(tlist, [pd.Timestamp(start), pd.Timestamp(end) - pd.Timedelta(days=1)])
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
+    df = ingest_prices.run_ingest_prices(tickers=tickers, run_id="r-recover", sleep_fn=sleeps.append)
+
+    assert len(calls) == 4
+    assert sleeps == [1.0, ingest_intraday.RATE_LIMIT_WAITS_S[0], 1.0]
+    assert [len(u["df"]) for u in upserts] == [100, 100, 10]
+    assert len(df) == 210
+    assert len(store.load_state("prices").keys) == 105
+
+
+def test_us_rate_limit_exception_retries_then_stops(us_env, monkeypatch, upserts, caplog):
+    class YFRateLimitError(Exception):
+        pass
+
+    tickers = ["^GSPC"] + [f"S{i:03d}" for i in range(109)]
+    calls = []
+    sleeps = []
+
+    def fake_download(tickers, period=None, start=None, end=None, **kw):
+        tlist = list(tickers)
+        calls.append(tlist)
+        if len(calls) >= 2:
+            raise YFRateLimitError("Too Many Requests")
+        return _make_yf_frame(tlist, [pd.Timestamp(start), pd.Timestamp(end) - pd.Timedelta(days=1)])
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
+    with caplog.at_level(logging.WARNING):
+        df = ingest_prices.run_ingest_prices(tickers=tickers, run_id="r-429", sleep_fn=sleeps.append)
+
+    assert len(calls) == 1 + 1 + len(ingest_intraday.RATE_LIMIT_WAITS_S)
+    assert sleeps == [1.0, *ingest_intraday.RATE_LIMIT_WAITS_S]
+    assert len(upserts) == 1
+    assert len(df) == 100
+    st = store.load_state("prices")
+    assert len(st.keys) == 50
+    assert "60" in caplog.text
+
+
+def test_us_non_rate_limit_exception_skips_batch_and_continues(us_env, monkeypatch, upserts):
+    tickers = ["^GSPC"] + [f"S{i:03d}" for i in range(109)]
+    ordered = ["^GSPC"] + sorted(t for t in tickers if t != "^GSPC")
+    b2_old = KeyRange(covered_from=date(2022, 1, 3), last_date=date(2025, 1, 3))
+    store.save_state("prices", SourceState(source="prices", keys={ordered[55]: b2_old}))
+
+    calls = []
+    sleeps = []
+
+    def fake_download(tickers, period=None, start=None, end=None, **kw):
+        tlist = list(tickers)
+        calls.append(tlist)
+        if len(calls) == 2:
+            raise RuntimeError("transient connection reset")
+        return _make_yf_frame(tlist, [pd.Timestamp(start), pd.Timestamp(end) - pd.Timedelta(days=1)])
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
+    df = ingest_prices.run_ingest_prices(tickers=tickers, run_id="r-err", backfill=True, sleep_fn=sleeps.append)
+
+    assert [len(c) for c in calls] == [50, 50, 10]
+    assert sleeps == [1.0, 1.0]
+    assert [len(u["df"]) for u in upserts] == [100, 20]
+    loaded_tickers = set(df["ticker"])
+    assert set(ordered[:50]).issubset(loaded_tickers)
+    assert set(ordered[100:]).issubset(loaded_tickers)
+    assert loaded_tickers.isdisjoint(ordered[50:100])
+    st = store.load_state("prices")
+    assert st.keys[ordered[55]] == b2_old
+    assert st.keys["^GSPC"].last_date == TODAY
+    assert st.keys[ordered[100]].last_date == TODAY
+
+
+def test_us_single_ticker_empty_not_treated_as_throttling(us_env, monkeypatch, upserts):
+    old = KeyRange(covered_from=date(2022, 1, 3), last_date=date(2025, 1, 3))
+    store.save_state("prices", SourceState(source="prices", keys={"GONE": old}))
+    sleeps = []
+    calls = []
+
+    def fake_download(tickers, period=None, start=None, end=None, **kw):
+        calls.append(list(tickers))
+        return pd.DataFrame()
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
+    df = ingest_prices.run_ingest_prices(tickers=["GONE"], run_id="r-single-empty", backfill=True,
+                                         sleep_fn=sleeps.append)
+    assert df.empty and upserts == []
+    assert len(calls) == 1 and sleeps == []
+    st = store.load_state("prices")
+    assert st.keys["GONE"] == old
+    assert st.last_attempt.no_data == ["GONE"]
+    assert st.last_success.rows == 0
+
+
+def test_us_missing_tickers_retried_together_after_last_batch(us_env, monkeypatch, upserts):
+    tickers = ["^GSPC"] + [f"S{i:03d}" for i in range(59)]
+    ordered = ["^GSPC"] + sorted(t for t in tickers if t != "^GSPC")
+    miss1, miss2, miss3 = ordered[5], ordered[12], ordered[55]
+    calls = []
+    sleeps = []
+
+    def fake_download(tickers, period=None, start=None, end=None, **kw):
+        tlist = list(tickers)
+        calls.append(tlist)
+        days = [pd.Timestamp(start), pd.Timestamp(end) - pd.Timedelta(days=1)]
+        if len(calls) == 1:
+            return _make_yf_frame(tlist, days, missing=[miss1, miss2])
+        if len(calls) == 2:
+            return _make_yf_frame(tlist, days, missing=[miss3])
+        # Retry call: miss1 and miss3 recover; miss2 stays missing.
+        return _make_yf_frame(tlist, days, missing=[miss2])
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
+    df = ingest_prices.run_ingest_prices(tickers=tickers, run_id="r-retry-miss", sleep_fn=sleeps.append)
+
+    assert len(calls) == 3
+    assert [len(c) for c in calls] == [50, 10, 3]
+    assert set(calls[2]) == {miss1, miss2, miss3}
+    assert sleeps == [1.0, 1.0]
+    assert [len(u["df"]) for u in upserts] == [96, 18, 4]
+    assert len(df) == 118
+    st = store.load_state("prices")
+    assert miss1 in st.keys and miss3 in st.keys and miss2 not in st.keys
+    assert st.last_attempt.no_data == [miss2]
+
+
+def test_us_two_windows_only_counts_window_that_returned_rows(us_env, monkeypatch, upserts):
+    """Point 5: if a ticker's older gap window fails and newer window succeeds, covered_from MUST NOT move."""
+    old = KeyRange(covered_from=date(2021, 12, 29), last_date=date(2026, 12, 20))
+
+    # Case A: older gap window raises non-rate-limit exception; newer window returns rows.
+    store.save_state("prices", SourceState(source="prices", keys={"AAPL": old}))
+    calls = []
+
+    def fail_old(tickers, period=None, start=None, end=None, **kw):
+        calls.append((list(tickers), start, end))
+        if start == "2016-12-29":
+            raise RuntimeError("gap download failed")
+        return _make_yf_frame(list(tickers), [pd.Timestamp("2026-12-21"), pd.Timestamp(TODAY)])
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fail_old)
+    ingest_prices.run_ingest_prices(tickers=["AAPL"], run_id="r-two-a", sleep_fn=lambda _: None)
+    st_a = store.load_state("prices")
+    assert len(calls) == 2
+    assert st_a.keys["AAPL"] == KeyRange(covered_from=date(2021, 12, 29), last_date=TODAY)
+    assert st_a.last_attempt.no_data == []
+
+    # Case B: older gap window returns empty; newer window returns rows.
+    store.save_state("prices", SourceState(source="prices", keys={"AAPL": old}))
+
+    def empty_old(tickers, period=None, start=None, end=None, **kw):
+        if start == "2016-12-29":
+            return pd.DataFrame()
+        return _make_yf_frame(list(tickers), [pd.Timestamp("2026-12-21"), pd.Timestamp(TODAY)])
+
+    monkeypatch.setattr(ingest_prices.yf, "download", empty_old)
+    ingest_prices.run_ingest_prices(tickers=["AAPL"], run_id="r-two-b", sleep_fn=lambda _: None)
+    st_b = store.load_state("prices")
+    assert st_b.keys["AAPL"] == KeyRange(covered_from=date(2021, 12, 29), last_date=TODAY)
+    assert st_b.last_attempt.no_data == []
+
+    # Case C: older gap window returns rows; newer window fails.
+    store.save_state("prices", SourceState(source="prices", keys={"AAPL": old}))
+
+    def fail_new(tickers, period=None, start=None, end=None, **kw):
+        if start == "2016-12-29":
+            return _make_yf_frame(list(tickers), [pd.Timestamp("2016-12-29"), pd.Timestamp("2021-12-28")])
+        raise RuntimeError("forward download failed")
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fail_new)
+    ingest_prices.run_ingest_prices(tickers=["AAPL"], run_id="r-two-c", sleep_fn=lambda _: None)
+    st_c = store.load_state("prices")
+    assert st_c.keys["AAPL"] == KeyRange(covered_from=date(2016, 12, 29), last_date=date(2026, 12, 20))
+    assert st_c.last_attempt.no_data == []
+
+    # Case D: older gap window returns rows for MSFT only (not AAPL); newer window returns rows for both.
+    store.save_state("prices", SourceState(source="prices", keys={"AAPL": old, "MSFT": old}))
+
+    def partial_old(tickers, period=None, start=None, end=None, **kw):
+        if start == "2016-12-29":
+            return _make_yf_frame(list(tickers), [pd.Timestamp("2016-12-29"), pd.Timestamp("2021-12-28")],
+                                  missing=["AAPL"])
+        return _make_yf_frame(list(tickers), [pd.Timestamp("2026-12-21"), pd.Timestamp(TODAY)])
+
+    monkeypatch.setattr(ingest_prices.yf, "download", partial_old)
+    ingest_prices.run_ingest_prices(tickers=["AAPL", "MSFT"], run_id="r-two-d", sleep_fn=lambda _: None)
+    st_d = store.load_state("prices")
+    assert st_d.keys["AAPL"] == KeyRange(covered_from=date(2021, 12, 29), last_date=TODAY)
+    assert st_d.keys["MSFT"] == KeyRange(covered_from=date(2016, 12, 29), last_date=TODAY)
+    assert st_d.last_attempt.no_data == []
+
+
+def test_us_unfinished_today_row_dropped_per_batch(us_env, monkeypatch, upserts):
+    yesterday = TODAY - timedelta(days=1)
+    at_1610 = lambda: _utc(2026, 12, 29, 21, 10)  # 16:10 EST
+    at_1616 = lambda: _utc(2026, 12, 29, 21, 16)  # 16:16 EST
+    calls = []
+
+    def fake_two_days(tickers, period=None, start=None, end=None, **kw):
+        calls.append(list(tickers))
+        return _make_yf_frame(list(tickers), [pd.Timestamp(yesterday), pd.Timestamp(TODAY)])
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_two_days)
+    df_open = ingest_prices.run_ingest_prices(tickers=["AAPL", "MSFT"], run_id="r-1610",
+                                              now_fn=at_1610, sleep_fn=lambda _: None)
+    assert set(df_open["date"]) == {yesterday.isoformat()}
+    assert set(upserts[0]["df"]["date"]) == {yesterday.isoformat()}
+    assert store.load_state("prices").keys["AAPL"].last_date == yesterday
+
+    # Only today's unfinished row: not retried, not no_data, state does not move.
+    calls.clear()
+    upserts.clear()
+
+    def fake_only_today(tickers, period=None, start=None, end=None, **kw):
+        calls.append(list(tickers))
+        return _make_yf_frame(list(tickers), [pd.Timestamp(TODAY)])
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_only_today)
+    df_only = ingest_prices.run_ingest_prices(tickers=["AAPL", "MSFT"], run_id="r-only",
+                                              now_fn=at_1610, sleep_fn=lambda _: None)
+    assert df_only.empty and upserts == []
+    assert len(calls) == 1  # NOT retried and NOT treated as EmptyDownload
+    st_only = store.load_state("prices")
+    assert st_only.keys["AAPL"].last_date == yesterday
+    assert st_only.last_attempt.no_data == []
+
+    # At 16:16 EST today's row IS final and stored.
+    upserts.clear()
+    df_final = ingest_prices.run_ingest_prices(tickers=["AAPL", "MSFT"], run_id="r-1616",
+                                               now_fn=at_1616, sleep_fn=lambda _: None)
+    assert set(df_final["date"]) == {TODAY.isoformat()}
+    assert store.load_state("prices").keys["AAPL"].last_date == TODAY
+
+
+def test_us_second_run_asks_only_for_last_days(us_env, monkeypatch, upserts):
+    calls = []
+
+    def fake_download(tickers, period=None, start=None, end=None, **kw):
+        calls.append((list(tickers), start, end))
+        return _make_yf_frame(list(tickers), [pd.Timestamp(start), pd.Timestamp(end) - pd.Timedelta(days=1)])
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
+    ingest_prices.run_ingest_prices(tickers=["AAPL", "BRK-B", "^GSPC"], run_id="r-1", sleep_fn=lambda _: None)
+    assert calls == [(["^GSPC", "AAPL", "BRK-B"], "2016-12-29", "2026-12-30")]
+
+    calls.clear()
+    ingest_prices.run_ingest_prices(tickers=["AAPL", "BRK-B", "^GSPC"], run_id="r-2", sleep_fn=lambda _: None)
+    assert calls == [(["^GSPC", "AAPL", "BRK-B"], "2026-12-24", "2026-12-30")]
+
+
+def test_us_period_and_backfill_are_batched(us_env, monkeypatch, upserts):
+    tickers = [f"S{i:03d}" for i in range(54)] + ["^GSPC"]
+    calls = []
+    sleeps = []
+
+    def fake_download(tickers, period=None, start=None, end=None, **kw):
+        tlist = list(tickers)
+        calls.append({"tickers": tlist, "period": period, "start": start, "end": end})
+        days = [pd.Timestamp(TODAY - timedelta(days=30)), pd.Timestamp(TODAY)] if period else [
+            pd.Timestamp(start), pd.Timestamp(end) - pd.Timedelta(days=1)
+        ]
+        return _make_yf_frame(tlist, days)
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
+    ingest_prices.run_ingest_prices(tickers=tickers, period="1mo", run_id="r-p", sleep_fn=sleeps.append)
+    assert [len(c["tickers"]) for c in calls] == [50, 5]
+    assert calls[0]["tickers"][0] == "^GSPC"
+    assert all(c["period"] == "1mo" for c in calls)
+    assert sleeps == [1.0]
+
+    calls.clear()
+    sleeps.clear()
+    ingest_prices.run_ingest_prices(tickers=tickers, backfill=True, run_id="r-bf", sleep_fn=sleeps.append)
+    assert [len(c["tickers"]) for c in calls] == [50, 5]
+    assert calls[0]["tickers"][0] == "^GSPC"
+    assert all(c["start"] == "2016-12-29" and c["end"] == "2026-12-30" for c in calls)
+    assert sleeps == [1.0]
+
+
+def test_us_nothing_loaded_behaves_like_india(us_env, monkeypatch, upserts, caplog):
+    monkeypatch.setattr(ingest_prices.yf, "download", lambda *a, **kw: pd.DataFrame())
+    with caplog.at_level(logging.WARNING):
+        df = ingest_prices.run_ingest_prices(tickers=["AAPL", "MSFT"], run_id="r-none", sleep_fn=lambda _: None)
+    assert df.empty and upserts == []
+    assert "No price data ingested." in caplog.text
+    st = store.load_state("prices")
+    assert st.keys == {} and st.last_success.rows == 0
+
+
+# ------------------------------------------------------------------ parser equivalence (column-wise vs iterrows)
+def _reference_iterrows_parse(raw: pd.DataFrame, tickers: list[str]) -> pd.DataFrame:
+    if raw is None or raw.empty:
+        return pd.DataFrame()
+    records = []
+    multi = isinstance(raw.columns, pd.MultiIndex)
+    for ticker in tickers:
+        try:
+            df_t = raw[ticker].copy() if multi else raw.copy()
+        except Exception:
+            continue
+        df_t = df_t.dropna(how="all")
+        if df_t.empty:
+            continue
+        df_t = df_t.reset_index()
+        date_col = "Date" if "Date" in df_t.columns else df_t.columns[0]
+        for _, row in df_t.iterrows():
+            close = row.get("Close")
+            adj = row.get("Adj Close", close)
+            records.append({
+                "ticker": ticker.upper(),
+                "date": ingest_prices._to_date_str(row[date_col]),
+                "open": row.get("Open"),
+                "high": row.get("High"),
+                "low": row.get("Low"),
+                "close": close,
+                "adj_close": adj if pd.notna(adj) else close,
+                "volume": row.get("Volume"),
+                "dividends": row.get("Dividends"),
+                "stock_splits": row.get("Stock Splits"),
+            })
+    df = pd.DataFrame(records)
+    if df.empty:
+        return df
+    for col in ["open", "high", "low", "close", "adj_close", "volume", "dividends", "stock_splits"]:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+    df["close_source"] = "yfinance"
+    df.loc[df["close"].isna(), "close_source"] = None
+    return df
+
+
+def test_parse_prices_matches_iterrows_reference(monkeypatch):
+    days = pd.DatetimeIndex(["2026-12-24", "2026-12-28", "2026-12-29"], name="Date")
+
+    # 1. Single ticker (flat columns) with null close, null adj_close, split & dividend
+    single = pd.DataFrame({
+        "Open": [10.0, 11.0, 12.0],
+        "High": [11.0, 12.0, 13.0],
+        "Low": [9.5, 10.5, 11.5],
+        "Close": [10.5, np.nan, 12.5],
+        "Adj Close": [10.0, 11.5, np.nan],
+        "Volume": [1000.0, 2000.0, 3000.0],
+        "Dividends": [0.0, 0.5, 0.0],
+        "Stock Splits": [0.0, 0.0, 2.0],
+    }, index=days)
+
+    # 2. Single ticker with NO Adj Close column
+    no_adj = single.drop(columns=["Adj Close"])
+
+    # 3. Several tickers (MultiIndex), one missing completely, one with an all-NaN row
+    multi = _make_yf_frame(["AAPL", "BRK-B", "JPM"], days, missing=["JPM"])
+    multi.loc[days[1], ("AAPL", slice(None))] = np.nan
+    multi.loc[days[2], ("AAPL", "Close")] = np.nan
+    multi.loc[days[0], ("BRK-B", "Adj Close")] = np.nan
+    multi.loc[days[2], ("BRK-B", "Dividends")] = 1.25
+    multi.loc[days[2], ("BRK-B", "Stock Splits")] = 4.0
+
+    # 4. MultiIndex with NO Adj Close column
+    multi_no_adj = multi.drop(columns="Adj Close", level=1)
+
+    # 5. Single ticker with missing Dividends/Stock Splits and all-NaN Close
+    minimal = pd.DataFrame({
+        "Open": [10.0, 11.0],
+        "High": [11.0, 12.0],
+        "Low": [9.5, 10.5],
+        "Close": [np.nan, np.nan],
+        "Volume": [1000.0, 2000.0],
+    }, index=days[:2])
+
+    cases = [
+        (["AAPL"], pd.DataFrame()),
+        (["AAPL"], single),
+        (["AAPL"], no_adj),
+        (["AAPL"], minimal),
+        (["AAPL", "BRK-B", "JPM", "NOTPRESENT"], multi),
+        (["AAPL", "BRK-B"], multi_no_adj),
+    ]
+    for tickers, raw in cases:
+        expected = _reference_iterrows_parse(raw, tickers)
+        monkeypatch.setattr(ingest_prices.yf, "download", lambda *a, _raw=raw, **kw: _raw)
+        actual = ingest_prices.fetch_yfinance_prices(tickers, market=US)
+        pd.testing.assert_frame_equal(actual, expected)
