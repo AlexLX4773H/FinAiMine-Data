@@ -6,6 +6,13 @@ import pytest
 from workspace import catalog
 
 
+@pytest.fixture(autouse=True)
+def _forget_spark_sessions(monkeypatch):
+    # Sessions are remembered by id(), and a new fake can get the id of one a previous test left behind.
+    monkeypatch.setattr(catalog, "_REGISTERED", {})
+    monkeypatch.setattr(catalog, "_LOG_V0_STAMPS", {})
+
+
 @pytest.mark.parametrize("key, layer, name", [
     ("us_bronze_prices", "us_bronze", "us_bronze.prices"),
     ("us_backup_bronze_prices", "us_backup", "us_backup.bronze_prices"),
