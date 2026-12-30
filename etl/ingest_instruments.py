@@ -161,6 +161,14 @@ _US_UNIT_RE = re.compile(
     r"|\bunits?\s+of\s+limited\b|\bunits?\s+representing\b|\bcommon\s+units?\b)",
     re.IGNORECASE,
 )
+# Ordinary units of partnerships and trusts trade like shares (Energy Transfer, Plains, AllianceBernstein).
+_US_ORDINARY_UNIT_RE = re.compile(
+    r"\b(?:common|depositary|operating\s+partnership)\s+units?\b|\blimited\s+partner"
+    r"|\bL\.?P\.?\s+units?\b|\breal\s+estate\s+investment\s+trust\s+units?\b",
+    re.IGNORECASE,
+)
+# "Preferred" as part of a company's or fund's own name, not the kind of share.
+_US_PREF_IN_NAME_RE = re.compile(r"^preferred\s+bank\b|^(?!.*(?:%|\bseries\b)).*\bpreferred\b.*\bfund\b", re.IGNORECASE)
 _US_NOTE_RE = re.compile(
     r"(?:\b(?:senior\s+notes?|subordinated\s+notes?|junior\s+subordinated|convertible\s+notes?"
     r"|promissory\s+notes?|debentures?|exchange\s+traded\s+notes?|etn|notes?\s+due\s+\d{4}"
@@ -197,11 +205,11 @@ def classify_us_instrument(symbol: str, name: str, *, is_etf: bool, is_test: boo
         return "right"
     if _US_ADR_RE.search(n):
         return "keep_equity"
-    if _US_PREF_RE.search(n):
+    if _US_PREF_RE.search(n) and not _US_PREF_IN_NAME_RE.search(n):
         return "preferred"
-    if _US_UNIT_RE.search(n):
+    if _US_UNIT_RE.search(n) and not _US_ORDINARY_UNIT_RE.search(n):
         return "unit"
-    if _US_NOTE_RE.search(n):
+    if _US_NOTE_RE.search(n) or re.search(r"\d%", n):  # a rate in the name means a bond-like certificate
         return "note"
     return "keep_equity"
 

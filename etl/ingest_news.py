@@ -77,10 +77,58 @@ US_AMBIGUOUS_NAME_TICKERS = frozenset({
     "TPR",   # Tapestry (ordinary word)
     "TRV",   # Travelers (ordinary word)
     "WAT",   # Waters (ordinary word / surname)
+    "V",     # Visa (travel visas)
     "WDAY",  # Workday (ordinary word)
     "WMB",   # Williams (common surname)
     "XYZ",   # Block (ordinary word)
 })
+
+# What the press calls a company when that differs from its name in the universe. Matched case-sensitively.
+US_PRESS_NAMES = {
+    "ANET": ("Arista",),
+    "BALL": ("Ball Corp.",),
+    "BRK-B": ("Berkshire",),
+    "C": ("Citi",),
+    "CMG": ("Chipotle",),
+    "COO": ("Cooper Companies", "CooperCompanies"),
+    "DELL": ("Dell",),
+    "DIS": ("Disney",),
+    "EL": ("Estee Lauder",),
+    "EXPE": ("Expedia",),
+    "F": ("Ford",),
+    "GILD": ("Gilead",),
+    "GM": ("GM",),
+    "GOOG": ("Google",),
+    "GOOGL": ("Google",),
+    "GS": ("Goldman",),
+    "HLT": ("Hilton",),
+    "HON": ("Honeywell",),
+    "HOOD": ("Robinhood",),
+    "JNJ": ("J&J",),
+    "JPM": ("JPMorgan", "J.P. Morgan"),
+    "LULU": ("Lululemon",),
+    "MAR": ("Marriott",),
+    "META": ("Meta", "Facebook"),
+    "MRVL": ("Marvell",),
+    "MU": ("Micron",),
+    "NCLH": ("Norwegian Cruise Line",),
+    "OXY": ("Occidental",),
+    "PG": ("P&G",),
+    "PLTR": ("Palantir",),
+    "RCL": ("Royal Caribbean",),
+    "REGN": ("Regeneron",),
+    "SMCI": ("Super Micro",),
+    "STX": ("Seagate",),
+    "TGT": ("Target Corp.",),
+    "UAL": ("United Airlines",),
+    "UNH": ("UnitedHealth",),
+    "UPS": ("UPS",),
+    "V": ("Visa stock", "Visa shares"),
+    "XOM": ("Exxon", "Exxon Mobil"),
+}
+# Banks whose analysts are quoted about other companies: another company in the same text wins over them.
+US_ANALYST_TICKERS = frozenset({"BAC", "C", "GS", "JPM", "MS", "WFC"})
+_US_NOT_COMPANY_RE = re.compile(r"\bOracle of Omaha\b")
 
 _US_CLASS_RE = re.compile(r"\s*\(Class\s+[A-Z0-9]+\)\s*$", re.IGNORECASE)
 _US_PAREN_THE_RE = re.compile(r"\s*\(The\)\s*$", re.IGNORECASE)
@@ -233,7 +281,8 @@ def _us_name_pattern(phrase: str) -> Optional["re.Pattern[str]"]:
 def _us_match_in_text(text: str, tickers: List[str], names_by_ticker: dict) -> Optional[str]:
     if not text:
         return None
-    best: Optional[tuple] = None  # (start_pos, list_idx, ticker)
+    text = _US_NOT_COMPANY_RE.sub(" ", text)
+    best: Optional[tuple] = None  # (is_analyst_bank, start_pos, list_idx, ticker)
     for idx, raw_ticker in enumerate(tickers):
         ticker = raw_ticker.upper()
         if ticker.startswith("^"):
@@ -251,13 +300,14 @@ def _us_match_in_text(text: str, tickers: List[str], names_by_ticker: dict) -> O
                 pat = _us_name_pattern(us_company_name(raw_name))
                 if pat is not None:
                     patterns.append(pat)
+        patterns.extend(_us_name_pattern(alias) for alias in US_PRESS_NAMES.get(ticker, ()))
         for pat in patterns:
             m = pat.search(text)
             if m is not None:
-                candidate = (m.start(), idx, ticker)
+                candidate = (ticker in US_ANALYST_TICKERS, m.start(), idx, ticker)
                 if best is None or candidate < best:
                     best = candidate
-    return best[2] if best is not None else None
+    return best[3] if best is not None else None
 
 
 def _match_ticker_us(
@@ -266,7 +316,10 @@ def _match_ticker_us(
     tickers: List[str],
     names_by_ticker: Optional[dict] = None,
 ) -> str:
-    """First tracked US stock named in the headline, else in the description, else MARKET."""
+    """First tracked US stock named in the headline, else in the description, else MARKET.
+
+    A bank whose analysts are often quoted counts only when no other tracked stock is named beside it.
+    """
     names = names_by_ticker if names_by_ticker is not None else {}
     return (
         _us_match_in_text(headline or "", tickers, names)

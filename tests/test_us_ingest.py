@@ -533,7 +533,7 @@ def test_us_feed_matching_rules(us_env):
 
     # First named in headline wins; else first named in description
     assert inews._match_ticker_us("Microsoft and Apple partner", "Nvidia also mentioned", tickers, names) == "MSFT"
-    assert inews._match_ticker_us("Tech earnings recap", "JPMorgan Chase and Apple report today", tickers, names) == "JPM"
+    assert inews._match_ticker_us("Tech earnings recap", "Boeing and Apple report today", tickers, names) == "BA"
 
     # Share classes: first in list wins
     assert inews._match_ticker_us("Alphabet reports earnings", "", ["GOOGL", "GOOG"], names) == "GOOGL"
@@ -599,6 +599,68 @@ NASDAQ_OTHER_SAMPLE = "\n".join([
     "EAI|Entergy Arkansas, LLC First Mortgage Bonds, 4.875% Series Due September 1, 2066|N|EAI|N|100|N|EAI",
     "File Creation Time: 1230202603:01||||||",
 ])
+
+
+def test_us_feed_matching_uses_press_names_and_skips_look_alikes(us_env):
+    data = json.loads((store.DEFAULTS_DIR / "us" / "universe.json").read_text(encoding="utf-8"))
+    tickers = [s["ticker"] for s in data["stocks"]]
+    names = {s["ticker"]: s["name"] for s in data["stocks"]}
+
+    def match(headline):
+        return inews._match_ticker_us(headline, "", tickers, names)
+
+    # Every press name belongs to a company on the list
+    assert set(inews.US_PRESS_NAMES) <= set(tickers)
+    for headline, ticker in (
+        ("Google fined in Europe", "GOOG"),
+        ("Facebook parent Meta slips", "META"),
+        ("What memory prices mean for Micron", "MU"),
+        ("JPMorgan profit rises", "JPM"),
+        ("J&J wins case", "JNJ"),
+        ("Ford recalls trucks", "F"),
+        ("GM raises outlook", "GM"),
+        ("Disney adds subscribers", "DIS"),
+        ("Exxon buys driller", "XOM"),
+        ("Cooper Companies beats estimates", "COO"),
+        ("Visa stock slips", "V"),
+        ("Ball Corp. raises prices", "BALL"),
+    ):
+        assert match(headline) == ticker, headline
+
+    for headline in (
+        "Visa rules tighten for students",
+        "Oracle of Omaha buys more",
+        "Metals rally",
+        "Micronesia signs deal",
+    ):
+        assert match(headline) == "MARKET", headline
+
+    # A bank named beside another company is usually the analyst, not the subject
+    assert match("Morgan Stanley upgrades Nvidia") == "NVDA"
+    assert match("Goldman Sachs says buy Tesla") == "TSLA"
+    assert match("Morgan Stanley profit jumps") == "MS"
+
+
+@pytest.mark.parametrize("symbol, name, expected", [
+    ("ET", "Energy Transfer LP Common Units", "keep_equity"),
+    ("PAA", "Plains All American Pipeline, L.P. - Common Units representing Limited Partner Interests", "keep_equity"),
+    ("IEP", "Icahn Enterprises L.P. - Depositary Units representing Limited Partner Interests", "keep_equity"),
+    ("AB", "AllianceBernstein Holding L.P.  Units", "keep_equity"),
+    ("ESBA", "Empire State Realty OP, L.P. Series ES Operating Partnership Units Representing Limited Partnership Interests",
+     "keep_equity"),
+    ("BSRT", "BSR Real Estate Investment Trust Units", "keep_equity"),
+    ("PFBC", "Preferred Bank - Common Stock", "keep_equity"),
+    ("PFD", "Flaherty & Crumrine Preferred and Income Fund Incorporated", "keep_equity"),
+    ("TBCVU", "Thunder Bridge Capital Partners V, Ltd. - Units", "unit"),
+    ("DYORU", "Insight Digital Partners II - Units", "unit"),
+    ("DUKU", "Duke Energy Corporation Corporate Units", "unit"),
+    ("CHSCO", "CHS Inc - Class B Cumulative Redeemable Preferred Stock", "preferred"),
+    ("AIRTP", "Air T, Inc. - Trust Preferred Securities", "preferred"),
+    ("XX", "Example Partners L.P. 8.00% Series A Preferred Units", "preferred"),
+    ("KTN", "Structured Products Corp 8.205% CorTS 8.205% Corporate Backed Trust Securities (CorTS)", "note"),
+])
+def test_us_classifier_keeps_ordinary_units_and_drops_the_rest(symbol, name, expected):
+    assert ii.classify_us_instrument(symbol, name, is_etf=False, is_test=False) == expected
 
 
 def test_nasdaq_parsers_filter_and_normalize(us_env):
