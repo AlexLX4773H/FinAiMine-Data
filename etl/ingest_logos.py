@@ -588,14 +588,21 @@ def companies_by_name(names: Mapping[str, str], website_for=None) -> Dict[str, d
     get_site = website_for or yahoo_website
     asked = {ticker: _name_candidates(name) for ticker, name in names.items() if name}
     pages = wikipedia_pages([title for titles in asked.values() for title in titles])
-    hits = {ticker: next((pages[t] for t in titles if pages.get(t, {}).get("item")), None)
-            for ticker, titles in asked.items()}
-    hits = {ticker: page for ticker, page in hits.items() if page}
+    hits = {ticker: [pages[t] for t in titles if pages.get(t, {}).get("item")] for ticker, titles in asked.items()}
+    if settings.MARKET != "US":
+        hits = {ticker: found[:1] for ticker, found in hits.items()}
+    # A US short name can be something else first (Apple, the fruit), so every article is checked against the website.
+    hits = {ticker: found for ticker, found in hits.items() if found}
     if not hits:
         return {}
-    hosts = official_hosts([page["item"] for page in hits.values()])
-    return {ticker: {"item": page["item"], "logo": None, "title": page["title"]} for ticker, page in hits.items()
-            if host_of(get_site(ticker)) in hosts.get(page["item"], set())}
+    hosts = official_hosts(list(dict.fromkeys(page["item"] for found in hits.values() for page in found)))
+    out: Dict[str, dict] = {}
+    for ticker, found in hits.items():
+        site = host_of(get_site(ticker))
+        page = next((p for p in found if site in hosts.get(p["item"], set())), None)
+        if page is not None:
+            out[ticker] = {"item": page["item"], "logo": None, "title": page["title"]}
+    return out
 
 
 def find_logos(stocks: Mapping[str, dict]) -> Dict[str, dict]:

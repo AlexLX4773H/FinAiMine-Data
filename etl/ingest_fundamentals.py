@@ -274,8 +274,9 @@ def _fundamentals_from_info(
         if _is_blank_currency(raw_fin_ccy):
             # yfinance occasionally omits financialCurrency on domestic listings whose quote
             # currency matches TARGET_CURRENCY. Only assume accounts are TARGET_CURRENCY when
-            # info["currency"] matches too.
-            if isinstance(raw_quote_ccy, str) and raw_quote_ccy.strip() == TARGET_CURRENCY:
+            # info["currency"] matches too. A US listing says nothing about it: CCEP trades in dollars and
+            # reports in euros.
+            if not is_us and isinstance(raw_quote_ccy, str) and raw_quote_ccy.strip() == TARGET_CURRENCY:
                 accounts_ccy = TARGET_CURRENCY
             else:
                 accounts_ccy = None
@@ -318,7 +319,7 @@ def _fundamentals_from_info(
         fin_code = _parse_currency_code(raw_fin_ccy) if not _is_blank_currency(raw_fin_ccy) else None
         quote_code = _parse_currency_code(raw_quote_ccy) if not _is_blank_currency(raw_quote_ccy) else None
         # BRK-B reports A-share book value (pb ~ 0.0011); CCEP reports EUR book value beside USD price.
-        if pb_ratio < US_MIN_PB_RATIO or (fin_code and quote_code and fin_code != quote_code):
+        if pb_ratio < US_MIN_PB_RATIO or fin_code is None or fin_code != quote_code:
             pb_ratio = None
             pb_cleared = True
 

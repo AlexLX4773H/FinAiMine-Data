@@ -14,6 +14,7 @@ from config import settings, store
 from config.markets import US
 from config.spark_config import read_delta_table, upsert_delta_table
 from etl import ingest_sec_filings as sec_ingest
+from etl import nse_filings_store
 from etl.ingest_sec_filings import parse_results, run_ingest_sec_filings
 from etl.nse_filings_store import RESULTS_KEYS, make_filing_id, results_frame
 from etl.sec_client import (
@@ -803,3 +804,119 @@ def test_403_keeps_stored_rows_and_stops_requests(monkeypatch, tmp_path):
     silver = read_delta_table(paths["silver_financial_results"])
     assert set(silver["ticker"]) == {"WMT"}
     assert store.load_state("sec_filings", market=US).last_attempt.status == "failed"
+
+
+# --------------------------------------------------------------------------- found by the independent review
+
+def _apple_run(monkeypatch, tmp_path, *, answers=None, extra=()):
+    """AAPL's fixtures behind a fake SEC. ``answers`` replaces an answer by a part of its address."""
+    stocks = [{"ticker": "AAPL", "enabled": True, "cik": "0000320193"}, *extra]
+    paths = _use_us_market(monkeypatch, tmp_path, stocks)
+    known = {
+        "submissions/CIK0000320193": _load_fixture("AAPL-subs.json"),
+        "companyfacts/CIK0000320193": _load_fixture("AAPL-facts.json"),
+        **(answers or {}),
+    }
+
+    def handler(call):
+        return next((_FakeResp(200, body) for part, body in known.items() if part in call["url"]), _FakeResp(404))
+
+    client, sess, _ = _make_client(handler)
+    return paths, client, sess
+
+
+def test_derived_q4_does_not_mix_revenue_tags_filed_in_different_years():
+    facts = _usd_facts([
+        ("2024-01-01", "2024-09-30", 253, "10-Q", "2024-10-30"),
+        ("2024-01-01", "2024-12-31", 350, "10-K", "2025-02-05"),
+    ], tag="RevenueFromContractWithCustomerExcludingAssessedTax")
+    later = _usd_facts([
+        ("2024-01-01", "2024-09-30", 200, "10-Q", "2025-10-30"),
+        ("2024-01-01", "2024-12-31", 350, "10-K", "2026-02-05"),
+    ])
+    facts["facts"]["us-gaap"].update(later["facts"]["us-gaap"])
+    q4 = _row(parse_results(facts, "TAG"), ticker="TAG", period_end="2024-12-31", period_type="quarter")
+    assert q4["revenue"] == 97
+    assert q4["published_at"] == "2025-02-05"
+    assert "000000000125000002" in q4["source_url"]  # the filing the figures come from, not the restatement
+
+
+def test_derived_q4_across_tags_needs_the_same_amount_for_the_year():
+    contract = "RevenueFromContractWithCustomerExcludingAssessedTax"
+    year = _usd_facts([("2021-01-01", "2021-12-31", 257, "10-K", "2022-02-02")])
+
+    def q4(year_in_other_tag, nine_filed="2021-10-27"):
+        other = _usd_facts([
+            ("2021-01-01", "2021-09-30", 182, "10-Q", nine_filed),
+            ("2021-01-01", "2021-12-31", year_in_other_tag, "10-K", "2023-02-03"),
+        ], tag=contract)
+        facts = copy.deepcopy(year)
+        facts["facts"]["us-gaap"].update(other["facts"]["us-gaap"])
+        df = parse_results(facts, "TAG")
+        return df[(df["period_type"] == "quarter") & (df["period_end"] == "2021-12-31")]
+
+    same = q4(257).iloc[0]
+    assert (same["revenue"], same["published_at"]) == (75, "2022-02-02")
+    assert q4(240).empty  # another measure
+    assert q4(257, nine_filed="2022-10-26").empty  # not known when the year was filed
+
+
+def test_interrupted_silver_write_is_repaired_without_a_download(monkeypatch, tmp_path):
+    paths, client, sess = _apple_run(monkeypatch, tmp_path)
+    write = nse_filings_store.upsert_delta_table
+
+    def fail_on_silver(df, path, keys, **kwargs):
+        if path == paths["silver_financial_results"]:
+            raise OSError("disk full")
+        return write(df, path, keys, **kwargs)
+
+    monkeypatch.setattr(nse_filings_store, "upsert_delta_table", fail_on_silver)
+    with pytest.raises(OSError):
+        run_ingest_sec_filings(client=client, table_paths=paths)
+    monkeypatch.setattr(nse_filings_store, "upsert_delta_table", write)
+    bronze = read_delta_table(paths["bronze_financial_results"])
+    valid = bronze[bronze["coverage"] != "missing"]
+    assert len(valid) and read_delta_table(paths["silver_financial_results"]).empty
+
+    # The newest filing counts as known, so nothing asks for it again.
+    monkeypatch.setattr(sec_ingest, "_newest_filing", lambda subs: {
+        "form": "10-Q", "accn": valid.iloc[-1]["source_url"].rstrip("/").rsplit("/", 1)[-1],
+        "filing_date": "2026-01-01", "report_date": "2026-01-01"})
+    sess.calls.clear()
+    run_ingest_sec_filings(client=client, table_paths=paths)
+    assert not [c for c in sess.calls if "/companyfacts/" in c["url"]]
+    assert len(read_delta_table(paths["silver_financial_results"])) == len(valid)
+
+
+@pytest.mark.parametrize("bad", [
+    {"cik": 320193, "facts": ["bad"]},
+    {"cik": 320193, "facts": {"us-gaap": {"Revenues": {"units": ["bad"]}}}},
+    {"cik": 104169, "facts": {}},  # another company
+])
+def test_an_unusable_answer_does_not_stop_the_next_company(monkeypatch, tmp_path, bad):
+    paths, client, _ = _apple_run(
+        monkeypatch, tmp_path,
+        answers={"companyfacts/CIK0000320193": bad, "submissions/CIK0000104169": _load_fixture("WMT-subs.json"),
+                 "companyfacts/CIK0000104169": _load_fixture("WMT-facts.json")},
+        extra=[{"ticker": "WMT", "enabled": True, "cik": "0000104169"}],
+    )
+    run_ingest_sec_filings(client=client, table_paths=paths)
+    silver = read_delta_table(paths["silver_financial_results"])
+    assert set(silver["ticker"]) == {"WMT"}
+
+
+def test_a_new_sec_number_keeps_the_first_publication_date(monkeypatch, tmp_path):
+    paths, client, _ = _apple_run(monkeypatch, tmp_path)
+    run_ingest_sec_filings(client=client, table_paths=paths)
+    first = read_delta_table(paths["silver_financial_results"])
+    facts = _load_fixture("AAPL-facts.json")
+    for tag in facts["facts"]["us-gaap"].values():
+        for entry in tag["units"].get("USD", []):
+            entry["filed"], entry["accn"] = "2030-01-01", "0000000009-30-000001"
+    _, client2, _ = _apple_run(monkeypatch, tmp_path, answers={"companyfacts/CIK0000320193": facts})
+    monkeypatch.setattr(sec_ingest, "_stored_accns_by_ticker", lambda df: {})
+    run_ingest_sec_filings(client=client2, table_paths=paths, now=datetime(2030, 2, 1, tzinfo=timezone.utc))
+    second = read_delta_table(paths["silver_financial_results"])
+    days = second.set_index("filing_id")["published_at"]
+    for row in first.itertuples():
+        assert days[row.filing_id] == row.published_at

@@ -166,6 +166,13 @@ def run_yf_batch(
     return loaded, failed
 
 
+# At least one of these is in every usable answer about a stock.
+US_INFO_FIELDS = (
+    "sector", "industry", "marketCap", "sharesOutstanding", "impliedSharesOutstanding",
+    "totalRevenue", "netIncomeToCommon", "trailingEps", "heldPercentInsiders", "heldPercentInstitutions",
+)
+
+
 def fetch_infos(
     tickers: Sequence[str],
     *,
@@ -173,13 +180,17 @@ def fetch_infos(
 ) -> Tuple[Dict[str, dict], List[str]]:
     """Fetch Yahoo ``info`` dicts concurrently (4 threads by default).
 
-    An empty dict or one without ``quoteType`` is treated as a failed lookup.
+    An empty dict, one without ``quoteType``, or a stock with nothing beside it is treated as a failed lookup:
+    storing it would wipe the details loaded before.
     """
 
     def _get(ticker: str) -> Optional[dict]:
         info = yf.Ticker(ticker).info
         if not isinstance(info, dict) or not _clean_text(info.get("quoteType")):
             logger.warning("Yahoo returned empty info (no quoteType) for %s; keeping stored rows.", ticker)
+            return None
+        if info["quoteType"] == "EQUITY" and all(info.get(key) in (None, "") for key in US_INFO_FIELDS):
+            logger.warning("Yahoo returned no company details for %s; keeping stored rows.", ticker)
             return None
         return info
 
@@ -270,6 +281,12 @@ def _build_shareholding_row(
     }
 
 
+def _require_us() -> None:
+    """These tables have another shape for India, so a US run must never reach them."""
+    if settings.MARKET != "US":
+        raise ValueError(f"US company profiles require MARKET=US (got {settings.MARKET!r})")
+
+
 def store_profiles(
     infos: Mapping[str, Mapping[str, Any]],
     run_id: str,
@@ -277,6 +294,7 @@ def store_profiles(
     now: Optional[datetime.datetime] = None,
 ) -> pd.DataFrame:
     """Write US ``company_profile`` and ``shareholding`` (Bronze and Silver) from fetched Yahoo infos."""
+    _require_us()
     if not infos:
         return profile_frame([])
 
@@ -319,6 +337,7 @@ def run_ingest_us_profile(
     *,
     now: Optional[datetime.datetime] = None,
 ) -> pd.DataFrame:
+    _require_us()
     if not store.load("ingestion").sources.fundamentals.enabled:
         logger.info("Fundamentals are switched off in ingestion.json; skipping US profiles.")
         return profile_frame([])

@@ -25,6 +25,7 @@ from etl import (
     ingest_instruments as ii,
     ingest_logos as il,
     ingest_news as inews,
+    us_profile as up,
 )
 
 
@@ -479,7 +480,8 @@ def test_us_google_news_locale_and_deduplicates_share_classes(us_env, monkeypatc
     }
     rows = inews.fetch_google_news(list(names_map), pause_s=0, names_by_ticker=names_map)
     assert sorted(calls) == ["Alphabet stock when:7d", "Fox stock when:7d", "News Corp stock when:7d"]
-    assert sorted(r["ticker"] for r in rows) == ["FOX", "FOXA", "GOOG", "GOOGL", "NWS", "NWSA"]
+    # An Alphabet story found by the Fox and News Corp searches is not about them.
+    assert sorted(r["ticker"] for r in rows) == ["GOOG", "GOOGL"]
     assert all("published_at_local" in r and "published_at_ist" not in r for r in rows)
 
 
@@ -639,6 +641,154 @@ def test_us_feed_matching_uses_press_names_and_skips_look_alikes(us_env):
     assert match("Morgan Stanley upgrades Nvidia") == "NVDA"
     assert match("Goldman Sachs says buy Tesla") == "TSLA"
     assert match("Morgan Stanley profit jumps") == "MS"
+
+
+def test_us_feed_matching_names_the_subject(us_env):
+    data = json.loads((store.DEFAULTS_DIR / "us" / "universe.json").read_text(encoding="utf-8"))
+    tickers = [s["ticker"] for s in data["stocks"]]
+    names = {s["ticker"]: s["name"] for s in data["stocks"]}
+
+    for headline, description, ticker in (
+        # The longer of two names at one place
+        ("FedEx Freight shares rally", "", "FDXF"),
+        ("FedEx shares rally", "", "FDX"),
+        ("Honeywell Aerospace wins deal", "", "HONA"),
+        # A bank as the source, and as the subject
+        ("Goldman Sachs upgrades Morgan Stanley", "", "MS"),
+        ("JPMorgan upgraded by Goldman Sachs", "", "JPM"),
+        ("Morgan Stanley profit rises as Apple falls", "", "MS"),
+        ("Goldman Sachs' top stock picks include Nvidia", "", "NVDA"),
+        ("According to Goldman Sachs, Nvidia is cheap", "", "NVDA"),
+        ("Goldman Sachs raises S&P 500 target", "", "MARKET"),
+        ("Goldman Sachs raises dividend", "", "GS"),
+        ("JPMorgan says profit will rise", "", "JPM"),
+        ("JPMorgan raises price target for this chipmaker", "Analysts at the bank rate Nvidia a buy.", "NVDA"),
+        # Look-alikes
+        ("3M Americans file tax returns", "", "MARKET"),
+        ("Startup raises $3M", "", "MARKET"),
+        ("3M shares fall", "", "MMM"),
+        ("MSCI World Index closes higher", "", "MARKET"),
+        ("MSCI Inc. beats estimates", "", "MSCI"),
+        ("Harrison Ford wins award", "", "MARKET"),
+        ("Paris Hilton launches new show", "", "MARKET"),
+        ("Hilton opens hotels", "", "HLT"),
+        ("Berkshire towns hit by storm", "", "MARKET"),
+        ("Berkshire Hathaway buys stake", "", "BRK-B"),
+        ("The Hartford mayor announces budget", "", "MARKET"),
+        ("The Hartford raises outlook", "", "HIG"),
+    ):
+        assert inews._match_ticker_us(headline, description, tickers, names) == ticker, headline
+
+
+def test_every_us_company_name_finds_its_own_company(us_env):
+    data = json.loads((store.DEFAULTS_DIR / "us" / "universe.json").read_text(encoding="utf-8"))
+    tickers = [s["ticker"] for s in data["stocks"]]
+    names = {s["ticker"]: s["name"] for s in data["stocks"]}
+    same_company = {"GOOGL": "GOOG", "FOXA": "FOX", "NWSA": "NWS"}
+    wrong = {}
+    for ticker in tickers:
+        if ticker in inews.US_AMBIGUOUS_NAME_TICKERS:
+            continue
+        found = inews._match_ticker_us(f"{inews.us_company_name(names[ticker])} shares rise", "", tickers, names)
+        if same_company.get(found, found) != same_company.get(ticker, ticker):
+            wrong[ticker] = found
+    assert wrong == {}
+
+
+@pytest.mark.parametrize("headline, group, fits", [
+    ("Analysts raise Nvidia stock price target", ["TGT"], False),
+    ("Nvidia Price Target raised", ["TGT"], False),
+    ("Target stock slips after earnings", ["TGT"], True),
+    ("US visa rules tighten", ["V"], False),
+    ("Visa shares hit a record", ["V"], True),
+    ("Nvidia and AMD rally", ["AMD"], True),
+    ("Nvidia rallies", ["AMD"], False),
+    ("AMD vs. Nvidia: the better buy", ["AMD"], True),
+    ("Why this chip stock is soaring", ["AMD"], False),
+    ("Honeywell Aerospace shares rise", ["HON"], False),
+    ("Honeywell Aerospace leaves Honeywell", ["HON"], True),
+    ("Goldman Sachs profit jumps", ["GS"], True),
+    ("Goldman Sachs raises Nvidia target", ["GS"], False),
+    ("Is Block Stock a buy?", ["XYZ"], True),
+    ("H&R Block stock climbs", ["XYZ"], False),
+    ("AMC CEO urges the SEC to Block tokenized stocks", ["XYZ"], False),
+    ("Norfolk Southern Corp. stock slips", ["SO"], False),
+    ("Southern Copper stock slips", ["SO"], False),
+    ("iShares MSCI World ETF stock price", ["MSCI"], False),
+    ("Dow Jones futures rise", ["DOW"], False),
+    ("Is Lowe\u2019s stock a buy?", ["LOW"], True),
+    ("Cadence stock has its worst day", ["CDNS"], True),
+    ("A cadence of rate cuts", ["CDNS"], False),
+    ("Constellation stock slips", ["STZ"], False),
+    ("Genuine Parts Co. stock outperforms", ["GPC"], True),
+    ("Duolingo, Inc.: Target Price Consensus", ["TGT"], False),
+    ("Fox shares climb", ["FOX", "FOXA"], True),
+    ("Fox spotted in London", ["FOX", "FOXA"], False),
+])
+def test_us_search_results_must_fit_the_company(us_env, headline, group, fits):
+    data = json.loads((store.DEFAULTS_DIR / "us" / "universe.json").read_text(encoding="utf-8"))
+    names = {s["ticker"]: s["name"] for s in data["stocks"]}
+    assert inews._us_result_fits(headline, group, names) is fits
+
+
+def test_us_news_without_a_date_is_dropped_and_reruns_add_nothing(us_env, monkeypatch):
+    items = [
+        {"title": "Company releases results"},
+        {"title": "Company releases results", "providerPublishTime": 1700000000},
+        {"title": "Company releases results", "providerPublishTime": 1731536000},
+    ]
+    monkeypatch.setattr(inews, "fetch_rss_news", lambda *a, **k: [])
+    monkeypatch.setattr(inews.yf, "Ticker", lambda sym: _FakeYFTicker(sym, news_map={"AAPL": items}))
+    for run in ("r1", "r2"):
+        inews._ingest_news(["AAPL"], run, False, 7)
+        stored = read_delta_table(us_env["bronze_news"])
+        assert sorted(stored["published_at"].str[:10]) == ["2023-11-14", "2024-11-13"]
+
+
+def test_us_profiles_refuse_to_run_for_india(in_env):
+    with pytest.raises(ValueError, match="MARKET=US"):
+        up.run_ingest_us_profile(["AAPL"])
+    with pytest.raises(ValueError, match="MARKET=US"):
+        up.store_profiles({"AAPL": {"quoteType": "EQUITY", "sector": "Technology"}}, "r1")
+    assert read_delta_table(in_env["silver_company_profile"]).empty
+    assert read_delta_table(in_env["bronze_shareholding"]).empty
+
+
+def test_us_accounts_without_a_currency_stay_missing(us_env):
+    info = {"quoteType": "EQUITY", "currency": "USD", "totalRevenue": 20e9, "netIncomeToCommon": 1.5e9, "priceToBook": 4.2,
+            "marketCap": 40e9}
+    (row,), cleared = ifund._fundamentals_from_info("CCEP", info, is_us=True)
+    assert (row["revenue"], row["net_income"], row["pb_ratio"], cleared) == (None, None, None, True)
+    assert row["market_cap"] == 40e9
+    (known,), _ = ifund._fundamentals_from_info("AAPL", {**info, "financialCurrency": "USD"}, is_us=True)
+    assert (known["revenue"], known["pb_ratio"]) == (20e9, 4.2)
+
+
+def test_us_almost_empty_yahoo_answer_keeps_the_stored_profile(us_env, monkeypatch):
+    infos = {"AAPL": {"quoteType": "EQUITY", "sector": "Technology", "marketCap": 1e9}}
+    monkeypatch.setattr(up.yf, "Ticker", lambda sym: _FakeYFTicker(sym, infos=infos))
+    up.run_ingest_us_profile(["AAPL"], run_id="r1")
+    infos["AAPL"] = {"quoteType": "EQUITY"}
+    up.run_ingest_us_profile(["AAPL"], run_id="r2")
+    row = read_delta_table(us_env["silver_company_profile"]).iloc[0]
+    assert (row["sector"], row["market_cap"]) == ("Technology", 1e9)
+
+
+def test_nasdaq_file_cut_short_is_refused(us_env):
+    cut = "\n".join(NASDAQ_LISTED_SAMPLE.strip().splitlines()[:-1])
+    with pytest.raises(ValueError, match="cut short"):
+        ii.parse_nasdaq_listed(cut)
+
+
+@pytest.mark.parametrize("market, found", [("US", {"AAPL": "Q312"}), ("IN", {})])
+def test_logo_name_search_checks_every_article_for_the_us(us_env, monkeypatch, market, found):
+    monkeypatch.setattr(il.settings, "MARKET", market)
+    monkeypatch.setattr(il, "_name_candidates", lambda name: ["Apple", "Apple Inc."])
+    monkeypatch.setattr(il, "wikipedia_pages", lambda titles: {
+        "Apple": {"item": "Q89", "title": "Apple"}, "Apple Inc.": {"item": "Q312", "title": "Apple Inc."}})
+    monkeypatch.setattr(il, "official_hosts", lambda items: {"Q312": {"apple.com"}} if "Q312" in items else {})
+    got = il.companies_by_name({"AAPL": "Apple Inc."}, website_for=lambda t: "https://www.apple.com")
+    assert {t: row["item"] for t, row in got.items()} == found
 
 
 @pytest.mark.parametrize("symbol, name, expected", [

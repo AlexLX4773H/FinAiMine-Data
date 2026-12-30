@@ -106,6 +106,8 @@ def _parse_history(
 ) -> pd.DataFrame:
     if hist is None or hist.empty or "Close" not in hist.columns:
         raise RuntimeError(f"{FX_SYMBOL} returned no data")
+    if pd.api.types.is_numeric_dtype(hist.index):
+        raise RuntimeError(f"{FX_SYMBOL} returned rows without dates")  # row numbers would read as days in 1970
 
     rows: list[dict[str, Any]] = []
     for idx_val, close_val in zip(hist.index, hist["Close"].tolist()):
@@ -144,18 +146,15 @@ def _rows_for_silver(
     existing_silver: Optional[pd.DataFrame],
     new_rows: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Combine newly fetched rows with any Bronze rows missing from Silver."""
-    silver_keys: set[tuple[str, str, str]] = set()
+    """Combine newly fetched rows with any Bronze rows that Silver lacks or holds with another rate."""
+    silver_rates: dict[tuple[str, str, str], Any] = {}
     if (
         existing_silver is not None
         and not existing_silver.empty
         and all(col in existing_silver.columns for col in FX_KEYS)
     ):
-        silver_keys = set(zip(
-            existing_silver["rate_date"].astype(str),
-            existing_silver["base"].astype(str),
-            existing_silver["quote"].astype(str),
-        ))
+        keys = zip(*(existing_silver[col].astype(str) for col in FX_KEYS))
+        silver_rates = dict(zip(keys, existing_silver["rate"]))
 
     backfill_rows: list[Mapping[str, Any]] = []
     if (
@@ -165,7 +164,7 @@ def _rows_for_silver(
     ):
         for record in existing_bronze.to_dict(orient="records"):
             key = (str(record.get("rate_date")), str(record.get("base")), str(record.get("quote")))
-            if key not in silver_keys:
+            if key not in silver_rates or silver_rates[key] != record.get("rate"):
                 backfill_rows.append(record)
 
     frames = []

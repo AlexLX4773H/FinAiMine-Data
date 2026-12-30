@@ -241,6 +241,28 @@ def test_silver_catches_up_missing_rows_from_bronze(load_settings):
     assert silver["rate"].tolist() == [84.50, 85.10, 85.20]
 
 
+def test_silver_takes_a_rate_corrected_in_bronze_only(load_settings):
+    cfg = load_settings({"MARKET": "IN"})
+    fx = _fx_module()
+    now = datetime(2026, 12, 30, 10, 0, 0, tzinfo=timezone.utc)
+    old = _make_hist([("2016-12-30", 67.93), ("2026-12-28", 85.10)])
+    fx.run_ingest_fx_rates(run_id="r1", now=now, fetcher=lambda start, end: old)
+    bronze = read_delta_table(cfg.TABLE_PATHS["bronze_fx_rates"])
+    fixed = bronze[bronze["rate_date"] == "2016-12-30"].assign(rate=82.01)
+    upsert_delta_table(fx.fx_frame(fixed.to_dict(orient="records")), cfg.TABLE_PATHS["bronze_fx_rates"], fx.FX_KEYS)
+
+    fx.run_ingest_fx_rates(run_id="r2", now=now, fetcher=lambda start, end: _make_hist([("2026-12-29", 85.20)]))
+    silver = read_delta_table(cfg.TABLE_PATHS["silver_fx_rates"]).set_index("rate_date")["rate"]
+    assert silver.to_dict() == {"2016-12-30": 82.01, "2026-12-28": 85.10, "2026-12-29": 85.20}
+
+
+def test_rows_without_dates_are_refused(load_settings):
+    load_settings({"MARKET": "US"})
+    fx = _fx_module()
+    with pytest.raises(RuntimeError, match="without dates"):
+        fx.run_ingest_fx_rates(run_id="r1", fetcher=lambda start, end: pd.DataFrame({"Close": [94.5, 95.5]}))
+
+
 @pytest.mark.parametrize("market,prefix,other_prefix", [("IN", "", "us_"), ("US", "us_", "")])
 def test_country_isolation(load_settings, tmp_path, market, prefix, other_prefix):
     cfg = load_settings({"MARKET": market})

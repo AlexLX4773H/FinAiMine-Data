@@ -7,15 +7,17 @@ import re
 import sys
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 import pandas as pd
 
 from config import settings, store
 from config.settings import TABLE_PATHS, equity_tickers, new_run_id
-from config.spark_config import read_delta_table
+from config.spark_config import read_delta_table, upsert_delta_table
 from etl import run_state
 from etl.nse_filings_store import (
+    RESULTS_KEYS,
+    bronze_to_silver_results,
     known_filing_ids,
     make_filing_id,
     results_frame,
@@ -121,7 +123,8 @@ def _collect_tag_periods(us_gaap: Mapping[str, Any], tag: str) -> dict[tuple[str
     tag_obj = us_gaap.get(tag)
     if not isinstance(tag_obj, Mapping):
         return {}
-    entries = (tag_obj.get("units") or {}).get("USD")
+    units = tag_obj.get("units")
+    entries = units.get("USD") if isinstance(units, Mapping) else None
     if not isinstance(entries, list):
         return {}
 
@@ -167,19 +170,42 @@ def _collect_tag_periods(us_gaap: Mapping[str, Any], tag: str) -> dict[tuple[str
     return out
 
 
-def _as_first_reported(
-    year: Optional[Mapping[str, Any]],
-    nine_months: Optional[Mapping[str, Any]],
-) -> Optional[tuple[float, float]]:
-    """The year in its first filing and the nine months as known then.
+def _known_by(entry: Optional[Mapping[str, Any]], day: str) -> Optional[Mapping[str, Any]]:
+    """The newest figure filed on or before ``day``."""
+    known = [item for item in entry["history"] if item["filed"] <= day] if entry is not None else []
+    return known[-1] if known else None
 
-    A company can restate one long before the other, and mixing the two gives a wrong fourth quarter.
+
+def _fourth_quarter(
+    tag_maps: Sequence[Mapping[tuple[str, date, date], Mapping[str, Any]]],
+    start: date,
+    nine_months_end: date,
+    year_end: date,
+) -> Optional[dict[str, Any]]:
+    """The year less nine months, both as known on the day the year was first filed.
+
+    A company can restate one long before the other, and mixing the two gives a wrong fourth quarter. It can also file
+    the year under one revenue tag and the nine months under another (Alphabet). They are the same measure only if the
+    second tag has the same amount for the year.
     """
-    if year is None or nine_months is None:
+    year_key, nine_key = ("year", start, year_end), ("nine_months", start, nine_months_end)
+    first_filings = [tag_map[year_key]["history"][0]["filed"] for tag_map in tag_maps if year_key in tag_map]
+    if not first_filings:
         return None
-    first = year["history"][0]
-    known = [item for item in nine_months["history"] if item["filed"] <= first["filed"]]
-    return (first["val"], known[-1]["val"]) if known else None
+    day = min(first_filings)
+    years = [_known_by(tag_map.get(year_key), day) for tag_map in tag_maps]
+    nines = [_known_by(tag_map.get(nine_key), day) for tag_map in tag_maps]
+    for year, nine in zip(years, nines):
+        if year is not None and nine is not None:
+            return {"val": year["val"] - nine["val"], "filed": day, "accn": year["accn"]}
+    for tag_map, nine in zip(tag_maps, nines):
+        if nine is None or year_key not in tag_map:
+            continue
+        amounts = {item["val"] for item in tag_map[year_key]["history"]}
+        year = next((y for y in years if y is not None and y["val"] in amounts), None)
+        if year is not None:
+            return {"val": year["val"] - nine["val"], "filed": day, "accn": year["accn"]}
+    return None
 
 
 def _make_result_row(
@@ -292,7 +318,8 @@ def parse_results(
     """Parse SEC ``companyfacts`` JSON into typed quarterly and yearly result rows."""
     clean_ticker = ticker.strip().upper()
     stamp = ingested_at or utc_now_iso()
-    us_gaap = (facts.get("facts") or {}).get("us-gaap") if isinstance(facts, Mapping) else None
+    fact_sets = facts.get("facts") if isinstance(facts, Mapping) else None
+    us_gaap = fact_sets.get("us-gaap") if isinstance(fact_sets, Mapping) else None
     if not isinstance(us_gaap, Mapping):
         return results_frame([])
     cik = _pad_cik(facts.get("cik"))
@@ -311,7 +338,7 @@ def parse_results(
 
     rows: list[dict[str, Any]] = []
     direct_quarter_ends: set[date] = set()
-    year_periods: dict[tuple[date, date], dict[str, Any]] = {}
+    year_periods: set[tuple[date, date]] = set()
 
     for kind, start_d, end_d in sorted(direct_keys):
         rev_entry = next((rev_data[tag][(kind, start_d, end_d)] for tag in REVENUE_TAGS if (kind, start_d, end_d) in rev_data[tag]), None)
@@ -333,10 +360,7 @@ def parse_results(
         if kind == "quarter":
             direct_quarter_ends.add(end_d)
         elif kind == "year":
-            year_periods[(start_d, end_d)] = {
-                "published_at": published_at,
-                "source_url": source_url,
-            }
+            year_periods.add((start_d, end_d))
 
     # Collect all candidate nine-month end dates per start date.
     nm_by_start: dict[date, set[date]] = defaultdict(set)
@@ -345,7 +369,7 @@ def parse_results(
             if kind == "nine_months":
                 nm_by_start[start_d].add(end_d)
 
-    for (start_d, year_end), y_meta in sorted(year_periods.items()):
+    for start_d, year_end in sorted(year_periods):
         if year_end in direct_quarter_ends:
             continue
         candidates = [
@@ -358,26 +382,13 @@ def parse_results(
         nm_end = candidates[0]
         q4_start = nm_end + timedelta(days=1)
 
-        q4_rev: Optional[float] = None
-        for tag in REVENUE_TAGS:
-            pair = _as_first_reported(
-                rev_data[tag].get(("year", start_d, year_end)),
-                rev_data[tag].get(("nine_months", start_d, nm_end)),
-            )
-            if pair is not None:
-                q4_rev = pair[0] - pair[1]
-                break
-
-        q4_prof: Optional[float] = None
-        prof_pair = _as_first_reported(
-            prof_data.get(("year", start_d, year_end)),
-            prof_data.get(("nine_months", start_d, nm_end)),
-        )
-        if prof_pair is not None:
-            q4_prof = prof_pair[0] - prof_pair[1]
-
-        if q4_rev is None and q4_prof is None:
+        q4_rev = _fourth_quarter([rev_data[tag] for tag in REVENUE_TAGS], start_d, nm_end, year_end)
+        q4_prof = _fourth_quarter([prof_data], start_d, nm_end, year_end)
+        used = [part for part in (q4_rev, q4_prof) if part is not None]
+        if not used:
             continue
+        # Both figures were public only once the later of the two annual filings was.
+        last_filing = max(used, key=lambda part: part["filed"])
 
         rows.append(_make_result_row(
             ticker=clean_ticker,
@@ -385,10 +396,10 @@ def parse_results(
             period_end=year_end,
             period_type="quarter",
             revision="derived",
-            published_at=y_meta["published_at"],
-            source_url=y_meta["source_url"],
-            revenue=q4_rev,
-            profit=q4_prof,
+            published_at=last_filing["filed"] or None,
+            source_url=_filing_folder_url(last_filing["accn"], cik),
+            revenue=q4_rev["val"] if q4_rev is not None else None,
+            profit=q4_prof["val"] if q4_prof is not None else None,
             run_id=run_id,
             ingested_at=stamp,
         ))
@@ -411,13 +422,14 @@ def _one_row_per_period(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _newest_filing(subs: Mapping[str, Any]) -> Optional[dict[str, str]]:
-    recent = ((subs.get("filings") or {}).get("recent")) if isinstance(subs, Mapping) else None
+    filings = subs.get("filings")
+    recent = filings.get("recent") if isinstance(filings, Mapping) else None
     if not isinstance(recent, Mapping):
         return None
-    forms = recent.get("form") or []
-    accns = recent.get("accessionNumber") or []
-    filing_dates = recent.get("filingDate") or []
-    report_dates = recent.get("reportDate") or []
+    forms, accns, filing_dates, report_dates = (
+        column if isinstance(column := recent.get(name), list) else []
+        for name in ("form", "accessionNumber", "filingDate", "reportDate")
+    )
 
     candidates: list[dict[str, str]] = []
     for idx, raw_form in enumerate(forms):
@@ -456,6 +468,37 @@ def _stored_accns_by_ticker(bronze_df: pd.DataFrame) -> dict[str, set[str]]:
         if ticker and accn:
             out[ticker].add(accn)
     return out
+
+
+def _first_published(bronze_df: pd.DataFrame) -> dict[str, str]:
+    """filing_id -> the earliest known publication date of each stored SEC result."""
+    if bronze_df is None or bronze_df.empty:
+        return {}
+    known = bronze_df[(bronze_df["source"] == "SEC") & bronze_df["published_at"].notna()]
+    return {str(fid): str(day) for fid, day in known.groupby("filing_id")["published_at"].min().items()}
+
+
+def _repair_silver(bronze_df: pd.DataFrame, paths: Mapping[str, str]) -> int:
+    """Copy to Silver what an interrupted run wrote to Bronze only. Those filings are not downloaded again."""
+    if bronze_df is None or bronze_df.empty:
+        return 0
+    wanted = bronze_to_silver_results(bronze_df[bronze_df["source"] == "SEC"])
+    if wanted.empty:
+        return 0
+    marks = [*RESULTS_KEYS, "_ingested_at"]
+    silver = read_delta_table(paths["silver_financial_results"])
+    have = set() if silver.empty else set(silver[marks].astype(str).itertuples(index=False, name=None))
+    behind = [mark not in have for mark in wanted[marks].astype(str).itertuples(index=False, name=None)]
+    if not any(behind):
+        return 0
+    upsert_delta_table(wanted[behind], paths["silver_financial_results"], RESULTS_KEYS)
+    logger.warning("Restored %d result row(s) in Silver that an earlier run left in Bronze only.", sum(behind))
+    return sum(behind)
+
+
+def _is_for(payload: Mapping[str, Any], cik: str) -> bool:
+    """Whether an SEC answer is about the company that was asked for."""
+    return _pad_cik(payload.get("cik")) == cik
 
 
 def _lookup_missing_ciks(client: SecClient, missing_tickers: list[str]) -> dict[str, str]:
@@ -559,6 +602,8 @@ def run_ingest_sec_filings(
                     by_cik[cik].append(ticker)
 
             res_bronze = read_delta_table(paths["bronze_financial_results"])
+            _repair_silver(res_bronze, paths)
+            first_published = _first_published(res_bronze)
             stored_accns = _stored_accns_by_ticker(res_bronze)
             known_ids = known_filing_ids(res_bronze, now=ref_now, missing_retry_days=MISSING_RETRY_DAYS)
 
@@ -576,7 +621,13 @@ def run_ingest_sec_filings(
                     no_data.extend(group_tickers)
                     continue
 
-                sub_tickers = {str(t).strip().upper() for t in (subs.get("tickers") or [])}
+                if not _is_for(subs, cik):
+                    logger.warning("SEC submissions for CIK %s are about another company; skipping %s.", cik, ", ".join(group_tickers))
+                    no_data.extend(group_tickers)
+                    continue
+
+                names = subs.get("tickers")
+                sub_tickers = {str(t).strip().upper() for t in names} if isinstance(names, list) else set()
                 listed: list[str] = []
                 for ticker in group_tickers:
                     if ticker not in sub_tickers:
@@ -620,9 +671,23 @@ def run_ingest_sec_filings(
                     no_data.extend(need_fetch)
                     continue
 
+                if not _is_for(facts, cik):
+                    logger.warning("SEC companyfacts for CIK %s are about another company; skipping %s.", cik, ", ".join(need_fetch))
+                    no_data.extend(need_fetch)
+                    continue
+                if not isinstance(facts.get("facts"), Mapping):
+                    logger.warning("SEC companyfacts for CIK %s are unreadable; skipping %s.", cik, ", ".join(need_fetch))
+                    no_data.extend(need_fetch)
+                    continue
+
                 for ticker in need_fetch:
                     parsed = parse_results(facts, ticker, run_id=rid, ingested_at=ingested_at)
                     ticker_rows = parsed.to_dict(orient="records") if not parsed.empty else []
+                    for row in ticker_rows:
+                        # A company with a new SEC number lists old quarters under a new, later filing date.
+                        known_day = first_published.get(row["filing_id"])
+                        if known_day and (pd.isna(row["published_at"]) or known_day < row["published_at"]):
+                            row["published_at"] = known_day
                     has_newest = any(
                         _extract_accn_from_url(r.get("source_url")) == newest_accn
                         for r in ticker_rows

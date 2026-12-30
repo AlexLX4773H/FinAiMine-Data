@@ -222,9 +222,12 @@ def _clean_us_name(name: str) -> str:
 
 
 def _parse_nasdaq_symdir(text: str, *, symbol_col: str) -> List[dict]:
-    lines = [line for line in text.splitlines() if line.strip() and not line.startswith("File Creation Time:")]
+    lines = [line for line in text.splitlines() if line.strip()]
     if not lines:
         return []
+    # The file ends with this line, so a download cut short is noticed even when it is long enough.
+    if not lines.pop().startswith("File Creation Time:"):
+        raise ValueError("the Nasdaq file is cut short")
     reader = csv.reader(io.StringIO("\n".join(lines)), delimiter="|")
     header = [_clean(h).upper() for h in next(reader, [])]
     sym_key = symbol_col.upper()

@@ -68,6 +68,7 @@ US_AMBIGUOUS_NAME_TICKERS = frozenset({
     "HIG",   # Hartford (place)
     "J",     # Jacobs (surname)
     "L",     # Loews (close to Lowe's)
+    "MSCI",  # MSCI (its stock indexes)
     "NDAQ",  # Nasdaq (the stock index)
     "PGR",   # Progressive (ordinary word)
     "RKT",   # Rocket (ordinary word)
@@ -85,7 +86,9 @@ US_AMBIGUOUS_NAME_TICKERS = frozenset({
 
 # What the press calls a company when that differs from its name in the universe. Matched case-sensitively.
 US_PRESS_NAMES = {
+    "AMD": ("AMD",),
     "ANET": ("Arista",),
+    "BAC": ("BofA",),
     "BALL": ("Ball Corp.",),
     "BRK-B": ("Berkshire",),
     "C": ("Citi",),
@@ -93,7 +96,9 @@ US_PRESS_NAMES = {
     "COO": ("Cooper Companies", "CooperCompanies"),
     "DELL": ("Dell",),
     "DIS": ("Disney",),
+    "ED": ("Con Edison",),
     "EL": ("Estee Lauder",),
+    "EMR": ("Emerson",),
     "EXPE": ("Expedia",),
     "F": ("Ford",),
     "GILD": ("Gilead",),
@@ -106,10 +111,13 @@ US_PRESS_NAMES = {
     "HOOD": ("Robinhood",),
     "JNJ": ("J&J",),
     "JPM": ("JPMorgan", "J.P. Morgan"),
+    "KO": ("Coke",),
+    "LLY": ("Lilly",),
     "LULU": ("Lululemon",),
     "MAR": ("Marriott",),
     "META": ("Meta", "Facebook"),
     "MRVL": ("Marvell",),
+    "MSCI": ("MSCI Inc.", "MSCI stock", "MSCI shares"),
     "MU": ("Micron",),
     "NCLH": ("Norwegian Cruise Line",),
     "OXY": ("Occidental",),
@@ -118,6 +126,7 @@ US_PRESS_NAMES = {
     "RCL": ("Royal Caribbean",),
     "REGN": ("Regeneron",),
     "SMCI": ("Super Micro",),
+    "SNDK": ("SanDisk",),
     "STX": ("Seagate",),
     "TGT": ("Target Corp.",),
     "UAL": ("United Airlines",),
@@ -126,9 +135,53 @@ US_PRESS_NAMES = {
     "V": ("Visa stock", "Visa shares"),
     "XOM": ("Exxon", "Exxon Mobil"),
 }
-# Banks whose analysts are quoted about other companies: another company in the same text wins over them.
+# Banks whose analysts are quoted about other companies. Where one is only the source, it is not what the story is about.
 US_ANALYST_TICKERS = frozenset({"BAC", "C", "GS", "JPM", "MS", "WFC"})
-_US_NOT_COMPANY_RE = re.compile(r"\bOracle of Omaha\b")
+# What follows a bank's name when its analysts speak ...
+_US_SOURCE_AFTER_RE = re.compile(
+    r"^(?:\s*:|(?:['\u2019]s?)?\s+(?:(?:analysts?|strategists?|economists?|upgrades?|downgrades?|initiates?|reiterates?"
+    r"|recommends?|rates|says?|sees|expects?|predicts?|names|calls|picks|likes|maintains|starts|warns)\b"
+    r"|(?:raises?|lifts?|boosts?|hikes?|cuts?|lowers?|trims?|slashes|ups|sets|resumes|assumes|reaffirms)\b"
+    r".*\b(?:targets?|ratings?|estimates?|forecasts?|outlook)\b"
+    r"|(?:[\w-]+\s+){0,3}(?:picks?|ideas|conviction\s+list)\b))",
+    re.IGNORECASE,
+)
+# ... and what comes before it.
+_US_SOURCE_BEFORE_RE = re.compile(
+    r"(?:\b(?:upgraded|downgraded|initiated|reiterated|rated|raised|lifted|cut|lowered|picks?|analysts?|strategists?)\b"
+    r"[^.;:]*\b(?:by|at|from)|\baccording\s+to|\b(?:says?|said))\s+$",
+    re.IGNORECASE,
+)
+_US_RATING_RE = re.compile(
+    r"\b(?:targets?|(?:up|down)grades?|initiates?|reiterates?|overweight|underweight|outperform|underperform)\b",
+    re.IGNORECASE,
+)
+# People, places, indexes and counts that contain a company's name.
+_US_NOT_COMPANY_RE = re.compile(
+    r"\bOracle of Omaha\b"
+    r"|\b(?:Harrison|Tom|Gerald|Betty|Doug|Rob|Henry|President|Blasey)\s+Ford\b|\bFord\s+Foundation\b"
+    r"|\b(?:Paris|Perez|Conrad|Nicky|Kathy)\s+Hilton\b|\bHilton\s+Head\b"
+    r"|\b(?:West|Royal)\s+Berkshire\b(?!\s+Hathaway)"
+    r"|\bBerkshires?\s+(?:towns?|county|hills|mountains?|villages?|residents?|museum|police|schools?)\b"
+    r"|\bThe\s+Hartford\s+(?:mayor|police|schools?|city|area|region|courant|whalers|suburbs?|residents?|airport|fire)\b"
+    r"|(?<![A-Za-z0-9])3M\s+(?:Americans|people|users|customers|jobs|homes|workers|barrels|subscribers|vehicles|cars"
+    r"|households|students|voters|children|women|men|tons|acres|visitors|units|members|followers|views)\b"
+)
+# Names that are also words need company words right after them in a search result ("Block stock", not "H&R Block"
+# or "to block"). For the few in US_LOOSE_NAME_TICKERS a business word anywhere in the headline is enough.
+US_LOOSE_NAME_TICKERS = frozenset({"V", "WDAY"})
+_US_COMPANY_WORD = (
+    r"(?:stock|shares|earnings|revenue|sales|profits?|dividend|CEO|CFO|investors?|results|buyback|guidance"
+    r"|Inc\.?|Corp\.?|Corporation|Co\.?|Company)(?![A-Za-z0-9])"
+)
+_US_COMPANY_WORD_RE = re.compile(rf"(?<![A-Za-z0-9])(?:{_US_COMPANY_WORD}|(?:stocks|retailer|analysts?|NYSE|valuation)\b)", re.IGNORECASE)
+_US_COMPANY_NEXT_RE = re.compile(rf"^(?:['\u2019]s)?\s+{_US_COMPANY_WORD}", re.IGNORECASE)
+# A capitalised word before it makes it part of another name ("Norfolk Southern"), except these of a title.
+_US_OTHER_NAME_BEFORE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?!(?:Is|Are|Why|Can|Could|Will|Would|Should|How|What|When|Where|Does|Did|Do|Has|Have|The|Buy|Own|Sell"
+    r"|And|Or|For|With|On|In|Of|To|At|By|From|As|If|But|After|Before|Vs|Versus|Than|Over|About|Whether|Your|Its)\b)"
+    r"[A-Z][\w&'\u2019]*\s+$"
+)
 
 _US_CLASS_RE = re.compile(r"\s*\(Class\s+[A-Z0-9]+\)\s*$", re.IGNORECASE)
 _US_PAREN_THE_RE = re.compile(r"\s*\(The\)\s*$", re.IGNORECASE)
@@ -150,6 +203,7 @@ def _local_tz():
     return settings.MARKET_PROFILE.tz if settings.MARKET == "US" else IST
 
 
+@functools.lru_cache(maxsize=None)
 def us_company_name(name: Optional[str]) -> str:
     """Turn a Wikipedia S&P 500 name into the short name people use."""
     s = " ".join(str(name or "").split()).replace("\u2013", "-").replace("\u2014", "-")
@@ -269,20 +323,25 @@ def _us_ticker_pattern(ticker: str) -> "re.Pattern[str]":
 @functools.lru_cache(maxsize=None)
 def _us_name_pattern(phrase: str) -> Optional["re.Pattern[str]"]:
     """Case-sensitive whole-word pattern for a US company name, matching ASCII/en/em dashes."""
-    clean = " ".join((phrase or "").split()).replace("\u2013", "-").replace("\u2014", "-")
+    clean = " ".join((phrase or "").split()).replace("\u2013", "-").replace("\u2014", "-").replace("\u2019", "'")
     if not clean:
         return None
     parts = re.escape(clean).replace(r"\-", r"[\-\u2013\u2014]")
     if parts.endswith(r"\."):
-        return re.compile(rf"(?<![A-Za-z0-9]){parts[:-2]}\.?(?![A-Za-z0-9])")
-    return re.compile(rf"(?<![A-Za-z0-9]){parts}(?![A-Za-z0-9])")
+        parts = parts[:-2] + r"\.?"
+    # Not after a currency sign either: "$3M" is an amount.
+    return re.compile(rf"(?<![A-Za-z0-9$\u20ac\u00a3]){parts}(?![A-Za-z0-9])")
 
 
-def _us_match_in_text(text: str, tickers: List[str], names_by_ticker: dict) -> Optional[str]:
+def _us_named(text: str, tickers: List[str], names_by_ticker: dict) -> tuple:
+    """The companies a text names, as (subjects, banks quoted only as the source), each in order of appearance.
+
+    Of two names at one place the longer wins: "FedEx Freight" is not FedEx.
+    """
     if not text:
-        return None
-    text = _US_NOT_COMPANY_RE.sub(" ", text)
-    best: Optional[tuple] = None  # (is_analyst_bank, start_pos, list_idx, ticker)
+        return [], []
+    text = _US_NOT_COMPANY_RE.sub(" ", text.replace("\u2019", "'"))
+    found: List[tuple] = []  # (start, -length, list_idx, ticker)
     for idx, raw_ticker in enumerate(tickers):
         ticker = raw_ticker.upper()
         if ticker.startswith("^"):
@@ -301,13 +360,22 @@ def _us_match_in_text(text: str, tickers: List[str], names_by_ticker: dict) -> O
                 if pat is not None:
                     patterns.append(pat)
         patterns.extend(_us_name_pattern(alias) for alias in US_PRESS_NAMES.get(ticker, ()))
-        for pat in patterns:
-            m = pat.search(text)
-            if m is not None:
-                candidate = (ticker in US_ANALYST_TICKERS, m.start(), idx, ticker)
-                if best is None or candidate < best:
-                    best = candidate
-    return best[3] if best is not None else None
+        found.extend((m.start(), m.start() - m.end(), idx, ticker) for pat in patterns if pat for m in pat.finditer(text))
+    subjects: List[str] = []
+    sources: List[str] = []
+    longest_start = longest_end = -1
+    for start, minus_length, _, ticker in sorted(found):
+        end = start - minus_length
+        if end <= longest_end and (start, end) != (longest_start, longest_end):
+            continue  # inside a longer name
+        longest_start, longest_end = start, end
+        if ticker in subjects or ticker in sources:
+            continue
+        quoted = ticker in US_ANALYST_TICKERS and (
+            _US_SOURCE_AFTER_RE.search(text[end:]) or _US_SOURCE_BEFORE_RE.search(text[:start])
+        )
+        (sources if quoted else subjects).append(ticker)
+    return subjects, sources
 
 
 def _match_ticker_us(
@@ -316,16 +384,64 @@ def _match_ticker_us(
     tickers: List[str],
     names_by_ticker: Optional[dict] = None,
 ) -> str:
-    """First tracked US stock named in the headline, else in the description, else MARKET.
+    """First tracked US stock the headline is about, else the description, else MARKET.
 
-    A bank whose analysts are often quoted counts only when no other tracked stock is named beside it.
+    A bank quoted as the source counts only when nothing else is named and the story is not a rating or a target.
     """
     names = names_by_ticker if names_by_ticker is not None else {}
-    return (
-        _us_match_in_text(headline or "", tickers, names)
-        or _us_match_in_text(description or "", tickers, names)
-        or "MARKET"
-    )
+    subjects, sources = _us_named(headline or "", tickers, names)
+    if subjects:
+        return subjects[0]
+    in_text, text_sources = _us_named(description or "", tickers, names)
+    if in_text and not (sources and in_text[0] in sources):
+        return in_text[0]
+    quoted = sources or text_sources
+    return quoted[0] if quoted and not _US_RATING_RE.search(headline or "") else "MARKET"
+
+
+_US_COMMON_FIRST_WORDS = frozenset({
+    "Advanced", "Automatic", "Best", "Capital", "Comfort", "Digital", "Franklin", "Host", "Illinois", "Public", "Quest",
+    "Texas", "Universal", "West", "Western",
+})
+
+
+@functools.lru_cache(maxsize=None)
+def _us_bare_ticker_pattern(ticker: str) -> "re.Pattern[str]":
+    return re.compile(rf"(?<![A-Za-z0-9$.&]){re.escape(ticker)}(?![A-Za-z0-9&])")
+
+
+def _us_result_fits(headline: str, group: List[str], names_by_ticker: dict) -> bool:
+    """Whether a search result's headline names the company searched for (one or more share classes).
+
+    A search also returns stories about others, and a story shown under the wrong company is worse than none.
+    """
+    text = headline.replace("\u2019", "'")
+    short_name = us_company_name(names_by_ticker.get(group[0]))
+    first_word = short_name.split()[0] if short_name else ""
+    # Only these can be mistaken for it; looking for all 503 in every headline would take minutes a day.
+    alike = [t for t, name in names_by_ticker.items() if us_company_name(name).startswith(first_word)] if first_word else group
+    pool = alike if US_ANALYST_TICKERS.isdisjoint(group) else list(names_by_ticker)
+    subjects, sources = _us_named(text, pool, names_by_ticker)
+    if any(ticker in subjects for ticker in group):
+        return True
+    if any(ticker in sources for ticker in group):
+        return not subjects and not _US_RATING_RE.search(text)
+    if US_AMBIGUOUS_NAME_TICKERS.isdisjoint(group):
+        # The search was for this company, so its bare ticker means it here ("AMD vs. Nvidia"), unless it is a short word.
+        if any(len(t) >= 3 and _us_bare_ticker_pattern(t).search(text) for t in group):
+            return True
+        # So does its first word beside a company word ("Cadence stock"), if no other company starts with it.
+        if len(first_word) < 4 or first_word in _US_COMMON_FIRST_WORDS or not set(alike) <= set(group):
+            return False
+        short_name = first_word
+    name = _us_name_pattern(short_name)
+    for m in name.finditer(text) if name else ():
+        if US_LOOSE_NAME_TICKERS.isdisjoint(group):
+            if _US_COMPANY_NEXT_RE.search(text[m.end():]) and not _US_OTHER_NAME_BEFORE_RE.search(text[:m.start()]):
+                return True
+        elif _US_COMPANY_WORD_RE.search(text[:m.start()] + " " + text[m.end():]):
+            return True
+    return False
 
 
 def fetch_rss_news(tickers: List[str], names_by_ticker: Optional[dict] = None) -> List[dict]:
@@ -348,6 +464,8 @@ def fetch_rss_news(tickers: List[str], names_by_ticker: Optional[dict] = None) -
                 pub = item.findtext("pubDate") or item.findtext("published") or ""
                 if not title:
                     continue
+                if is_us and _parse_dt(pub) is None:
+                    continue  # undated: a made-up time would store it again on every run
                 published_at, published_at_local = _stamp_times(pub)
                 if is_us:
                     ticker = _match_ticker_us(title, desc, tickers, names_map)
@@ -396,7 +514,10 @@ def parse_google_news_rss(xml_bytes: bytes, ticker: str) -> List[dict]:
         if not title:
             continue
         publisher = (item.findtext("source") or "").strip()
-        published_at, published_at_local = _stamp_times(item.findtext("pubDate") or "")
+        pub = item.findtext("pubDate") or ""
+        if settings.MARKET == "US" and _parse_dt(pub) is None:
+            continue
+        published_at, published_at_local = _stamp_times(pub)
         articles.append({
             "ticker": ticker.upper(),
             "headline": title,
@@ -461,7 +582,12 @@ def fetch_google_news(
             with urlopen(req, timeout=15) as resp:
                 xml_bytes = resp.read()
                 for member in group:
-                    articles.extend(parse_google_news_rss(xml_bytes, member))
+                    rows = parse_google_news_rss(xml_bytes, member)
+                    if is_us:
+                        # The title ends with the publisher, which can be a company too ("... - Nasdaq").
+                        rows = [row for row in rows if _us_result_fits(
+                            row["headline"].removesuffix(f" - {row['source'].removeprefix('GoogleNews:')}"), group, names_map)]
+                    articles.extend(rows)
         except HTTPError as e:
             if e.code == 429:
                 blocked += 1
@@ -536,6 +662,8 @@ def _parse_yfinance_news_items(ticker: str, news_items: list) -> List[dict]:
         canonical = content_dict.get("canonicalUrl") or item.get("link") or {}
         link = canonical.get("url", "") if isinstance(canonical, dict) else (canonical or "")
         pub_time = content_dict.get("pubDate") or item.get("providerPublishTime") or ""
+        if settings.MARKET == "US" and _parse_dt(pub_time) is None:
+            continue
         published_at, published_at_local = _stamp_times(pub_time)
         summary = content_dict.get("summary") or item.get("summary") or title
         if title:
@@ -616,7 +744,12 @@ def _ingest_news(names: List[str], rid: str, google_news_rss: bool, lookback_day
 
     df = pd.DataFrame(all_articles)
     df["url"] = df["url"].fillna("").astype(str)
-    df = df.drop_duplicates(subset=["ticker", "headline", "url"])
+    if settings.MARKET == "US":
+        # Two stories without a link can share a headline ("Company reports results"): their dates tell them apart.
+        no_url = df["url"].eq("")
+        df = pd.concat([df[~no_url].drop_duplicates(["ticker", "headline", "url"]), df[no_url].drop_duplicates(NO_URL_KEYS)])
+    else:
+        df = df.drop_duplicates(subset=["ticker", "headline", "url"])
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     article_sources = df["source"].tolist()
     df = attach_meta(df, source="rss+yfinance", run_id=rid, ingested_at=now_iso)
