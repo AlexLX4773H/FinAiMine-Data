@@ -474,8 +474,8 @@ def test_pipeline_continues_when_intraday_fails(env, monkeypatch, caplog):
     ran = []
     for name in (
         "run_ingest_prices", "run_ingest_bhavcopy", "run_ingest_news", "run_ingest_fundamentals",
-        "run_ingest_mutual_funds", "run_ingest_instruments", "run_ingest_logos",
-        "run_silver_pipeline", "run_gold_pipeline", "run_score_predictions", "run_qa",
+        "run_ingest_nse_filings", "run_ingest_mutual_funds", "run_ingest_instruments", "run_ingest_logos",
+        "run_ingest_fx_rates", "run_silver_pipeline", "run_gold_pipeline", "run_score_predictions", "run_qa",
     ):
         monkeypatch.setattr(run_pipeline, name, lambda name=name, **kw: ran.append(name))
 
