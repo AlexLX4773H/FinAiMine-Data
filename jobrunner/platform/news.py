@@ -12,6 +12,7 @@ import json
 import sqlite3
 import tempfile
 import threading
+from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -93,6 +94,11 @@ def _article(url: str, when: pd.Timestamp, source: object, headline: object, con
 
 @dataclass(frozen=True)
 class ArticleIndex:
+    """The numbers and codes every news query needs, newest article first. No text is kept in memory.
+
+    ``links`` pairs an article's position with a position in ``symbols``. ``urls`` is a temporary file.
+    """
+
     tables: Warehouse
     symbols: tuple[str, ...]
     sources: dict[str, int]
@@ -101,7 +107,8 @@ class ArticleIndex:
     urls: BinaryIO
     lock: threading.Lock
 
-    def page(self, positions, symbol_of):
+    def page(self, positions: np.ndarray, symbol_of: dict[str, str]) -> list[Article]:
+        """The articles at these positions, with their text, read from the version the index was built from."""
         if not len(positions):
             return []
         urls = []
@@ -109,7 +116,10 @@ class ArticleIndex:
             for row in self.facts[positions]:
                 self.urls.seek(int(row["offset"]))
                 urls.append(self.urls.read(int(row["length"])).decode())
-        frame = self.tables.rows(NEWS_SOURCE, _COLUMNS, [("url", "in", urls)])
+        # The table has a folder per ticker, so naming the page's tickers leaves the others unopened.
+        linked = {self.symbols[i] for i in np.unique(self.links[np.isin(self.links[:, 0], positions), 1])}
+        tickers = sorted(ticker for ticker, symbol in symbol_of.items() if symbol in linked)
+        frame = self.tables.rows(NEWS_SOURCE, _COLUMNS, [("ticker", "in", tickers), ("url", "in", urls)])
         valid = _valid(frame, symbol_of).sort_values("ticker", kind="stable")
         symbols = {u: set() for u in urls}
         for url, ticker in zip(valid.url, valid.ticker):
@@ -118,7 +128,8 @@ class ArticleIndex:
         return [_article(*r, tuple(sorted(symbols[r.url]))) for r in first[list(_FIELDS)].itertuples(index=False)]
 
 
-def _valid(frame, symbol_of):
+def _valid(frame: pd.DataFrame, symbol_of: dict[str, str]) -> pd.DataFrame:
+    """The tracked rows with a URL and a sane time, which is added as ``when``."""
     tracked = frame.ticker.isin(symbol_of)
     frame = frame[tracked & frame.url.map(lambda u: isinstance(u, str) and bool(u.strip()))]
     parsed = pd.to_datetime(frame.published_at_ist, utc=True, errors="coerce", format="ISO8601")
@@ -126,7 +137,8 @@ def _valid(frame, symbol_of):
     return frame[sane].assign(when=parsed[sane].dt.tz_convert(IST).dt.floor("s"))
 
 
-def _metadata(tables, symbol_of, sources):
+def _metadata(tables: Warehouse, symbol_of: dict[str, str], sources: dict[str, int]) -> Iterator[tuple]:
+    """One row per valid table row for the sort, without its text. Fills ``sources`` with a code per source."""
     projection = ("ticker", "url", "published_at_ist", "source", "sentiment_label")
     labels = {label: i for i, label in enumerate(LABELS)}
     ranks = {t: i for i, t in enumerate(sorted(symbol_of))}
@@ -138,7 +150,7 @@ def _metadata(tables, symbol_of, sources):
                    sources.setdefault(source, len(sources)), labels.get(_label(r.sentiment_label), 3))
 
 
-def _build_articles(tables, symbol_of):
+def _build_articles(tables: Warehouse, symbol_of: dict[str, str]) -> ArticleIndex:
     # External sort groups exact URLs across fragments. Only the URL lookup file
     # survives the build, closed automatically with the last reference to this version.
     symbols = tuple(sorted(set(symbol_of.values())))
@@ -218,7 +230,7 @@ def decode_cursor(cursor: str) -> tuple[int, str]:
 # ---- the query -------------------------------------------------------------------------
 
 
-def _counts(labels):
+def _counts(labels: np.ndarray) -> dict[str, int]:
     return {label: int(labels[i]) for i, label in enumerate(LABELS)}
 
 

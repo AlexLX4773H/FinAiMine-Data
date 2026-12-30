@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 from deltalake import DeltaTable
-from pyarrow.dataset import Dataset, Expression, ParquetFragmentScanOptions, Scanner, field
+from pyarrow.dataset import Dataset, Expression, ParquetFileFragment, ParquetFragmentScanOptions, Scanner, field
 from pyarrow.fs import LocalFileSystem, SubTreeFileSystem
 from pyarrow.parquet import ParquetFile, filters_to_expression
 
@@ -157,6 +157,7 @@ class Warehouse:
         self.recheck_s = recheck_s
         self._clock = clock
         self._pinned = False
+        self._datasets: dict[str, Dataset] = {}  # of a pinned view, whose files can't change
         self._cache: dict[str, _Cached] = {}
         self._memos: dict[Hashable, _Memo] = {}
         self._lock = threading.Lock()
@@ -173,9 +174,20 @@ class Warehouse:
     def _dataset(self, key: str, table: DeltaTable) -> Dataset:
         # Use native local streams for bounded reads without crossing the Python
         # filesystem bridge on every buffer refill. Delta still selects fragments.
-        root = self.root / (self.market.db_prefix + TABLES[key])
-        fs = SubTreeFileSystem(root.resolve().as_posix(), LocalFileSystem())
-        return table.to_pyarrow_dataset(filesystem=fs)
+        dataset = self._datasets.get(key)
+        if dataset is None:
+            root = self.root / (self.market.db_prefix + TABLES[key])
+            fs = SubTreeFileSystem(root.resolve().as_posix(), LocalFileSystem())
+            dataset = table.to_pyarrow_dataset(filesystem=fs)
+            if self._pinned:  # listing a table of many files takes longer than reading a page of it
+                self._datasets[key] = dataset
+        return dataset
+
+    @staticmethod
+    def _fragments(dataset: Dataset, predicate: Expression | None = None) -> Iterator[ParquetFileFragment]:
+        """The files that can hold matching rows. Copies, so a kept dataset never collects the metadata of files read."""
+        for fragment in dataset.get_fragments(filter=predicate):
+            yield dataset.format.make_fragment(fragment.path, fragment.filesystem, fragment.partition_expression)
 
     def rows(self, key: str, columns: tuple[str, ...], filters: list[tuple] | Expression) -> pd.DataFrame:
         """Project matching rows of this version. Predicates use Arrow's typed DNF format."""
@@ -190,7 +202,7 @@ class Warehouse:
         # Decode a single row group at a time. Parallel column decoding
         # speeds up the wide guess history without prefetching whole files.
         pieces = []
-        for fragment in dataset.get_fragments(filter=predicate):
+        for fragment in self._fragments(dataset, predicate):
             for group in fragment.split_by_row_group():
                 scanner = group.scanner(schema=dataset.schema, columns=projection, filter=predicate,
                                         batch_size=16384, fragment_scan_options=_STREAM,
@@ -215,7 +227,7 @@ class Warehouse:
         if not set(required).issubset(dataset.schema.names):
             return
         projection = [c for c in columns if c in dataset.schema.names]
-        for fragment in dataset.get_fragments():
+        for fragment in self._fragments(dataset):
             # Dataset scanners may decode a whole row group ahead of the
             # consumer. Stream each Delta-selected file directly when its
             # physical schema matches. Let Arrow restore partition columns

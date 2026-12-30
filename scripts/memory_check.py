@@ -173,7 +173,8 @@ def generate(root, market, refresh=False, one_year=False):
             batches = year_batches(key, market, days, refresh)
             first = next(batches)
             reader = pa.RecordBatchReader.from_batches(first.schema, chain([first], batches))
-            write_deltalake(str(root / (market.db_prefix + TABLES[key])), reader, mode="overwrite")
+            write_deltalake(str(root / (market.db_prefix + TABLES[key])), reader, mode="overwrite",
+                            partition_by=["ticker"] if key == "silver_news" else None)
             continue
         if refresh and key != FEATURES:
             continue

@@ -897,7 +897,7 @@ def test_news_random_page_walks(tmp_path, monkeypatch):
                  headline=rng.choice([None, f"H &amp; {i}"]), content=rng.choice([None, str(i)]),
                  sentiment_compound=rng.choice([None, rng.random()])) for i in range(700)]
     path = str(tmp_path / TABLES["silver_news"])
-    write_deltalake(path, pa.Table.from_pylist(rows))
+    write_deltalake(path, pa.Table.from_pylist(rows), partition_by=["ticker"])  # as the ETL writes it
     wh = Warehouse(tmp_path)
     articles = _reference_articles(wh.table("silver_news"), {t: t for t in "ABC"})
     reads = []
@@ -918,7 +918,8 @@ def test_news_random_page_walks(tmp_path, monkeypatch):
             reads.clear()
             expected = _reference_news(articles, **params)
             assert news.query_news(wh, uni, **params) == expected
-            assert reads == ([[("url", "in", [a.url for a in expected.items])]] if expected.items else [])
+            tickers = sorted({s for a in expected.items for s in a.symbols})  # only their folders are opened
+            assert reads == ([[("ticker", "in", tickers), ("url", "in", [a.url for a in expected.items])]] if tickers else [])
             pages += 1
             if not expected.next_cursor:
                 break
