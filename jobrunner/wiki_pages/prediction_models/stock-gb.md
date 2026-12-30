@@ -12,8 +12,6 @@ For horizons shorter than `3M` (under 63 trading sessions: `1D`, `2D`, `1W`, `2W
 
 For `3M`, `6M`, and `1Y` (63 sessions or longer), it adds 9 quarterly shareholding inputs from `silver.shareholding`, making **29 inputs** in total. If `silver.shareholding` is missing or empty, those 9 columns stay blank (`NaN`) and `stock-gb` still runs using the remaining inputs.
 
-US stocks have no ownership history, so for them `stock-gb` uses the 20 shared inputs at every horizon.
-
 ### The nine shareholding inputs
 
 Shareholding filings report what percentage of a company is held by promoters (founders and controlling owners), domestic institutions (`DII`, such as mutual funds and insurers), and foreign institutions (`FII`).

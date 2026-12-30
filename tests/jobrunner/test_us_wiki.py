@@ -12,6 +12,7 @@ from config.markets import US
 from jobrunner import us_access, wiki
 from jobrunner.db import StepRow
 from jobrunner.us_access import UsRules
+from tests.jobrunner.us_world import spaced
 from workspace.catalog import workspace_paths
 
 FORBIDDEN_US_WORDS = re.compile(
@@ -162,10 +163,10 @@ def test_what_cannot_be_placed_counts_as_the_us(entry_id, market):
 
 def test_indian_and_shared_entries_name_nothing_of_the_us(client_as):
     entries, _ = _payload(client_as("writer"))
-    named = re.compile(r"(?<![a-z0-9])us_|\^GSPC|S&P 500|SEC EDGAR|New York", re.IGNORECASE)
+    named = re.compile(r"(?<![a-z0-9])us_|\^GSPC|S&P 500|SEC EDGAR|New York|(?-i:\bUS\b(?! dollar))", re.IGNORECASE)
     for entry in entries:
         if entry["market"] != "us":
-            found = named.search(json.dumps(entry))
+            found = named.search(spaced(json.dumps(entry)))
             assert found is None, f"{entry['id']} names {found[0]!r}"
 
 

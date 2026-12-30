@@ -325,6 +325,12 @@ def workspace(world, monkeypatch, tmp_path):
     return world
 
 
+def spaced(text: str) -> str:
+    """`text` with the line breaks and tabs that JSON writes as \\n, \\r and \\t turned into spaces, so that a word
+    after one is still found as a word of its own."""
+    return re.sub(r"\\[nrt]", lambda escape: f"{escape[0]} ", text)
+
+
 def words_in(response, typed: str = "") -> set[str]:
     """The US words anywhere in an answer: its body as a person reads it, a zip's files, and its headers.
 
@@ -336,4 +342,4 @@ def words_in(response, typed: str = "") -> set[str]:
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
             text = "\n".join(name + archive.read(name).decode() for name in archive.namelist())
     text += "\n".join(f"{k}: {unquote(v)}" for k, v in response.headers.items() if k.lower() != "set-cookie")
-    return set(US_WORDS.findall(text))
+    return set(US_WORDS.findall(spaced(text)))
