@@ -229,6 +229,18 @@ BRONZE_DDLS = (
             ("price_to_book", "DOUBLE"),
         ),
     ),
+    TableDDL(
+        key="bronze_fx_rates",
+        columns=(
+            ("rate_date", "STRING"),
+            ("base", "STRING"),
+            ("quote", "STRING"),
+            ("rate", "DOUBLE"),
+            ("source", "STRING"),
+            ("_run_id", "STRING"),
+            ("_ingested_at", "STRING"),
+        ),
+    ),
 )
 
 

@@ -209,6 +209,18 @@ SILVER_DDLS = (
             ("_ingested_at", "STRING"),
         ),
     ),
+    TableDDL(
+        key="silver_fx_rates",
+        columns=(
+            ("rate_date", "STRING"),
+            ("base", "STRING"),
+            ("quote", "STRING"),
+            ("rate", "DOUBLE"),
+            ("source", "STRING"),
+            ("_run_id", "STRING"),
+            ("_ingested_at", "STRING"),
+        ),
+    ),
 )
 
 

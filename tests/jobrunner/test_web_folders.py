@@ -50,7 +50,7 @@ def test_run_from_pipelines_page_returns_pipeline_table(logged_in):
 
 def test_tables_page_groups_tables_by_layer(logged_in):
     page = logged_in.get("/tables").text
-    for layer, count in (("bronze", 10), ("silver", 9), ("gold", 7), ("backup", 26)):
+    for layer, count in (("bronze", 11), ("silver", 10), ("gold", 7), ("backup", 28)):
         assert f'data-folder="tables:{layer}"' in page and f"{count} tables" in page
 
 

@@ -202,6 +202,20 @@ TABLE_DOCS = {
         "Provides sector/macro classification for sector-gb and issued shares and face value for stock fundamentals. Note: sector-gb applies today's sector classification across history when older snapshots do not exist.",
         ("table:bronze_company_profile",), "ingest_nse_filings",
     ),
+    "bronze_fx_rates": (
+        "Daily USD/INR exchange rate observations from Yahoo Finance",
+        "Stores one USD/INR close per finished day (rate_date before today in Europe/London) keyed by (rate_date, base, quote). "
+        "Invalid rates (null, non-finite, or outside 20 to 300) are dropped and logged, never zero-filled. "
+        "USD/INR is stored once per finished day; INR/USD is one divided by it.",
+        ("source:yahoo_finance",), "ingest_fx_rates",
+    ),
+    "silver_fx_rates": (
+        "Daily USD/INR exchange rates for currency conversion",
+        "Mirrors valid finished USD/INR closes from bronze.fx_rates keyed by (rate_date, base, quote) with no transform step. "
+        "If Silver lacks rows Bronze already has, the next run fills them. "
+        "USD/INR is stored once per finished day; INR/USD is one divided by it.",
+        ("table:bronze_fx_rates",), "ingest_fx_rates",
+    ),
     "silver_fund_nav_cache": (
         "On-demand mutual fund NAV cache for the Funds Calculator",
         "Independent of tracked funds and scheduled ingestion. Stores public AMFI scheme NAVs fetched from mfapi.in with bounded timeouts and rate limits; never stores user amounts or account IDs. Written by the web app when someone uses the calculator, not by a job.",

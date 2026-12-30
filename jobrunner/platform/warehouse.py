@@ -31,6 +31,7 @@ TABLES: dict[str, str] = {
     "silver_financial_results": "silver/financial_results",
     "silver_company_profile": "silver/company_profile",
     "silver_fund_nav_cache": "silver/fund_nav_cache",
+    "silver_fx_rates": "silver/fx_rates",
     "bronze_instruments": "bronze/instruments",
 }
 
@@ -87,6 +88,7 @@ COLUMNS: dict[str, tuple[str, ...]] = {
         "issued_shares", "face_value", "market_cap",
     ),
     "silver_fund_nav_cache": ("scheme_code", "date", "nav", "source", "fetched_at", "_ingested_at"),
+    "silver_fx_rates": ("rate_date", "base", "quote", "rate"),
     "bronze_instruments": ("source", "code", "kind", "symbol", "name", "isin", "isin_alt", "_ingested_at"),
 }
 
