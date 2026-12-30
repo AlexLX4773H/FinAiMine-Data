@@ -142,6 +142,10 @@ The dashboard loads every prediction guess, every outcome and every news article
 
 **Interfaces:** `us_profile.run_ingest_us_profile(tickers=None, run_id=None) -> pd.DataFrame` writes `company_profile` and `shareholding`, Bronze and Silver. Existing `run_ingest_*` signatures don't change.
 
+**Split (30 Dec 2026):** 6a is everything except prices and can be built before Task 5; 6b is `etl/ingest_prices.py` (batches of 50, partial failures) and comes after Task 5, which edits the same file.
+
+**Found in real answers (30 Dec 2026):** Yahoo gives `BRK-B` a price-to-book of 0.0011 (book value of an A share), and `CCEP` a book value in EUR beside a price in USD: both are stored as missing. Share counts come from `impliedSharesOutstanding`, because `sharesOutstanding` leaves out the other classes. Institutions can hold more than 100% (`NWSA` 107.8%); it is stored as reported. The four feeds are Yahoo (S&P 500), CNBC top news, CNBC finance and MarketWatch top stories; Yahoo's `/news/rssindex` is gone and MarketWatch's other feeds stopped in 2025. FMP and NewsAPI keys are not used for the US: their free limits are far below 503 calls a day.
+
 - [ ] **Step 1: Failing tests** with recorded responses, no network. `BRK-B` keeps its dash; prices go in batches of 50 and a failed batch leaves its tickers' run state unchanged while the others are saved; US accounts in USD are not converted, and accounts in EUR are converted to USD; Nasdaq's two files give rows with `isin` null, and test issues are dropped; US news uses the four US feeds and `gl=US`; ambiguous one- and two-letter tickers (`A`, `IT`, `ON`) match only by company name; a second run on one day adds no second ownership row.
 - [ ] **Step 2:** They fail.
 - [ ] **Step 3: Implement.** `TARGET_CURRENCY` comes from the profile. Fundamentals and profiles share one `info` call per stock, four at a time. Logos match Wikidata by SEC number, then fall back to India's later steps.
