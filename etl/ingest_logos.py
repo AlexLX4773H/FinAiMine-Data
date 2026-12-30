@@ -30,10 +30,11 @@ import pandas as pd
 import requests
 import yfinance as yf
 
-from config import store
+from config import settings, store
 from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import read_delta_table, upsert_delta_table
 from etl import run_state
+from etl.ingest_news import us_company_name
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -122,6 +123,14 @@ _IDENTIFIER_QUERY = """SELECT ?key ?kind ?item ?logo ?page WHERE {
   UNION
   { VALUES ?key { %(symbols)s } ?item p:P414 ?listing . ?listing ps:P414 wd:Q638740 ; pq:P249 ?key .
     FILTER NOT EXISTS { ?listing pq:P582 ?ended } BIND("symbol" AS ?kind) }
+  OPTIONAL { ?item wdt:P154 ?logo }
+  OPTIONAL { ?page schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> }
+}"""
+
+_US_CIK_QUERY = """SELECT ?key ?kind ?item ?logo ?page WHERE {
+  VALUES ?key { %(ciks)s }
+  ?item wdt:P5531 ?key .
+  BIND("cik" AS ?kind)
   OPTIONAL { ?item wdt:P154 ?logo }
   OPTIONAL { ?page schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> }
 }"""
@@ -522,9 +531,55 @@ def website_icon(site_url: str) -> Optional[Tuple[str, str]]:
         return None
 
 
+def _pick_us_logo(logos: Sequence[str]) -> Optional[str]:
+    """Prefer a logo whose file name does not contain 'white' (white logos disappear on a white page)."""
+    if not logos:
+        return None
+    for name in logos:
+        if "white" not in name.lower():
+            return name
+    return logos[0]
+
+
+def companies_by_cik(ciks: Mapping[str, str]) -> Dict[str, dict]:
+    """ticker -> {item, logo, title} for US stocks Wikidata knows uniquely by 10-digit SEC CIK (P5531)."""
+    normalized = {t: str(c).strip().zfill(10) for t, c in ciks.items() if c and str(c).strip().isdigit()}
+    if not normalized:
+        return {}
+    found: Dict[str, Dict[str, dict]] = defaultdict(dict)
+    for batch in _chunks(list(dict.fromkeys(normalized.values()))):
+        query = _US_CIK_QUERY % {"ciks": _values(batch)}
+        for row in _get_json(SPARQL_URL, {"query": query})["results"]["bindings"]:
+            cell = {name: value["value"] for name, value in row.items()}
+            item = cell["item"].rsplit("/", 1)[-1]
+            company = found[cell["key"]].setdefault(item, {"item": item, "logos": [], "title": None})
+            if "logo" in cell:
+                logo_name = unquote(cell["logo"].rsplit("/", 1)[-1])
+                if logo_name not in company["logos"]:
+                    company["logos"].append(logo_name)
+            if "page" in cell:
+                company["title"] = _title(cell["page"])
+    out: Dict[str, dict] = {}
+    for ticker, cik in normalized.items():
+        matches = found.get(cik, {})
+        if len(matches) == 1:
+            entry = next(iter(matches.values()))
+            out[ticker] = {
+                "item": entry["item"],
+                "logo": _pick_us_logo(entry["logos"]),
+                "title": entry["title"],
+            }
+    return out
+
+
 def _name_candidates(name: str) -> List[str]:
     stripped = _LEGAL_SUFFIX.sub("", name).strip()
-    variants = [name, stripped, _LEADING_THE.sub("", name).strip(), _LEADING_THE.sub("", stripped).strip()]
+    variants = []
+    if settings.MARKET == "US":
+        short = us_company_name(name)
+        if short:
+            variants.append(short)
+    variants.extend([name, stripped, _LEADING_THE.sub("", name).strip(), _LEADING_THE.sub("", stripped).strip()])
     return [v for v in dict.fromkeys(variants) if v]
 
 
@@ -544,7 +599,8 @@ def companies_by_name(names: Mapping[str, str], website_for=None) -> Dict[str, d
 
 
 def find_logos(stocks: Mapping[str, dict]) -> Dict[str, dict]:
-    """ticker -> logo row fields. ``stocks`` maps a ticker to its ``isin``, ``symbol`` and legal ``name``."""
+    """ticker -> logo row fields. ``stocks`` maps a ticker to its identifiers and legal ``name``."""
+    is_us = settings.MARKET == "US"
     yahoo_cache: Dict[str, Optional[str]] = {}
 
     def get_yahoo_site(ticker: str) -> Optional[str]:
@@ -552,9 +608,12 @@ def find_logos(stocks: Mapping[str, dict]) -> Dict[str, dict]:
             yahoo_cache[ticker] = yahoo_website(ticker)
         return yahoo_cache[ticker]
 
-    companies = companies_by_identifier(
-        {t: s["isin"] for t, s in stocks.items() if s.get("isin")},
-        {t: s["symbol"] for t, s in stocks.items() if s.get("symbol")})
+    if is_us:
+        companies = companies_by_cik({t: s["cik"] for t, s in stocks.items() if s.get("cik")})
+    else:
+        companies = companies_by_identifier(
+            {t: s["isin"] for t, s in stocks.items() if s.get("isin")},
+            {t: s["symbol"] for t, s in stocks.items() if s.get("symbol")})
     companies.update(companies_by_name(
         {t: s.get("name", "") for t, s in stocks.items() if t not in companies},
         website_for=get_yahoo_site))
@@ -599,7 +658,7 @@ def find_logos(stocks: Mapping[str, dict]) -> Dict[str, dict]:
     for ticker, info in stocks.items():
         if out[ticker]["logo_url"]:
             continue
-        site = fund_house_site(info.get("name")) or get_yahoo_site(ticker)
+        site = get_yahoo_site(ticker) if is_us else (fund_house_site(info.get("name")) or get_yahoo_site(ticker))
         if not site:
             continue
         key = site.strip()
@@ -644,6 +703,32 @@ def _identities(tickers: Sequence[str], instruments: pd.DataFrame) -> Dict[str, 
     return out
 
 
+def _identities_us(
+    tickers: Sequence[str],
+    stocks_by_ticker: Mapping[str, object],
+    instruments: pd.DataFrame,
+) -> Dict[str, dict]:
+    instr_names: Dict[str, str] = {}
+    if not instruments.empty and "symbol" in instruments.columns and "name" in instruments.columns:
+        for row in instruments.to_dict("records"):
+            sym = str(row.get("symbol") or "").upper()
+            nm = row.get("name")
+            if sym and nm and sym not in instr_names:
+                instr_names[sym] = str(nm)
+    out = {}
+    for ticker in tickers:
+        entry = stocks_by_ticker.get(ticker)
+        cik = getattr(entry, "cik", None)
+        name = getattr(entry, "name", None) or instr_names.get(ticker.upper()) or ""
+        out[ticker] = {
+            "cik": str(cik).strip().zfill(10) if cik else None,
+            "symbol": ticker,
+            "isin": None,
+            "name": name,
+        }
+    return out
+
+
 def run_ingest_logos(run_id: Optional[str] = None) -> pd.DataFrame:
     if not store.load("ingestion").sources.logos.enabled:
         logger.info("Company logos are switched off in ingestion.json; skipping.")
@@ -659,7 +744,12 @@ def run_ingest_logos(run_id: Optional[str] = None) -> pd.DataFrame:
                 for t, url in given.items()}
         if due:
             try:
-                rows.update(find_logos(_identities(due, read_delta_table(TABLE_PATHS["bronze_instruments"]))))
+                instruments = read_delta_table(TABLE_PATHS["bronze_instruments"])
+                if settings.MARKET == "US":
+                    identities = _identities_us(due, {s.ticker: s for s in stocks}, instruments)
+                else:
+                    identities = _identities(due, instruments)
+                rows.update(find_logos(identities))
             except (requests.RequestException, Throttled, ValueError, KeyError) as e:
                 # Links already stored stay as they are, and the same stocks are due again on the next run.
                 logger.warning("Logo lookup failed (%s: %s); keeping the links already stored.",

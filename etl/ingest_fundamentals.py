@@ -13,10 +13,10 @@ import pandas as pd
 import requests
 import yfinance as yf
 
-from config import store
+from config import settings, store
 from config.settings import FMP_KEY, TABLE_PATHS, equity_tickers, new_run_id
 from config.spark_config import upsert_delta_table
-from etl import run_state
+from etl import run_state, us_profile
 from etl.meta import attach_meta
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -36,7 +36,8 @@ def _fnum(value):
 
 
 FMP_INCOME_URL = "https://financialmodelingprep.com/stable/income-statement"
-TARGET_CURRENCY = "INR"
+TARGET_CURRENCY = settings.CURRENCY
+US_MIN_PB_RATIO = 0.02
 FX_WINDOW_DAYS = 365
 # FX trades ~5 days/week (~260 closes/year); 200 covers ~77% of the year and rejects sparse/broken series.
 MIN_FX_DAYS = 200
@@ -152,8 +153,8 @@ def fetch_fx_rate_avg(
                 else:
                     rate = mean_rate
                     logger.info(
-                        "FX rate %s: average %.4f INR over %d daily closes (%s..%s)",
-                        pair, rate, len(closes), start_date, end_date,
+                        "FX rate %s: average %.4f %s over %d daily closes (%s..%s)",
+                        pair, rate, TARGET_CURRENCY, len(closes), start_date, end_date,
                     )
     except Exception as e:
         _warn_currency_once(
@@ -252,83 +253,120 @@ def fetch_fmp_fundamentals(
         return []
 
 
+def _fundamentals_from_info(
+    ticker: str,
+    info: dict,
+    *,
+    fx_cache: Optional[Dict[Tuple[str, datetime.date], Optional[float]]] = None,
+    warned_currencies: Optional[Set[str]] = None,
+    as_of: Optional[datetime.date] = None,
+    is_us: bool = False,
+) -> Tuple[List[dict], bool]:
+    """Convert one Yahoo ``info`` dict to fundamental rows. Returns ``(rows, pb_cleared)``."""
+    cache = fx_cache if fx_cache is not None else {}
+    warned = warned_currencies if warned_currencies is not None else set()
+    revenue = _fnum(info.get("totalRevenue"))
+    net_income = _fnum(info.get("netIncomeToCommon"))
+    raw_fin_ccy = info.get("financialCurrency")
+    raw_quote_ccy = info.get("currency")
+    has_accounts = revenue is not None or net_income is not None
+    if has_accounts:
+        if _is_blank_currency(raw_fin_ccy):
+            # yfinance occasionally omits financialCurrency on domestic listings whose quote
+            # currency matches TARGET_CURRENCY. Only assume accounts are TARGET_CURRENCY when
+            # info["currency"] matches too.
+            if isinstance(raw_quote_ccy, str) and raw_quote_ccy.strip() == TARGET_CURRENCY:
+                accounts_ccy = TARGET_CURRENCY
+            else:
+                accounts_ccy = None
+                _warn_currency_once(
+                    warned,
+                    f"missing:{raw_quote_ccy!r}",
+                    "Missing financialCurrency for %s (currency=%r); storing null revenue and net_income",
+                    ticker, raw_quote_ccy,
+                )
+        else:
+            accounts_ccy = _parse_currency_code(raw_fin_ccy)
+            if accounts_ccy is None:
+                _warn_currency_once(
+                    warned,
+                    f"invalid:{raw_fin_ccy!r}",
+                    "Unsupported financialCurrency %r for %s; storing null revenue and net_income",
+                    raw_fin_ccy, ticker,
+                )
+
+        if accounts_ccy is None:
+            revenue = None
+            net_income = None
+        elif accounts_ccy != TARGET_CURRENCY:
+            end_date = as_of or datetime.datetime.now(datetime.timezone.utc).date()
+            rate = fetch_fx_rate_avg(
+                accounts_ccy, end_date, fx_cache=cache, warned_currencies=warned
+            )
+            if rate is None:
+                revenue = None
+                net_income = None
+            else:
+                if revenue is not None:
+                    revenue *= rate
+                if net_income is not None:
+                    net_income *= rate
+
+    pb_ratio = _fnum(info.get("priceToBook"))
+    pb_cleared = False
+    if is_us and pb_ratio is not None:
+        fin_code = _parse_currency_code(raw_fin_ccy) if not _is_blank_currency(raw_fin_ccy) else None
+        quote_code = _parse_currency_code(raw_quote_ccy) if not _is_blank_currency(raw_quote_ccy) else None
+        # BRK-B reports A-share book value (pb ~ 0.0011); CCEP reports EUR book value beside USD price.
+        if pb_ratio < US_MIN_PB_RATIO or (fin_code and quote_code and fin_code != quote_code):
+            pb_ratio = None
+            pb_cleared = True
+
+    others = {
+        "eps": _fnum(info.get("trailingEps")),
+        "pe_ratio": _fnum(info.get("trailingPE")),
+        "market_cap": _fnum(info.get("marketCap")),
+        "debt_to_equity": _fnum(info.get("debtToEquity")),
+        "pb_ratio": pb_ratio,
+        "dividend_yield": _fnum(info.get("dividendYield")),
+    }
+    if not has_accounts and all(v is None for v in others.values()):
+        # An empty answer is a failed lookup: storing it would wipe the figures loaded before.
+        logger.warning("yfinance returned no fundamentals for %s; keeping the stored figures", ticker)
+        return [], pb_cleared
+    return [{
+        "ticker": ticker.upper(), "period": "TTM", "revenue": revenue, "net_income": net_income, **others,
+    }], pb_cleared
+
+
 def fetch_yfinance_fundamentals(
     ticker: str,
     fx_cache: Optional[Dict[Tuple[str, datetime.date], Optional[float]]] = None,
     warned_currencies: Optional[Set[str]] = None,
     as_of: Optional[datetime.date] = None,
 ) -> List[dict]:
-    cache = fx_cache if fx_cache is not None else {}
-    warned = warned_currencies if warned_currencies is not None else set()
     try:
         info = yf.Ticker(ticker).info or {}
-        revenue = _fnum(info.get("totalRevenue"))
-        net_income = _fnum(info.get("netIncomeToCommon"))
-        has_accounts = revenue is not None or net_income is not None
-        if has_accounts:
-            raw_fin_ccy = info.get("financialCurrency")
-            if _is_blank_currency(raw_fin_ccy):
-                # yfinance occasionally omits financialCurrency on domestic listings whose quote
-                # currency is INR. Only assume accounts are INR when info["currency"] is INR too.
-                raw_quote_ccy = info.get("currency")
-                if isinstance(raw_quote_ccy, str) and raw_quote_ccy.strip() == TARGET_CURRENCY:
-                    accounts_ccy = TARGET_CURRENCY
-                else:
-                    accounts_ccy = None
-                    _warn_currency_once(
-                        warned,
-                        f"missing:{raw_quote_ccy!r}",
-                        "Missing financialCurrency for %s (currency=%r); storing null revenue and net_income",
-                        ticker, raw_quote_ccy,
-                    )
-            else:
-                accounts_ccy = _parse_currency_code(raw_fin_ccy)
-                if accounts_ccy is None:
-                    _warn_currency_once(
-                        warned,
-                        f"invalid:{raw_fin_ccy!r}",
-                        "Unsupported financialCurrency %r for %s; storing null revenue and net_income",
-                        raw_fin_ccy, ticker,
-                    )
-
-            if accounts_ccy is None:
-                revenue = None
-                net_income = None
-            elif accounts_ccy != TARGET_CURRENCY:
-                end_date = as_of or datetime.datetime.now(datetime.timezone.utc).date()
-                rate = fetch_fx_rate_avg(
-                    accounts_ccy, end_date, fx_cache=cache, warned_currencies=warned
-                )
-                if rate is None:
-                    revenue = None
-                    net_income = None
-                else:
-                    if revenue is not None:
-                        revenue *= rate
-                    if net_income is not None:
-                        net_income *= rate
-
-        others = {
-            "eps": _fnum(info.get("trailingEps")),
-            "pe_ratio": _fnum(info.get("trailingPE")),
-            "market_cap": _fnum(info.get("marketCap")),
-            "debt_to_equity": _fnum(info.get("debtToEquity")),
-            "pb_ratio": _fnum(info.get("priceToBook")),
-            "dividend_yield": _fnum(info.get("dividendYield")),
-        }
-        if not has_accounts and all(v is None for v in others.values()):
-            # An empty answer is a failed lookup: storing it would wipe the figures loaded before.
-            logger.warning("yfinance returned no fundamentals for %s; keeping the stored figures", ticker)
-            return []
-        return [{
-            "ticker": ticker.upper(), "period": "TTM", "revenue": revenue, "net_income": net_income, **others,
-        }]
+        rows, _ = _fundamentals_from_info(
+            ticker,
+            info,
+            fx_cache=fx_cache,
+            warned_currencies=warned_currencies,
+            as_of=as_of,
+            is_us=settings.MARKET == "US",
+        )
+        return rows
     except Exception as e:
         logger.warning("yfinance fundamentals failed for %s: %s", ticker, e)
         return []
 
 
-def run_ingest_fundamentals(tickers: Optional[List[str]] = None, run_id: Optional[str] = None):
+def run_ingest_fundamentals(
+    tickers: Optional[List[str]] = None,
+    run_id: Optional[str] = None,
+    *,
+    now: Optional[datetime.datetime] = None,
+):
     if not store.load("ingestion").sources.fundamentals.enabled:
         logger.info("Fundamentals are switched off in ingestion.json; skipping.")
         return pd.DataFrame()
@@ -336,9 +374,75 @@ def run_ingest_fundamentals(tickers: Optional[List[str]] = None, run_id: Optiona
     rid = run_id or new_run_id()
     logger.info("Starting bronze fundamentals ingest for %d tickers.", len(names))
     with run_state.recording("fundamentals", rid) as rec:
-        df = _ingest_fundamentals(names, rid)
-        rec.rows = len(df)
+        if settings.MARKET == "US":
+            df, failed = _ingest_fundamentals_us(names, rid, now=now)
+            rec.rows = len(df)
+            rec.no_data = sorted(failed)
+        else:
+            df = _ingest_fundamentals(names, rid)
+            rec.rows = len(df)
     return df
+
+
+def _write_fundamentals(all_records: List[dict], rid: str, ingested_at: Optional[str] = None) -> pd.DataFrame:
+    if not all_records:
+        logger.warning("No fundamentals data fetched.")
+        return pd.DataFrame()
+
+    df = pd.DataFrame(all_records)
+    for col in _NUMERIC_COLS:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+    now_iso = ingested_at or datetime.datetime.now(datetime.timezone.utc).isoformat()
+    sources = df.pop("_source_name").tolist()
+    df = attach_meta(df, source="yfinance", run_id=rid, ingested_at=now_iso)
+    df["source"] = sources
+
+    upsert_delta_table(df, TABLE_PATHS["bronze_fundamentals"], key_cols=["ticker", "period", "source"], partition_by=["ticker"])
+    logger.info("Bronze fundamentals ingest complete (%d rows).", len(df))
+    return df
+
+
+def _ingest_fundamentals_us(
+    names: List[str],
+    rid: str,
+    *,
+    now: Optional[datetime.datetime] = None,
+) -> Tuple[pd.DataFrame, List[str]]:
+    ref = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=datetime.timezone.utc)
+    as_of = ref.astimezone(settings.MARKET_PROFILE.tz).date()
+    ingested_at = ref.astimezone(datetime.timezone.utc).isoformat()
+
+    # One info call per stock serves fundamentals, profile and ownership; FMP is not used for US.
+    infos, failed = us_profile.fetch_infos(names)
+    all_records: List[dict] = []
+    fx_cache: Dict[Tuple[str, datetime.date], Optional[float]] = {}
+    warned_currencies: Set[str] = set()
+    pb_cleared_count = 0
+
+    for ticker, info in infos.items():
+        records, pb_cleared = _fundamentals_from_info(
+            ticker,
+            info,
+            fx_cache=fx_cache,
+            warned_currencies=warned_currencies,
+            as_of=as_of,
+            is_us=True,
+        )
+        if pb_cleared:
+            pb_cleared_count += 1
+        for r in records:
+            r["_source_name"] = "yfinance"
+            all_records.append(r)
+
+    if pb_cleared_count:
+        logger.info("US fundamentals: cleared pb_ratio for %d tickers (below %.2f or currency mismatch).", pb_cleared_count, US_MIN_PB_RATIO)
+
+    df = _write_fundamentals(all_records, rid, ingested_at=ingested_at)
+    us_profile.store_profiles(infos, rid, now=ref)
+    return df, failed
 
 
 def _ingest_fundamentals(names: List[str], rid: str) -> pd.DataFrame:
@@ -361,22 +465,7 @@ def _ingest_fundamentals(names: List[str], rid: str) -> pd.DataFrame:
             r["_source_name"] = source
             all_records.append(r)
 
-    if not all_records:
-        logger.warning("No fundamentals data fetched.")
-        return pd.DataFrame()
-
-    df = pd.DataFrame(all_records)
-    for col in _NUMERIC_COLS:
-        if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    sources = df.pop("_source_name").tolist()
-    df = attach_meta(df, source="yfinance", run_id=rid, ingested_at=now_iso)
-    df["source"] = sources
-
-    upsert_delta_table(df, TABLE_PATHS["bronze_fundamentals"], key_cols=["ticker", "period", "source"], partition_by=["ticker"])
-    logger.info("Bronze fundamentals ingest complete (%d rows).", len(df))
-    return df
+    return _write_fundamentals(all_records, rid)
 
 
 if __name__ == "__main__":

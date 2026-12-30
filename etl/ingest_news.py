@@ -20,7 +20,7 @@ import pandas as pd
 import requests
 import yfinance as yf
 
-from config import store
+from config import settings, store
 from config.settings import (
     NEWSAPI_KEY,
     TABLE_PATHS,
@@ -29,7 +29,7 @@ from config.settings import (
     ticker_to_nse_symbol,
 )
 from config.spark_config import upsert_delta_table
-from etl import run_state
+from etl import run_state, us_profile
 from etl.meta import attach_meta
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -42,6 +42,99 @@ RSS_FEEDS = [
     ("EconomicTimes", "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms"),
     ("MoneycontrolMarkets", "https://www.moneycontrol.com/rss/marketreports.xml"),
 ]
+
+US_RSS_FEEDS = [
+    ("YahooFinance", "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%5EGSPC&region=US&lang=en-US"),
+    ("CNBC", "https://www.cnbc.com/id/100003114/device/rss/rss.html"),
+    ("CNBCFinance", "https://www.cnbc.com/id/10000664/device/rss/rss.html"),
+    ("MarketWatch", "https://feeds.content.dowjones.io/public/rss/mw_topstories"),
+]
+
+# US tickers whose short name is an ordinary English word, common surname, place or market index:
+# feed matching requires a ticker form ($TGT, (TGT), NYSE: TGT) or the full legal name.
+US_AMBIGUOUS_NAME_TICKERS = frozenset({
+    "ALB",   # Albemarle (place)
+    "BALL",  # Ball (ordinary word)
+    "CCL",   # Carnival (ordinary word)
+    "COHR",  # Coherent (ordinary word)
+    "COO",   # Cooper (common surname)
+    "DOV",   # Dover (place)
+    "DOW",   # Dow ("Dow Jones" / "The Dow")
+    "FLEX",  # Flex (ordinary word)
+    "FOX",   # Fox (animal / surname / Fox News)
+    "FOXA",  # Fox
+    "GLW",   # Corning (place)
+    "GPC",   # Genuine Parts (ordinary phrase)
+    "HIG",   # Hartford (place)
+    "J",     # Jacobs (surname)
+    "L",     # Loews (close to Lowe's)
+    "NDAQ",  # Nasdaq (the stock index)
+    "PGR",   # Progressive (ordinary word)
+    "RKT",   # Rocket (ordinary word)
+    "ROL",   # Rollins (surname)
+    "SO",    # Southern (ordinary word)
+    "TGT",   # Target (ordinary word)
+    "TPR",   # Tapestry (ordinary word)
+    "TRV",   # Travelers (ordinary word)
+    "WAT",   # Waters (ordinary word / surname)
+    "WDAY",  # Workday (ordinary word)
+    "WMB",   # Williams (common surname)
+    "XYZ",   # Block (ordinary word)
+})
+
+_US_CLASS_RE = re.compile(r"\s*\(Class\s+[A-Z0-9]+\)\s*$", re.IGNORECASE)
+_US_PAREN_THE_RE = re.compile(r"\s*\(The\)\s*$", re.IGNORECASE)
+_US_FIRST_NAME_RE = re.compile(r"^(.+?)\s*\(([^)]+)\)\s*$")
+_US_LEGAL_END_RE = re.compile(
+    r"(?:,\s*|\s+)(?:Inc\.?|Incorporated|Corp\.?|Corporation|Companies|Company|Ltd\.?|Limited|plc|PLC)\s*$",
+    re.IGNORECASE,
+)
+_US_AND_CO_RE = re.compile(r"\s*&\s*(?:Co\.?|Company)\s*$", re.IGNORECASE)
+_US_KEEP_LEGAL = frozenset({"news corp"})
+_US_EXCHANGES = r"(?:NASDAQ|NYSE(?:\s+Arca|\s+American)?|AMEX|CBOE|BATS|ARCA)"
+
+
+def _time_col() -> str:
+    return "published_at_local" if settings.MARKET == "US" else "published_at_ist"
+
+
+def _local_tz():
+    return settings.MARKET_PROFILE.tz if settings.MARKET == "US" else IST
+
+
+def us_company_name(name: Optional[str]) -> str:
+    """Turn a Wikipedia S&P 500 name into the short name people use."""
+    s = " ".join(str(name or "").split()).replace("\u2013", "-").replace("\u2014", "-")
+    if not s:
+        return ""
+    s = _US_CLASS_RE.sub("", s).strip()
+    s = _US_PAREN_THE_RE.sub("", s).strip()
+    m = _US_FIRST_NAME_RE.match(s)
+    if m:
+        s = f"{m.group(2).strip()} {m.group(1).strip()}"
+    s = re.sub(r"^The\s+", "", s, flags=re.IGNORECASE).strip()
+    if s.casefold() in _US_KEEP_LEGAL:
+        return s
+    s2 = _US_AND_CO_RE.sub("", s).strip()
+    if s2 != s and s2:
+        return s2
+    s2 = _US_LEGAL_END_RE.sub("", s).strip()
+    return s2 or s
+
+
+def _us_legal_name(name: Optional[str]) -> str:
+    """Full legal name with class suffix removed and trailing '(The)' moved to leading 'The '."""
+    s = " ".join(str(name or "").split()).replace("\u2013", "-").replace("\u2014", "-")
+    if not s:
+        return ""
+    s = _US_CLASS_RE.sub("", s).strip()
+    if _US_PAREN_THE_RE.search(s):
+        s = "The " + _US_PAREN_THE_RE.sub("", s).strip()
+    return s
+
+
+def _us_names_from_store() -> dict:
+    return {s.ticker.upper(): s.name for s in store.load("universe").stocks if s.name}
 
 
 def _parse_dt(value) -> Optional[datetime.datetime]:
@@ -77,7 +170,7 @@ def _stamp_times(published_raw) -> tuple:
     dt = _parse_dt(published_raw)
     if dt is None:
         dt = datetime.datetime.now(datetime.timezone.utc)
-    return dt.isoformat(), dt.astimezone(IST).isoformat()
+    return dt.isoformat(), dt.astimezone(_local_tz()).isoformat()
 
 
 _LONG_SYMBOL = 6
@@ -110,9 +203,85 @@ def _match_ticker(text: str, tickers: List[str]) -> str:
     return "MARKET"
 
 
-def fetch_rss_news(tickers: List[str]) -> List[dict]:
+@functools.lru_cache(maxsize=None)
+def _us_ticker_pattern(ticker: str) -> "re.Pattern[str]":
+    """Match US ticker only in explicit form: $AAPL, (AAPL), (NASDAQ: AAPL), NYSE: BA."""
+    t = ticker.upper()
+    escaped = re.escape(t)
+    if "-" in t:
+        # Allow both BRK-B and BRK.B in headlines.
+        escaped = re.escape(t).replace(r"\-", r"[\-.]")
+    return re.compile(
+        rf"(?<![A-Za-z0-9])\${escaped}(?![A-Za-z0-9])"
+        rf"|\({escaped}\)"
+        rf"|\b{_US_EXCHANGES}\s*:\s*{escaped}(?![A-Za-z0-9])"
+    )
+
+
+@functools.lru_cache(maxsize=None)
+def _us_name_pattern(phrase: str) -> Optional["re.Pattern[str]"]:
+    """Case-sensitive whole-word pattern for a US company name, matching ASCII/en/em dashes."""
+    clean = " ".join((phrase or "").split()).replace("\u2013", "-").replace("\u2014", "-")
+    if not clean:
+        return None
+    parts = re.escape(clean).replace(r"\-", r"[\-\u2013\u2014]")
+    if parts.endswith(r"\."):
+        return re.compile(rf"(?<![A-Za-z0-9]){parts[:-2]}\.?(?![A-Za-z0-9])")
+    return re.compile(rf"(?<![A-Za-z0-9]){parts}(?![A-Za-z0-9])")
+
+
+def _us_match_in_text(text: str, tickers: List[str], names_by_ticker: dict) -> Optional[str]:
+    if not text:
+        return None
+    best: Optional[tuple] = None  # (start_pos, list_idx, ticker)
+    for idx, raw_ticker in enumerate(tickers):
+        ticker = raw_ticker.upper()
+        if ticker.startswith("^"):
+            continue
+        patterns = [_us_ticker_pattern(ticker)]
+        raw_name = names_by_ticker.get(ticker) or ""
+        if raw_name:
+            if ticker in US_AMBIGUOUS_NAME_TICKERS:
+                legal = _us_legal_name(raw_name)
+                if len(legal.split()) >= 2:
+                    pat = _us_name_pattern(legal)
+                    if pat is not None:
+                        patterns.append(pat)
+            else:
+                pat = _us_name_pattern(us_company_name(raw_name))
+                if pat is not None:
+                    patterns.append(pat)
+        for pat in patterns:
+            m = pat.search(text)
+            if m is not None:
+                candidate = (m.start(), idx, ticker)
+                if best is None or candidate < best:
+                    best = candidate
+    return best[2] if best is not None else None
+
+
+def _match_ticker_us(
+    headline: str,
+    description: str,
+    tickers: List[str],
+    names_by_ticker: Optional[dict] = None,
+) -> str:
+    """First tracked US stock named in the headline, else in the description, else MARKET."""
+    names = names_by_ticker if names_by_ticker is not None else {}
+    return (
+        _us_match_in_text(headline or "", tickers, names)
+        or _us_match_in_text(description or "", tickers, names)
+        or "MARKET"
+    )
+
+
+def fetch_rss_news(tickers: List[str], names_by_ticker: Optional[dict] = None) -> List[dict]:
+    is_us = settings.MARKET == "US"
+    feeds = US_RSS_FEEDS if is_us else RSS_FEEDS
+    time_key = _time_col()
+    names_map = (names_by_ticker if names_by_ticker is not None else _us_names_from_store()) if is_us else {}
     articles = []
-    for source_name, url in RSS_FEEDS:
+    for source_name, url in feeds:
         try:
             req = Request(url, headers={"User-Agent": "FinAiMine-Data/1.0"})
             with urlopen(req, timeout=15) as resp:
@@ -126,15 +295,18 @@ def fetch_rss_news(tickers: List[str]) -> List[dict]:
                 pub = item.findtext("pubDate") or item.findtext("published") or ""
                 if not title:
                     continue
-                published_at, published_at_ist = _stamp_times(pub)
-                ticker = _match_ticker(f"{title} {desc}", tickers)
+                published_at, published_at_local = _stamp_times(pub)
+                if is_us:
+                    ticker = _match_ticker_us(title, desc, tickers, names_map)
+                else:
+                    ticker = _match_ticker(f"{title} {desc}", tickers)
                 articles.append({
                     "ticker": ticker,
                     "headline": title,
                     "source": source_name,
                     "url": link,
                     "published_at": published_at,
-                    "published_at_ist": published_at_ist,
+                    time_key: published_at_local,
                     "content": desc,
                 })
             logger.info("RSS %s: %d items", source_name, len(items))
@@ -145,10 +317,14 @@ def fetch_rss_news(tickers: List[str]) -> List[dict]:
 
 GOOGLE_NEWS_SEARCH = "https://news.google.com/rss/search?q="
 GOOGLE_NEWS_LOCALE = "&hl=en-IN&gl=IN&ceid=IN:en"
+US_GOOGLE_NEWS_LOCALE = "&hl=en-US&gl=US&ceid=US:en"
 
 
-def google_news_url(ticker: str, lookback_days: int = 7) -> str:
-    """Google News RSS search for one ticker, Indian English edition, the last `lookback_days` days."""
+def google_news_url(ticker: str, lookback_days: int = 7, company_name: Optional[str] = None) -> str:
+    """Google News RSS search for one ticker, for the current market's edition."""
+    if settings.MARKET == "US":
+        query_name = us_company_name(company_name) or ticker.upper()
+        return GOOGLE_NEWS_SEARCH + quote_plus(f"{query_name} stock when:{lookback_days}d") + US_GOOGLE_NEWS_LOCALE
     symbol = ticker_to_nse_symbol(ticker)
     return GOOGLE_NEWS_SEARCH + quote_plus(f"{symbol} share price when:{lookback_days}d") + GOOGLE_NEWS_LOCALE
 
@@ -160,20 +336,21 @@ def parse_google_news_rss(xml_bytes: bytes, ticker: str) -> List[dict]:
     except ET.ParseError as e:
         logger.warning("Google News RSS for %s could not be parsed: %s", ticker, e)
         return []
+    time_key = _time_col()
     articles = []
     for item in root.findall(".//item"):
         title = (item.findtext("title") or "").strip()
         if not title:
             continue
         publisher = (item.findtext("source") or "").strip()
-        published_at, published_at_ist = _stamp_times(item.findtext("pubDate") or "")
+        published_at, published_at_local = _stamp_times(item.findtext("pubDate") or "")
         articles.append({
             "ticker": ticker.upper(),
             "headline": title,
             "source": f"GoogleNews:{publisher}" if publisher else "GoogleNews",
             "url": (item.findtext("link") or "").strip(),
             "published_at": published_at,
-            "published_at_ist": published_at_ist,
+            time_key: published_at_local,
             "content": title,
         })
     return articles
@@ -185,43 +362,74 @@ def _rate_limit_wait(error: HTTPError, blocked: int) -> float:
     return max(float(asked), 5.0) if asked.isdigit() else min(45.0 * 2 ** (blocked - 1), 180.0)
 
 
-def fetch_google_news(tickers: List[str], pause_s: float = 1.0, lookback_days: int = 7,
-                      max_wait_s: float = 900.0) -> List[dict]:
+def fetch_google_news(
+    tickers: List[str],
+    pause_s: float = 1.0,
+    lookback_days: int = 7,
+    max_wait_s: float = 900.0,
+    names_by_ticker: Optional[dict] = None,
+) -> List[dict]:
     """Free, keyless, unofficial. Index tickers skipped; one failing ticker never stops the run.
 
     Google rate-limits after a few dozen requests (HTTP 429), usually for under a minute: wait, then go on with
     the same ticker. After max_wait_s of waiting in total, the tickers left are skipped. The order is random,
     so those aren't the same ones every day (each search looks back lookback_days, which catches them up).
     """
-    todo = [t for t in tickers if not t.startswith("^")]
-    random.shuffle(todo)
+    is_us = settings.MARKET == "US"
+    if is_us:
+        names_map = names_by_ticker if names_by_ticker is not None else _us_names_from_store()
+        groups: dict = {}
+        for t in tickers:
+            if t.startswith("^"):
+                continue
+            tu = t.upper()
+            qname = us_company_name(names_map.get(tu)) or tu
+            groups.setdefault(qname.casefold(), []).append(tu)
+        todo_groups = list(groups.values())
+        random.shuffle(todo_groups)
+        todo_items = todo_groups
+    else:
+        names_map = {}
+        todo_items = [[t] for t in tickers if not t.startswith("^")]
+        random.shuffle(todo_items)
+
     articles: List[dict] = []
     done, waited, blocked = 0, 0.0, 0
-    while todo:
-        ticker = todo[0]
+    while todo_items:
+        group = todo_items[0]
+        lead = group[0]
         try:
-            req = Request(google_news_url(ticker, lookback_days), headers={"User-Agent": "FinAiMine-Data/1.0"})
+            url = google_news_url(
+                lead,
+                lookback_days,
+                company_name=names_map.get(lead) if is_us else None,
+            )
+            req = Request(url, headers={"User-Agent": "FinAiMine-Data/1.0"})
             with urlopen(req, timeout=15) as resp:
-                articles.extend(parse_google_news_rss(resp.read(), ticker))
+                xml_bytes = resp.read()
+                for member in group:
+                    articles.extend(parse_google_news_rss(xml_bytes, member))
         except HTTPError as e:
             if e.code == 429:
                 blocked += 1
                 wait = _rate_limit_wait(e, blocked)
                 if waited + wait > max_wait_s:
+                    remaining = [m for g in todo_items for m in g]
                     logger.warning("Google News is still rate-limiting (HTTP 429) after %.0f s of waiting; "
-                                   "skipping %d tickers this run: %s", waited, len(todo), ", ".join(sorted(todo)))
+                                   "skipping %d tickers this run: %s", waited, len(remaining), ", ".join(sorted(remaining)))
                     break
-                logger.info("Google News rate limit (HTTP 429): waiting %.0f s, %d tickers to go", wait, len(todo))
+                logger.info("Google News rate limit (HTTP 429): waiting %.0f s, %d tickers to go",
+                            wait, sum(len(g) for g in todo_items))
                 time.sleep(wait)
                 waited += wait
                 continue
-            logger.warning("Google News RSS failed for %s: %s", ticker, e)
+            logger.warning("Google News RSS failed for %s: %s", lead, e)
         except Exception as e:
-            logger.warning("Google News RSS failed for %s: %s", ticker, e)
+            logger.warning("Google News RSS failed for %s: %s", lead, e)
         blocked = 0
-        done += 1
-        todo.pop(0)
-        if todo and pause_s:
+        done += len(group)
+        todo_items.pop(0)
+        if todo_items and pause_s:
             time.sleep(pause_s)
     logger.info("Google News RSS: %d articles for %d tickers", len(articles), done)
     return articles
@@ -261,36 +469,41 @@ def fetch_newsapi(ticker: str, api_key: str) -> List[dict]:
         return []
 
 
-def fetch_yfinance_news(ticker: str) -> List[dict]:
+def _parse_yfinance_news_items(ticker: str, news_items: list) -> List[dict]:
+    time_key = _time_col()
     articles = []
+    for item in news_items:
+        content_dict = item.get("content", item)
+        title = content_dict.get("title") or item.get("title") or ""
+        provider = content_dict.get("provider") or item.get("publisher") or {}
+        if isinstance(provider, dict):
+            publisher = provider.get("displayName", "Yahoo Finance")
+        else:
+            publisher = provider or "Yahoo Finance"
+        canonical = content_dict.get("canonicalUrl") or item.get("link") or {}
+        link = canonical.get("url", "") if isinstance(canonical, dict) else (canonical or "")
+        pub_time = content_dict.get("pubDate") or item.get("providerPublishTime") or ""
+        published_at, published_at_local = _stamp_times(pub_time)
+        summary = content_dict.get("summary") or item.get("summary") or title
+        if title:
+            articles.append({
+                "ticker": ticker.upper(),
+                "headline": title,
+                "source": publisher,
+                "url": link,
+                "published_at": published_at,
+                time_key: published_at_local,
+                "content": summary,
+            })
+    return articles
+
+
+def fetch_yfinance_news(ticker: str) -> List[dict]:
     try:
-        news_items = yf.Ticker(ticker).news or []
-        for item in news_items:
-            content_dict = item.get("content", item)
-            title = content_dict.get("title") or item.get("title") or ""
-            provider = content_dict.get("provider") or item.get("publisher") or {}
-            if isinstance(provider, dict):
-                publisher = provider.get("displayName", "Yahoo Finance")
-            else:
-                publisher = provider or "Yahoo Finance"
-            canonical = content_dict.get("canonicalUrl") or item.get("link") or {}
-            link = canonical.get("url", "") if isinstance(canonical, dict) else (canonical or "")
-            pub_time = content_dict.get("pubDate") or item.get("providerPublishTime") or ""
-            published_at, published_at_ist = _stamp_times(pub_time)
-            summary = content_dict.get("summary") or item.get("summary") or title
-            if title:
-                articles.append({
-                    "ticker": ticker.upper(),
-                    "headline": title,
-                    "source": publisher,
-                    "url": link,
-                    "published_at": published_at,
-                    "published_at_ist": published_at_ist,
-                    "content": summary,
-                })
+        return _parse_yfinance_news_items(ticker, yf.Ticker(ticker).news or [])
     except Exception as e:
         logger.warning("yfinance news failed for %s: %s", ticker, e)
-    return articles
+        return []
 
 
 URL_KEYS = ["ticker", "url"]  # one story can be fetched for several tickers; each keeps its row
@@ -318,14 +531,31 @@ def run_ingest_news(tickers: Optional[List[str]] = None, run_id: Optional[str] =
 
 
 def _ingest_news(names: List[str], rid: str, google_news_rss: bool, lookback_days: int) -> pd.DataFrame:
-    all_articles = fetch_rss_news(names)
-    if google_news_rss:
-        all_articles.extend(fetch_google_news(names, lookback_days=lookback_days))
+    if settings.MARKET == "US":
+        names_map = _us_names_from_store()
+        all_articles = fetch_rss_news(names, names_by_ticker=names_map)
+        if google_news_rss:
+            all_articles.extend(fetch_google_news(names, lookback_days=lookback_days, names_by_ticker=names_map))
 
-    for ticker in names:
-        if NEWSAPI_KEY:
-            all_articles.extend(fetch_newsapi(ticker, NEWSAPI_KEY))
-        all_articles.extend(fetch_yfinance_news(ticker))
+        def _fetch_yf_strict(ticker: str) -> List[dict]:
+            return _parse_yfinance_news_items(ticker, yf.Ticker(ticker).news or [])
+
+        loaded_news, failed_news = us_profile.run_yf_batch(
+            names, _fetch_yf_strict, max_workers=us_profile.DEFAULT_WORKERS, label="Yahoo news"
+        )
+        for items in loaded_news.values():
+            all_articles.extend(items)
+        if failed_news:
+            logger.warning("Yahoo news failed or stopped for %d tickers.", len(failed_news))
+    else:
+        all_articles = fetch_rss_news(names)
+        if google_news_rss:
+            all_articles.extend(fetch_google_news(names, lookback_days=lookback_days))
+
+        for ticker in names:
+            if NEWSAPI_KEY:
+                all_articles.extend(fetch_newsapi(ticker, NEWSAPI_KEY))
+            all_articles.extend(fetch_yfinance_news(ticker))
 
     if not all_articles:
         logger.warning("No news articles fetched.")

@@ -18,6 +18,7 @@ from typing import Callable, Dict, List, NamedTuple, Optional
 import pandas as pd
 import requests
 
+from config import settings
 from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import read_delta_table, write_delta_table
 from etl import run_state
@@ -140,6 +141,120 @@ def parse_amfi(text: str, today: Optional[datetime.date] = None) -> List[dict]:
     return out
 
 
+_US_DOT_DROP = re.compile(r"\.(U|W|WS|R|RT)$", re.IGNORECASE)
+_US_WARRANT_RE = re.compile(r"\b(?:warrants?|warrant\s+to\s+purchase)\b|\(adw\)", re.IGNORECASE)
+_US_RIGHT_RE = re.compile(
+    r"(?:\brights?(?:\s+to\s+acquire|\s+entitling|\s+that\s+convert|,|\s*\.?\s*$)"
+    r"|contingent\s+value\s+rights?|subscription\s+rights?)",
+    re.IGNORECASE,
+)
+_US_ADR_RE = re.compile(r"\b(?:american\s+depositary\s+shares?|adr|ads)\b", re.IGNORECASE)
+_US_PREF_RE = re.compile(
+    r"\b(?:preferred|preference|cumulative\s+redeemable|non-cumulative"
+    r"|perpetual\s+preferred|mandatory\s+convertible\s+preferred)\b"
+    r"|(?<!american\s)\bdepositary\s+shares?\b",
+    re.IGNORECASE,
+)
+_US_UNIT_RE = re.compile(
+    r"(?:\bunits?\s*,|\bunits?\s+each\b|(?:\s+-\s*|\s+)units?\s*\.?\s*$"
+    r"|\bsub-units?\b|\bdeposit\s+units?\b|\bbeneficial\s+interest\s+units?\b"
+    r"|\bunits?\s+of\s+limited\b|\bunits?\s+representing\b|\bcommon\s+units?\b)",
+    re.IGNORECASE,
+)
+_US_NOTE_RE = re.compile(
+    r"(?:\b(?:senior\s+notes?|subordinated\s+notes?|junior\s+subordinated|convertible\s+notes?"
+    r"|promissory\s+notes?|debentures?|exchange\s+traded\s+notes?|etn|notes?\s+due\s+\d{4}"
+    r"|mortgage\s+bonds?|bonds?\s+due\b|%\s*notes?\b|%\s*senior\b|%\s*subordinated\b"
+    r"|%\s*junior\b|fixed-to-floating\s+rate|floating\s+rate\s+notes?)|\bnotes?\s*\.?\s*$)",
+    re.IGNORECASE,
+)
+_US_CLASS_COMMON_RE = re.compile(r"\bClass\s+[A-Z0-9]+\s+(?:-\s*)?Common\s+Stock\.?\s*$", re.IGNORECASE)
+_US_TRAILING_COMMON_RE = re.compile(r"\s+(?:-\s*)?Common\s+Stock\.?\s*$", re.IGNORECASE)
+
+
+def classify_us_instrument(symbol: str, name: str, *, is_etf: bool, is_test: bool) -> str:
+    """Return 'keep_equity', 'keep_etf', or the drop category for one Nasdaq SymDir row."""
+    if is_test:
+        return "test"
+    if not symbol or not symbol.strip():
+        return "empty"
+    if is_etf:
+        return "keep_etf"
+    if "$" in symbol:
+        return "preferred"
+    if _US_DOT_DROP.search(symbol):
+        suf = symbol.rsplit(".", 1)[-1].upper()
+        if suf in {"W", "WS"}:
+            return "warrant"
+        if suf in {"R", "RT"}:
+            return "right"
+        if suf == "U":
+            return "unit"
+    n = name or ""
+    if _US_WARRANT_RE.search(n):
+        return "warrant"
+    if _US_RIGHT_RE.search(n):
+        return "right"
+    if _US_ADR_RE.search(n):
+        return "keep_equity"
+    if _US_PREF_RE.search(n):
+        return "preferred"
+    if _US_UNIT_RE.search(n):
+        return "unit"
+    if _US_NOTE_RE.search(n):
+        return "note"
+    return "keep_equity"
+
+
+def _clean_us_name(name: str) -> str:
+    cleaned = _clean(name)
+    if _US_CLASS_COMMON_RE.search(cleaned):
+        return cleaned
+    return _US_TRAILING_COMMON_RE.sub("", cleaned).strip() or cleaned
+
+
+def _parse_nasdaq_symdir(text: str, *, symbol_col: str) -> List[dict]:
+    lines = [line for line in text.splitlines() if line.strip() and not line.startswith("File Creation Time:")]
+    if not lines:
+        return []
+    reader = csv.reader(io.StringIO("\n".join(lines)), delimiter="|")
+    header = [_clean(h).upper() for h in next(reader, [])]
+    sym_key = symbol_col.upper()
+    if sym_key not in header or "SECURITY NAME" not in header:
+        raise ValueError(f"Nasdaq file has different columns than expected: {header}")
+    out = []
+    for raw in reader:
+        if len(raw) < len(header):
+            continue
+        row = dict(zip(header, raw))
+        raw_symbol = _clean(row.get(sym_key)).upper()
+        raw_name = _clean(row.get("SECURITY NAME"))
+        is_etf = _clean(row.get("ETF")).upper() == "Y"
+        is_test = _clean(row.get("TEST ISSUE")).upper() == "Y"
+        status = classify_us_instrument(raw_symbol, raw_name, is_etf=is_etf, is_test=is_test)
+        if status not in ("keep_equity", "keep_etf"):
+            continue
+        ticker = raw_symbol.replace(".", "-")
+        out.append({
+            "code": ticker,
+            "kind": ETF if status == "keep_etf" else EQUITY,
+            "symbol": ticker,
+            "name": _clean_us_name(raw_name) or ticker,
+            "isin": None,
+            "isin_alt": None,
+            "series": None,
+        })
+    return out
+
+
+def parse_nasdaq_listed(text: str) -> List[dict]:
+    return _parse_nasdaq_symdir(text, symbol_col="Symbol")
+
+
+def parse_nasdaq_other(text: str) -> List[dict]:
+    return _parse_nasdaq_symdir(text, symbol_col="ACT Symbol")
+
+
 LISTS = (
     InstrumentList("nse_equity", _NSE + "content/equities/EQUITY_L.csv", parse_nse_equity, 1000, _BROWSER),
     InstrumentList("nse_sme", _NSE + "emerge/corporates/content/SME_EQUITY_L.csv", parse_nse_equity, 50, _BROWSER),
@@ -150,6 +265,13 @@ LISTS = (
                    "&segment=Equity&status=Active", parse_bse, 1000,
                    {**_BROWSER, "Referer": "https://www.bseindia.com/"}),
     InstrumentList("amfi", "https://www.amfiindia.com/spages/NAVAll.txt", parse_amfi, 3000, _BROWSER),
+)
+
+US_LISTS = (
+    InstrumentList("nasdaq_listed", "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
+                   parse_nasdaq_listed, 3000, _BROWSER),
+    InstrumentList("nasdaq_other", "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
+                   parse_nasdaq_other, 4000, _BROWSER),
 )
 
 
@@ -176,11 +298,12 @@ def _load(item: InstrumentList, previous_rows: int) -> List[dict]:
 
 def run_ingest_instruments(run_id: Optional[str] = None) -> pd.DataFrame:
     rid = run_id or new_run_id()
+    items = US_LISTS if settings.MARKET == "US" else LISTS
     with run_state.recording("instruments", rid) as rec:
         previous = read_delta_table(TABLE_PATHS["bronze_instruments"])
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
         frames, fresh = [], 0
-        for item in LISTS:
+        for item in items:
             kept = previous[previous["source"] == item.source] if not previous.empty else previous
             try:
                 rows = _load(item, len(kept))
@@ -201,7 +324,7 @@ def run_ingest_instruments(run_id: Optional[str] = None) -> pd.DataFrame:
         if fresh:
             write_delta_table(df, TABLE_PATHS["bronze_instruments"], mode="overwrite")
         rec.rows = len(df)
-    logger.info("Bronze instruments complete (%d rows, %d of %d lists fresh).", len(df), fresh, len(LISTS))
+    logger.info("Bronze instruments complete (%d rows, %d of %d lists fresh).", len(df), fresh, len(items))
     return df
 
 
