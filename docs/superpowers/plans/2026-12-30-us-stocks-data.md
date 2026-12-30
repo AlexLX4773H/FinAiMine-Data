@@ -158,8 +158,8 @@ Period lengths in days: quarter 80–100, nine months 260–285, year 350–380.
 
 Rules added 30 Dec 2026 after reading real files (Apple, Alphabet, JPMorgan, Walmart, Berkshire, Exxon):
 - **Only 10-K and 10-Q filings count** (with `/A` and transition forms). Proxy statements repeat rounded figures: JPMorgan's 2025 profit is 57048000000 in the 10-K and 57000000000 in a later proxy.
-- **A derived fourth quarter subtracts like from like:** the first tag that has both the year and the nine months with the same start date. JPMorgan reports `Revenues` for the year only, and `RevenuesNetOfInterestExpense` for both.
-- **One row per period:** `filing_id` depends on ticker, period and period type only, so a restated value replaces the old one. `revision` is the form (`10-K`, `10-Q`), or `derived` for a derived quarter; there is no new column. `source` is `SEC`, `source_url` is the filing's folder on sec.gov, `consolidated` is true, `total_income` equals `revenue` because the pages show `total_income`, and `owners_profit` equals `profit`.
+- **A derived fourth quarter subtracts like from like:** the first tag that has both the year and the nine months with the same start date. JPMorgan reports `Revenues` for the year only, and `RevenuesNetOfInterestExpense` for both. Both figures are taken as first reported: the year from its first filing, the nine months as known then. Companies restate one before the other, and mixing them gave Apple 12.9 instead of 7.9 billion for a 2008 quarter.
+- **One row per period:** `filing_id` depends on ticker, period and period type only, so a restated value replaces the old one. `revision` is the form (`10-K`, `10-Q`), or `derived` for a derived quarter; there is no new column. `source` is `SEC`, `source_url` is the filing's folder on sec.gov under the company's own number, `consolidated` is true, `total_income` equals `revenue` because the pages show `total_income`, and `owners_profit` equals `profit`.
 - **A data file can lack its newest filing** (Exxon's old number does). That filing is recorded as a `missing` row in Bronze and looked for again after 7 days, not every day.
 - **A company can move to a new SEC number** (Exxon did on 1 July 2026; the old number lists no tickers, and our list already has the new one, whose history starts in 2025). If the SEC's record doesn't list the stock's ticker, the job logs a warning naming the stock and its `cik`, and keeps stored rows.
 
@@ -193,6 +193,8 @@ Rules added 30 Dec 2026 after reading real files (Apple, Alphabet, JPMorgan, Wal
 **Files:** Modify `jobrunner/jobs.py`, `jobrunner/runner.py`, `jobrunner/scheduler.py`, `jobrunner/pipelines.py`, `jobrunner/targets.py`, `jobrunner/db.py`, `run_pipeline.py`, `scripts/delta_maintenance.py`, `scripts/check_sources.py`. Test: `tests/jobrunner/test_us_jobs.py`
 
 **Interfaces:** `JobSpec.market: MarketId = "IN"`. US ids are `us_` plus India's id, except `us_backfill`; there are no US `bhavcopy`, `nse_filings` or `mutual_funds` jobs, and `us_ingest_profile` and `us_ingest_sec_filings` are added. India gains `ingest_fx_rates`. Groups are India's names with a `US ` prefix. The runner sets `MARKET` from the spec for **every** job, over any inherited value. A US job also passes `--market US`, and `run_pipeline.py` and each `python -m` entry point stop with an error if it differs from `MARKET`.
+
+A refusal by the SEC is recorded as failed in run state but ends the job normally, so the day's later steps still run.
 
 - [ ] **Step 1: Failing tests.** Every US job's child gets `MARKET=US`, and every Indian job's `MARKET=IN` even if the app's own environment says US; a mismatch exits non-zero before any write; `pipeline_steps("us_pipeline_daily")` matches what `run_pipeline.py` does in US mode; India's step lists change only by `ingest_fx_rates`; `us_delta_maintenance` touches only `us_*`; schedules below are added once to an existing database, switched off, and aren't re-added after deletion.
 
