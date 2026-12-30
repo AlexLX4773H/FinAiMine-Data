@@ -3,8 +3,31 @@ import json
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from deltalake import write_deltalake
 
 from scripts import market_baseline as baseline
+
+
+def write_outputs(root, skip=None):
+    for name in ("silver/prices", "silver/news", "silver/fundamentals", "silver/mutual_funds",
+                 "gold/sentiment_agg", "gold/stock_features", "gold/portfolio_summary"):
+        if name != skip:
+            write_deltalake(root / name, pa.table({"value": [1]}), mode="overwrite")
+
+
+@pytest.mark.parametrize("missing_before", [False, True])
+def test_output_not_rewritten_fails(tmp_path, missing_before):
+    if not missing_before:
+        write_outputs(tmp_path)
+    with pytest.raises(RuntimeError, match="silver_prices"):
+        with baseline.require_rewrites(tmp_path):
+            write_outputs(tmp_path, skip="silver/prices")
+
+
+def test_all_outputs_rewritten_pass(tmp_path):
+    write_outputs(tmp_path, skip="gold/portfolio_summary")
+    with baseline.require_rewrites(tmp_path):
+        write_outputs(tmp_path)
 
 
 @pytest.fixture

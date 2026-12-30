@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -37,6 +38,23 @@ KEYS = ("ticker", "scheme_code", "date", "as_of_date", "period", "quarter_end", 
         "period_start", "period_type", "consolidated", "filing_id", "published_at", "headline",
         "model_id", "model_version", "horizon", "guess_id", "created_at")
 LIMIT = 10
+TRANSFORM_OUTPUTS = (
+    "silver/prices", "silver/news", "silver/fundamentals", "silver/mutual_funds",
+    "gold/sentiment_agg", "gold/stock_features", "gold/portfolio_summary",
+)
+
+
+@contextmanager
+def require_rewrites(warehouse):
+    """Check the physical India destinations independently of ETL path configuration."""
+    def version(path):
+        return DeltaTable(path).version() if (path / "_delta_log").is_dir() else -1
+
+    before = {name: version(warehouse / name) for name in TRANSFORM_OUTPUTS}
+    yield
+    stale = [name.replace("/", "_") for name, old in before.items() if version(warehouse / name) <= old]
+    if stale:
+        raise RuntimeError(f"Missing or unchanged transform outputs: {', '.join(stale)}")
 
 
 def overlap(a, b):
@@ -72,6 +90,7 @@ def capture(parser, args):
 
 def run_capture():
     out, state = map(Path, sys.argv[1:])
+    warehouse = Path(os.environ["DELTA_WAREHOUSE_PATH"])
     attempts = []
 
     def deny_network(*args):
@@ -116,6 +135,7 @@ def run_capture():
     clock = SimpleNamespace(date=Date, datetime=DateTime, timezone=dt.timezone)
     # A Delta error must not start a Spark driver or read stale Parquet fragments.
     with (
+        require_rewrites(warehouse),
         patch.object(spark_config, "get_spark", side_effect=RuntimeError("Spark fallback refused")),
         patch.object(transform_silver, "datetime", clock),
         patch.object(transform_gold, "datetime", clock),
@@ -151,7 +171,7 @@ def run_capture():
 
     out.mkdir(parents=True, exist_ok=True)
     for layer in ("silver", "gold"):
-        for log in sorted((settings.DELTA_WAREHOUSE_PATH / layer).glob("*/_delta_log")):
+        for log in sorted((warehouse / layer).glob("*/_delta_log")):
             name = f"{layer}_{log.parent.name}"
             table = DeltaTable(log.parent).to_pyarrow_table()
             keys = [k for k in KEYS if k in table.column_names]
