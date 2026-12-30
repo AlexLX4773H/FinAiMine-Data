@@ -268,6 +268,15 @@ def _drop_unfinished_today(
     return df, dropped_tickers
 
 
+def _tickers_with_actions(df: pd.DataFrame) -> set[str]:
+    """Tickers with a dividend, split or spin-off (Yahoo lists it as a split) in these rows."""
+    if df.empty:
+        return set()
+    dividends = pd.to_numeric(df["dividends"], errors="coerce").fillna(0.0)
+    splits = pd.to_numeric(df["stock_splits"], errors="coerce").fillna(0.0)
+    return set(df.loc[(dividends != 0.0) | ~splits.isin([0.0, 1.0]), "ticker"].astype(str).str.upper())
+
+
 def _merge_loaded_ranges(
     target: Dict[str, Tuple[datetime.date, datetime.date]],
     batch_loaded: Dict[str, Tuple[datetime.date, datetime.date]],
@@ -299,7 +308,12 @@ def _run_us_ingest_prices(
     pause_s: float,
     rate_limit_waits: Sequence[int],
 ) -> pd.DataFrame:
-    """Batched US price ingest: upsert each batch immediately and survive throttling."""
+    """Batched US price ingest: upsert each batch immediately and survive throttling.
+
+    Yahoo rescales a stock's whole history after a dividend, split or spin-off, and a daily run fetches only the
+    last days. So a stock with one of those in its window gets its full history again; otherwise the older rows
+    would stay on the old scale. It repeats while the event is in the window, which also covers a refused reload.
+    """
     all_targets = list(dict.fromkeys(t.upper() for t in target_tickers))
     table_path = TABLE_PATHS["bronze_prices"]
     now_iso = now_utc.isoformat()
@@ -325,6 +339,12 @@ def _run_us_ingest_prices(
     rate_limited_tickers: set[str] = set()
     # Map window (or None for period=) -> tickers a batch returned no rows for, though Yahoo was answering.
     missing_by_window: Dict[Optional[run_state.Window], List[str]] = {}
+    history_starts = {
+        t: min(run_state.wanted_start(today, cfg.backfill_years),
+               state.keys[t].covered_from if t in state.keys else today)
+        for t in all_targets
+    }
+    rescaled_tickers: set[str] = set()
     rate_limited = False
     total_rows = 0
     call_idx = 0
@@ -348,6 +368,9 @@ def _run_us_ingest_prices(
                 for t in missing:
                     if t not in bucket:
                         bucket.append(t)
+
+        if w is not None:
+            rescaled_tickers.update(t for t in _tickers_with_actions(raw_df) if w.start > history_starts[t])
 
         batch_df, batch_dropped = _drop_unfinished_today(
             raw_df, today_is_open, today_str, final_after, market
@@ -405,6 +428,31 @@ def _run_us_ingest_prices(
             if status == "rate_limited":
                 rate_limited = True
                 for _, rem_batch in retry_plan[r_idx:]:
+                    rate_limited_tickers.update(rem_batch)
+                break
+            if status == "ok":
+                _consume_batch(w, batch, raw_df, collect_missing=False)
+
+    if not rate_limited and rescaled_tickers:
+        by_start: Dict[datetime.date, List[str]] = {}
+        for t in sorted(rescaled_tickers):
+            by_start.setdefault(history_starts[t], []).append(t)
+        reload_plan = [
+            (run_state.Window(start, today, tuple(b)), b)
+            for start, tickers in sorted(by_start.items())
+            for b in _order_and_batch(tickers, market.index_ticker)
+        ]
+        for r_idx, (w, batch) in enumerate(reload_plan):
+            if pause_s > 0:
+                sleep_fn(pause_s)
+            logger.info("Loading the full history of %d ticker(s) with a new dividend or split.", len(batch))
+            status, raw_df = _fetch_us_batch(
+                batch, index_ticker=market.index_ticker, period=None, window=w,
+                sleep_fn=sleep_fn, rate_limit_waits=rate_limit_waits,
+            )
+            if status == "rate_limited":
+                rate_limited = True
+                for _, rem_batch in reload_plan[r_idx:]:
                     rate_limited_tickers.update(rem_batch)
                 break
             if status == "ok":

@@ -222,18 +222,16 @@ def _recorded_us_infos():
 # ---------------------------------------------------------------------------
 
 def test_us_profile_shares_macro_ownership_and_clock(us_env, monkeypatch):
-    from etl import us_profile
-
     infos = _recorded_us_infos()
-    monkeypatch.setattr(us_profile.yf, "Ticker", lambda sym: _FakeYFTicker(sym, infos=infos))
-    monkeypatch.setitem(us_profile.TABLE_PATHS, "bronze_company_profile", us_env["bronze_company_profile"])
-    monkeypatch.setitem(us_profile.TABLE_PATHS, "silver_company_profile", us_env["silver_company_profile"])
-    monkeypatch.setitem(us_profile.TABLE_PATHS, "bronze_shareholding", us_env["bronze_shareholding"])
-    monkeypatch.setitem(us_profile.TABLE_PATHS, "silver_shareholding", us_env["silver_shareholding"])
+    monkeypatch.setattr(up.yf, "Ticker", lambda sym: _FakeYFTicker(sym, infos=infos))
+    monkeypatch.setitem(up.TABLE_PATHS, "bronze_company_profile", us_env["bronze_company_profile"])
+    monkeypatch.setitem(up.TABLE_PATHS, "silver_company_profile", us_env["silver_company_profile"])
+    monkeypatch.setitem(up.TABLE_PATHS, "bronze_shareholding", us_env["bronze_shareholding"])
+    monkeypatch.setitem(up.TABLE_PATHS, "silver_shareholding", us_env["silver_shareholding"])
 
     # 2026-12-30 03:00 UTC is 2026-12-29 22:00 EST in New York.
     clock = datetime.datetime(2026, 12, 30, 3, 0, tzinfo=datetime.timezone.utc)
-    us_profile.run_ingest_us_profile(["AAPL", "BRK-B", "GOOG", "CCEP", "NWSA", "SPY"], run_id="r1", now=clock)
+    up.run_ingest_us_profile(["AAPL", "BRK-B", "GOOG", "CCEP", "NWSA", "SPY"], run_id="r1", now=clock)
 
     for layer in ("bronze", "silver"):
         prof = read_delta_table(us_env[f"{layer}_company_profile"]).set_index("ticker")
@@ -274,7 +272,7 @@ def test_us_profile_shares_macro_ownership_and_clock(us_env, monkeypatch):
 
     # Second run on the same NY day updates rows rather than adding duplicates
     clock2 = datetime.datetime(2026, 12, 30, 4, 0, tzinfo=datetime.timezone.utc)  # still 2026-12-29 NY
-    us_profile.run_ingest_us_profile(["AAPL", "NWSA"], run_id="r2", now=clock2)
+    up.run_ingest_us_profile(["AAPL", "NWSA"], run_id="r2", now=clock2)
     prof2 = read_delta_table(us_env["silver_company_profile"])
     sh2 = read_delta_table(us_env["silver_shareholding"])
     assert len(prof2) == 6
@@ -283,8 +281,6 @@ def test_us_profile_shares_macro_ownership_and_clock(us_env, monkeypatch):
 
 
 def test_us_fundamentals_single_info_call_currency_pb_and_no_fmp(us_env, monkeypatch, caplog):
-    from etl import us_profile
-
     caplog.set_level(logging.INFO)
     infos = _recorded_us_infos()
     infos["EMPTY"] = {}
@@ -296,11 +292,11 @@ def test_us_fundamentals_single_info_call_currency_pb_and_no_fmp(us_env, monkeyp
             sym, infos=infos, fx_frames={"EURUSD=X": _fx_df(1.10)}, info_calls=info_calls, fx_calls=fx_calls
         )
 
-    monkeypatch.setattr(us_profile.yf, "Ticker", fake_ticker)
+    monkeypatch.setattr(up.yf, "Ticker", fake_ticker)
     monkeypatch.setattr(ifund.yf, "Ticker", fake_ticker)
     monkeypatch.setattr(ifund.requests, "get", lambda *a, **k: fmp_calls.append(a))
     for k in ("bronze_company_profile", "silver_company_profile", "bronze_shareholding", "silver_shareholding"):
-        monkeypatch.setitem(us_profile.TABLE_PATHS, k, us_env[k])
+        monkeypatch.setitem(up.TABLE_PATHS, k, us_env[k])
 
     clock = datetime.datetime(2026, 12, 30, 3, 0, tzinfo=datetime.timezone.utc)
     ifund.run_ingest_fundamentals(["AAPL", "BRK-B", "CCEP", "NWSA", "EMPTY", "BAD"], run_id="r1", now=clock)
@@ -328,8 +324,6 @@ def test_us_fundamentals_single_info_call_currency_pb_and_no_fmp(us_env, monkeyp
 
 
 def test_us_fetch_infos_throttles_30s_and_stops_after_three(us_env, monkeypatch):
-    from etl import us_profile
-
     sleeps = []
     attempts = {}
     yf_rate_err = yf.exceptions.YFRateLimitError
@@ -346,10 +340,10 @@ def test_us_fetch_infos_throttles_30s_and_stops_after_three(us_env, monkeypatch)
         raise yf_rate_err()
 
     infos_map = {t: (lambda s=t: make_info(s)) for t in ["OK1", "RETRY_OK", "T1", "T2", "T3", "T4"]}
-    monkeypatch.setattr(us_profile.yf, "Ticker", lambda sym: _FakeYFTicker(sym, infos=infos_map))
-    monkeypatch.setattr(us_profile.time, "sleep", sleeps.append)
+    monkeypatch.setattr(up.yf, "Ticker", lambda sym: _FakeYFTicker(sym, infos=infos_map))
+    monkeypatch.setattr(up.time, "sleep", sleeps.append)
 
-    loaded, failed = us_profile.fetch_infos(["OK1", "RETRY_OK", "T1", "T2", "T3", "T4"], max_workers=1)
+    loaded, failed = up.fetch_infos(["OK1", "RETRY_OK", "T1", "T2", "T3", "T4"], max_workers=1)
     assert "OK1" in loaded
     assert "RETRY_OK" in loaded
     assert set(failed) == {"T1", "T2", "T3", "T4"}

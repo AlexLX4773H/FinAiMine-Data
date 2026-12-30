@@ -466,6 +466,92 @@ def test_us_second_run_asks_only_for_last_days(us_env, monkeypatch, upserts):
     assert calls == [(["^GSPC", "AAPL", "BRK-B"], "2026-12-24", "2026-12-30")]
 
 
+@pytest.mark.parametrize("action", [("Dividends", 0.26), ("Stock Splits", 1.281), ("Stock Splits", 2.0)])
+def test_us_new_dividend_or_split_loads_that_stocks_history_again(us_env, monkeypatch, upserts, action):
+    """Yahoo rescales all earlier prices, so the rows before the short window would stay on the old scale."""
+    covered = date(2015, 6, 1)  # older than today's ten years: those rows must be rescaled too
+    known = {t: KeyRange(covered_from=covered, last_date=date(2026, 12, 28)) for t in ("AAPL", "GE", "^GSPC")}
+    store.save_state("prices", SourceState(source="prices", keys=known))
+    calls = []
+
+    def fake_download(tickers, period=None, start=None, end=None, **kw):
+        calls.append((list(tickers), start, end))
+        frame = _make_yf_frame(list(tickers), [pd.Timestamp(start), pd.Timestamp("2026-12-28")])
+        if "GE" in tickers:
+            frame.loc[pd.Timestamp("2026-12-28"), ("GE", action[0])] = action[1]
+        return frame
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
+    ingest_prices.run_ingest_prices(tickers=["AAPL", "GE", "^GSPC"], run_id="r-act", sleep_fn=lambda _: None)
+
+    assert calls == [
+        (["^GSPC", "AAPL", "GE"], "2026-12-23", "2026-12-30"),
+        (["GE"], "2015-06-01", "2026-12-30"),
+    ]
+    assert [sorted(set(u["df"]["ticker"])) for u in upserts] == [["AAPL", "GE", "^GSPC"], ["GE"]]
+    assert store.load_state("prices").keys == known
+
+
+def test_us_full_history_is_not_loaded_twice(us_env, monkeypatch, upserts):
+    """A new stock's first load already holds its dividends on today's scale."""
+    calls = []
+
+    def fake_download(tickers, period=None, start=None, end=None, **kw):
+        calls.append(list(tickers))
+        frame = _make_yf_frame(list(tickers), [pd.Timestamp(start), pd.Timestamp("2026-12-28")])
+        frame[("GE", "Dividends")] = 0.26
+        return frame
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
+    ingest_prices.run_ingest_prices(tickers=["AAPL", "GE"], run_id="r-new", sleep_fn=lambda _: None)
+    assert calls == [["AAPL", "GE"]]
+
+
+def test_us_action_on_an_unfinished_day_still_reloads(load_settings, tmp_path, monkeypatch, upserts):
+    """During the session Yahoo has already rescaled the earlier days, though today's row is dropped."""
+    noon = datetime.combine(TODAY, time(12, 0), tzinfo=US.tz).astimezone(timezone.utc)
+    _configure_market(load_settings, tmp_path, monkeypatch, "US", noon)
+    known = KeyRange(covered_from=date(2016, 12, 29), last_date=date(2026, 12, 28))
+    store.save_state("prices", SourceState(source="prices", keys={"GE": known}))
+    calls = []
+
+    def fake_download(tickers, period=None, start=None, end=None, **kw):
+        calls.append(start)
+        frame = _make_yf_frame(list(tickers), [pd.Timestamp(start), pd.Timestamp(TODAY)])
+        frame.loc[pd.Timestamp(TODAY), ("GE", "Stock Splits")] = 1.281
+        return frame
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
+    ingest_prices.run_ingest_prices(tickers=["GE"], run_id="r-noon", sleep_fn=lambda _: None)
+    assert calls == ["2026-12-23", "2016-12-29"]
+    assert all(TODAY.isoformat() not in set(u["df"]["date"]) for u in upserts)
+
+
+def test_us_refused_reload_keeps_the_new_prices_and_stops(us_env, monkeypatch, upserts, caplog):
+    class YFRateLimitError(Exception):
+        pass
+
+    known = {t: KeyRange(covered_from=date(2016, 12, 29), last_date=date(2026, 12, 28)) for t in ("GE", "PFE")}
+    store.save_state("prices", SourceState(source="prices", keys=known))
+
+    def fake_download(tickers, period=None, start=None, end=None, **kw):
+        if start == "2016-12-29":
+            raise YFRateLimitError("Too Many Requests")
+        frame = _make_yf_frame(list(tickers), [pd.Timestamp(start), pd.Timestamp("2026-12-29")])
+        for t in tickers:
+            frame.loc[pd.Timestamp("2026-12-29"), (t, "Dividends")] = 0.26
+        return frame
+
+    monkeypatch.setattr(ingest_prices.yf, "download", fake_download)
+    with caplog.at_level(logging.WARNING):
+        ingest_prices.run_ingest_prices(tickers=["GE", "PFE"], run_id="r-ref", sleep_fn=lambda _: None)
+    assert len(upserts) == 1
+    st = store.load_state("prices")
+    assert {k.last_date for k in st.keys.values()} == {TODAY}
+    assert st.last_attempt.no_data == []
+    assert "2 ticker(s) left for the next run" in caplog.text
+
+
 def test_us_period_and_backfill_are_batched(us_env, monkeypatch, upserts):
     tickers = [f"S{i:03d}" for i in range(54)] + ["^GSPC"]
     calls = []

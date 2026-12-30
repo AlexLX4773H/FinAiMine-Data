@@ -9,6 +9,7 @@ import pytest
 
 from config import store
 from config.spark_config import read_delta_table, upsert_delta_table
+from etl import ingest_fx_rates as fx
 
 
 LONDON_TZ = "Europe/London"
@@ -33,12 +34,6 @@ def _make_hist(rows: list[tuple[str, float | None]], tz: str = LONDON_TZ) -> pd.
     )
 
 
-def _fx_module():
-    from etl import ingest_fx_rates
-
-    return ingest_fx_rates
-
-
 @pytest.mark.parametrize(
     "now,expected_dates",
     [
@@ -49,7 +44,6 @@ def _fx_module():
 )
 def test_winter_london_midnight_excludes_unfinished_day(load_settings, now, expected_dates):
     cfg = load_settings({"MARKET": "IN"})
-    fx = _fx_module()
     hist = _make_hist([
         ("2026-12-28", 85.10),
         ("2026-12-29", 85.20),
@@ -82,7 +76,6 @@ def test_winter_london_midnight_excludes_unfinished_day(load_settings, now, expe
 )
 def test_summer_london_midnight_excludes_unfinished_day(load_settings, now, expected_dates):
     cfg = load_settings({"MARKET": "US"})
-    fx = _fx_module()
     hist = _make_hist([
         ("2026-07-13", 84.10),
         ("2026-07-14", 84.20),
@@ -101,7 +94,6 @@ def test_summer_london_midnight_excludes_unfinished_day(load_settings, now, expe
 
 def test_summer_utc_timestamp_converts_to_london_date(load_settings):
     load_settings({"MARKET": "IN"})
-    fx = _fx_module()
     # 2026-07-14 23:00:00+00:00 is midnight 2026-07-15 in Europe/London (BST)
     idx = pd.DatetimeIndex([
         pd.Timestamp("2026-07-13 23:00:00+00:00"),
@@ -117,7 +109,6 @@ def test_summer_utc_timestamp_converts_to_london_date(load_settings):
 
 def test_invalid_rates_are_dropped_and_logged_with_date(load_settings, caplog):
     cfg = load_settings({"MARKET": "IN"})
-    fx = _fx_module()
     hist = _make_hist([
         ("2026-12-20", 20.0),          # boundary accepted
         ("2026-12-21", 19.99),         # below min rejected
@@ -151,7 +142,6 @@ def test_invalid_rates_are_dropped_and_logged_with_date(load_settings, caplog):
 
 def test_rerun_adds_no_rows(load_settings):
     cfg = load_settings({"MARKET": "IN"})
-    fx = _fx_module()
     now = datetime(2026, 12, 30, 10, 0, 0, tzinfo=timezone.utc)
     hist = _make_hist([
         ("2026-12-28", 85.10),
@@ -172,7 +162,6 @@ def test_rerun_adds_no_rows(load_settings):
 
 def test_fetch_window_empty_incremental_and_backfill(load_settings, monkeypatch):
     load_settings({"MARKET": "IN"})
-    fx = _fx_module()
     calls: list[dict] = []
 
     class _FakeTicker:
@@ -206,7 +195,6 @@ def test_fetch_window_empty_incremental_and_backfill(load_settings, monkeypatch)
 
 def test_silver_catches_up_missing_rows_from_bronze(load_settings):
     cfg = load_settings({"MARKET": "IN"})
-    fx = _fx_module()
     # Simulate an earlier run that wrote Bronze and stopped before writing Silver
     seed = fx.fx_frame([
         {
@@ -243,7 +231,6 @@ def test_silver_catches_up_missing_rows_from_bronze(load_settings):
 
 def test_silver_takes_a_rate_corrected_in_bronze_only(load_settings):
     cfg = load_settings({"MARKET": "IN"})
-    fx = _fx_module()
     now = datetime(2026, 12, 30, 10, 0, 0, tzinfo=timezone.utc)
     old = _make_hist([("2016-12-30", 67.93), ("2026-12-28", 85.10)])
     fx.run_ingest_fx_rates(run_id="r1", now=now, fetcher=lambda start, end: old)
@@ -258,7 +245,6 @@ def test_silver_takes_a_rate_corrected_in_bronze_only(load_settings):
 
 def test_rows_without_dates_are_refused(load_settings):
     load_settings({"MARKET": "US"})
-    fx = _fx_module()
     with pytest.raises(RuntimeError, match="without dates"):
         fx.run_ingest_fx_rates(run_id="r1", fetcher=lambda start, end: pd.DataFrame({"Close": [94.5, 95.5]}))
 
@@ -266,7 +252,6 @@ def test_rows_without_dates_are_refused(load_settings):
 @pytest.mark.parametrize("market,prefix,other_prefix", [("IN", "", "us_"), ("US", "us_", "")])
 def test_country_isolation(load_settings, tmp_path, market, prefix, other_prefix):
     cfg = load_settings({"MARKET": market})
-    fx = _fx_module()
     now = datetime(2026, 12, 30, 10, 0, 0, tzinfo=timezone.utc)
     hist = _make_hist([("2026-12-29", 85.20)])
 
@@ -285,7 +270,6 @@ def test_country_isolation(load_settings, tmp_path, market, prefix, other_prefix
 
 def test_failed_download_keeps_old_rows_records_failure_and_raises(load_settings):
     cfg = load_settings({"MARKET": "IN"})
-    fx = _fx_module()
     now = datetime(2026, 12, 30, 10, 0, 0, tzinfo=timezone.utc)
     good = _make_hist([("2026-12-28", 85.10)])
     fx.run_ingest_fx_rates(run_id="r1", now=now, fetcher=lambda start, end: good)
@@ -309,7 +293,6 @@ def test_failed_download_keeps_old_rows_records_failure_and_raises(load_settings
 @pytest.mark.parametrize("bad_result", [None, pd.DataFrame(), pd.DataFrame({"Open": [85.0]})])
 def test_empty_answer_counts_as_failure(load_settings, bad_result):
     cfg = load_settings({"MARKET": "US"})
-    fx = _fx_module()
     now = datetime(2026, 12, 30, 10, 0, 0, tzinfo=timezone.utc)
     good = _make_hist([("2026-12-28", 85.10)])
     fx.run_ingest_fx_rates(run_id="r1", now=now, fetcher=lambda start, end: good)
@@ -325,7 +308,6 @@ def test_empty_answer_counts_as_failure(load_settings, bad_result):
 
 def test_main_backfill_and_failure_returns_normally(load_settings, monkeypatch, caplog):
     load_settings({"MARKET": "IN"})
-    fx = _fx_module()
     seen: list[bool] = []
 
     def fake_run(run_id=None, backfill=False):

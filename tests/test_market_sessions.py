@@ -228,7 +228,7 @@ def test_us_price_of_today_waits_for_the_new_york_close(job, monkeypatch, now, s
     def fetch(tickers, period=None, start=None, end=None):
         asked.append(end)
         return pd.DataFrame({"ticker": "AAPL", "date": ["2026-12-28", "2026-12-29"], "close": [1.0, 2.0],
-                             "adj_close": [1.0, 2.0]})
+                             "adj_close": [1.0, 2.0], "dividends": 0.0, "stock_splits": 0.0})
 
     monkeypatch.setattr(ingest_prices, "fetch_yfinance_prices", fetch)
     frame = ingest_prices.run_ingest_prices(["AAPL"], run_id="r", now_fn=lambda: now)
