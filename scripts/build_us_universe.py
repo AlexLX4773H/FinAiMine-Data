@@ -1,4 +1,4 @@
-﻿"""Build the checked-in US stock list from Wikipedia or a saved copy of its HTML."""
+"""Build the checked-in US stock list from Wikipedia or a saved copy of its HTML."""
 
 import argparse
 import json

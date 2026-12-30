@@ -359,7 +359,7 @@ def _history_dir(root_path: Path) -> Path:
     return root_path / ".history"
 
 
-def etag_of(data: bytes, market: Market | None = None) -> str:
+def etag_of(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
@@ -396,7 +396,7 @@ def _parse(label: str, name: str, model, text: str):
         raise _error(label, name, _schema_errors(e)) from None
 
 
-def write_atomic(path: Path, data: bytes, market: Market | None = None) -> None:
+def write_atomic(path: Path, data: bytes) -> None:
     """Write via a temp file in the same folder, fsync, then os.replace: a reader never sees half a file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp-{secrets.token_hex(4)}")
