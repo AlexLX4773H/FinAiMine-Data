@@ -1220,7 +1220,7 @@ def test_net_income_of_a_quarter_confirms_a_reading_but_is_not_one(tags, profit)
     first = ("2025-01-01", "2025-03-31")
     facts = _facts(NetIncomeLoss=[(*first, -1018.0 if profit < 0 else 520.8)])
     for tag, value in tags.items():
-        _with_entries(facts, tag, _dated([(*first, float(value)), (*YEAR[0], float(value))], "2026-02-15", "0000000001-26-000001"))
+        _with_entries(facts, tag, _dated([(*first, float(value)), (*YEAR[0], 4.0 * value)], "2026-02-15", "0000000001-26-000001"))
     assert _figures(facts)["quarter", "2025-03-31"][1] == pytest.approx(profit)
 
 
