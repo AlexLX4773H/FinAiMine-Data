@@ -1230,6 +1230,9 @@ def test_a_quarter_can_have_sixteen_weeks_but_not_four_months():
     assert _figures(pepsi)["quarter", "2025-12-27"][0] == 30
     assert _figures(_facts(Revenues=[("2025-02-02", "2025-05-24", 45.0)]))["quarter", "2025-05-24"][0] == 45
     assert _figures(_facts(Revenues=[("2025-06-01", "2025-09-30", 30.0)])) == {}
+    # TKO's merger was on September 12: its last quarter still starts in October.
+    tko = parse_results(_facts(Revenues=_year(10, 10, 10, 40), NetIncomeLoss=[("2025-09-12", "2025-12-31", 8.0, "10-K", "2026-02-15")]), "T")
+    assert _row(tko, ticker="T", period_end="2025-12-31", period_type="quarter")["period_start"] == "2025-10-01"
 
 
 @pytest.mark.parametrize("later,fourth", [(30.0, 10), (28.0, None)])

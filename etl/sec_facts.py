@@ -45,10 +45,12 @@ RESTATED_SHARE = 0.1  # an earlier value further away than this isn't a restatem
 COMMON_PROFIT_TAG = "NetIncomeLossAvailableToCommonStockholdersBasic"
 
 ALLOWED_FORM_RE = re.compile(r"^10-[KQ]T?(?:/A)?$")
+QUARTER_DAYS = (80, 100)
+NINE_MONTH_DAYS = (260, 285)  # the year without its last quarter
 # Retailers and PepsiCo split a year into three quarters of 12 weeks and one of 16 or 17 (Kroger's first, Costco's last).
-# Four months are the changeover to another fiscal year (FedEx, 2025).
-QUARTER_DAYS = (80, 119)
-NINE_MONTH_DAYS = (245, 285)  # the year without its last quarter
+# Only exactly these: other long periods start with a merger (TKO, 2023) or a new fiscal year (FedEx, 2025).
+LONG_QUARTER_WEEKS = (16, 17)
+WEEKS_BEFORE_A_LONG_QUARTER = 36
 YEAR_DAYS = (350, 380)
 # This many different quarters and nine months inside a year show that a measure is also in the quarterly reports.
 QUARTERLY_FIGURES = 3
@@ -112,7 +114,9 @@ def _kind(days: int) -> Optional[str]:
     for kind, (low, high) in (("quarter", QUARTER_DAYS), ("nine_months", NINE_MONTH_DAYS), ("year", YEAR_DAYS)):
         if low <= days <= high:
             return kind
-    return None
+    if days + 1 in [7 * weeks for weeks in LONG_QUARTER_WEEKS]:
+        return "quarter"
+    return "nine_months" if days + 1 == 7 * WEEKS_BEFORE_A_LONG_QUARTER else None
 
 
 def _same(a: float, b: float) -> bool:
@@ -463,7 +467,7 @@ def period_results(us_gaap: Mapping[str, Any], ticker: str) -> list[PeriodResult
     for year in sorted(key for key in keys if key[0] == "year"):
         _, start, end = year
         nines = [key for key in keys if key[0] == "nine_months" and key[1] == start
-                 and QUARTER_DAYS[0] <= (end - key[2]).days - 1 <= QUARTER_DAYS[1]]
+                 and _kind((end - key[2]).days - 1) == "quarter"]
         given = max((key for key in out if key[0] == "quarter" and key[2] == end), default=None)
         if not nines:
             continue
