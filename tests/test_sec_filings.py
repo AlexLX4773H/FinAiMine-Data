@@ -640,12 +640,11 @@ def test_moved_cik_warns_and_keeps_stored_rows(monkeypatch, tmp_path, caplog):
     upsert_delta_table(existing, paths["bronze_financial_results"], RESULTS_KEYS)
     upsert_delta_table(existing, paths["silver_financial_results"], RESULTS_KEYS)
 
-    subs_empty_tickers = _load_fixture("XOM-subs.json")  # real file has tickers: []
-    assert subs_empty_tickers["tickers"] == []
+    other_company = {**_load_fixture("XOM-subs.json"), "tickers": ["OTHER"]}
 
     def handler(call):
         if "/submissions/" in call["url"]:
-            return _FakeResp(200, subs_empty_tickers)
+            return _FakeResp(200, other_company)
         pytest.fail(f"Should not fetch {call['url']} when ticker is absent from submissions")
 
     client, _, _ = _make_client(handler)
@@ -920,3 +919,160 @@ def test_a_new_sec_number_keeps_the_first_publication_date(monkeypatch, tmp_path
     days = second.set_index("filing_id")["published_at"]
     for row in first.itertuples():
         assert days[row.filing_id] == row.published_at
+
+
+# --------------------------------------------------------------------------- which figure is the revenue, which the profit
+
+def _facts(**tags: list[tuple[str, str, float] | tuple[str, str, float, str, str]]) -> dict[str, Any]:
+    """Company facts from (start, end, value[, form, filed]); a year is filed in a 10-K, the rest in a 10-Q."""
+    out: dict[str, Any] = {}
+    for tag, figures in tags.items():
+        entries = []
+        for start, end, value, *filing in figures:
+            is_year = (datetime.fromisoformat(end) - datetime.fromisoformat(start)).days > 300
+            form, filed = filing or ("10-K" if is_year else "10-Q", f"{int(end[:4]) + 1}-02-15" if is_year else end)
+            entries.append({"start": start, "end": end, "val": value, "form": form, "filed": filed, "accn": f"0000000001-{filed[2:4]}-{filed[5:7]}{filed[8:]}00"})
+        out[tag] = {"units": {"USD": entries}}
+    return {"cik": 1, "facts": {"us-gaap": out}}
+
+
+def _year(q1: float, q2: float, q3: float, year: float, y: int = 2025) -> list[tuple[str, str, float]]:
+    """The figures a company files in a year: three quarters, nine months, the year."""
+    return [(f"{y}-01-01", f"{y}-03-31", q1), (f"{y}-04-01", f"{y}-06-30", q2), (f"{y}-07-01", f"{y}-09-30", q3),
+            (f"{y}-01-01", f"{y}-09-30", q1 + q2 + q3), (f"{y}-01-01", f"{y}-12-31", year)]
+
+
+SALES, TOTAL, RENT = "RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "OperatingLeaseLeaseIncome"
+YEAR = [("2025-01-01", "2025-12-31")]
+
+
+def _figures(facts: dict[str, Any], ticker: str = "T") -> dict[tuple[str, str], tuple[Any, Any]]:
+    df = parse_results(facts, ticker)
+    clean = lambda v: None if pd.isna(v) else v
+    return {(r.period_type, r.period_end): (clean(r.revenue), clean(r.profit)) for r in df.itertuples()}
+
+
+def _revenue(facts: dict[str, Any], ticker: str = "T") -> tuple[Any, Any]:
+    """The year's and the fourth quarter's revenue."""
+    f = _figures(facts, ticker)
+    return f["year", "2025-12-31"][0], f.get(("quarter", "2025-12-31"), (None, None))[0]
+
+
+def test_a_total_that_only_the_yearly_report_has_is_not_the_revenue():
+    # General Mills: a joint venture's revenue in a note of the 10-K.
+    assert _revenue(_facts(Revenues=[(*YEAR[0], 20.0)], **{SALES: _year(40, 50, 60, 200)})) == (200, 50)
+
+
+def test_a_stray_total_is_found_before_the_first_quarterly_reports_of_a_new_company():
+    # BlackRock's new number: yearly figures for 2025, quarterly reports only from 2027 on.
+    figures = _figures(_facts(Revenues=[(*YEAR[0], 110.0)], **{SALES: [(*YEAR[0], 180.0), *_year(50, 50, 50, 210, 2027)]}))
+    assert figures["year", "2025-12-31"][0] == 180
+
+
+def test_a_total_below_the_sales_stays_when_the_quarterly_reports_have_it_too():
+    # EQT: losses on hedges.
+    assert _revenue(_facts(Revenues=_year(10, 20, 30, 100), **{SALES: _year(40, 50, 60, 200)})) == (100, 40)
+
+
+def test_a_quarter_filed_under_the_dates_of_the_year_does_not_replace_the_year():
+    # Comfort Systems, 10-Q of April 2026.
+    facts = _facts(Revenues=[*_year(18, 22, 25, 91), (*YEAR[0], 18.0, "10-Q", "2026-04-23")])
+    assert _revenue(facts) == (91, 26)
+
+
+def test_a_banks_revenue_is_net_interest_plus_other_income():
+    facts = _facts(InterestIncomeExpenseNet=_year(10, 10, 10, 41), NoninterestIncome=_year(4, 4, 4, 17), **{SALES: _year(2, 2, 2, 8)})
+    assert _revenue(facts) == (58, 16)
+    assert _figures(facts)["quarter", "2025-06-30"][0] == 14
+    assert _revenue({**facts, "facts": {"us-gaap": {**facts["facts"]["us-gaap"], **_facts(Revenues=_year(20, 20, 20, 80))["facts"]["us-gaap"]}}}) == (80, 20)
+    assert _figures(_facts(InterestIncomeExpenseNet=_year(10, 10, 10, 41), NetIncomeLoss=_year(1, 1, 1, 4)))["year", "2025-12-31"] == (None, 4)
+
+
+def test_synchronys_interest_income_is_not_shown_as_revenue():
+    facts = _facts(InterestIncomeExpenseNet=_year(10, 10, 10, 41), NoninterestIncome=_year(4, 4, 4, 17), NetIncomeLoss=_year(1, 1, 1, 4))
+    assert _revenue(facts, "SYF") == (None, None)
+
+
+def test_a_utilitys_revenue_tag_is_known():
+    assert _revenue(_facts(RegulatedAndUnregulatedOperatingRevenue=_year(10, 10, 10, 41))) == (41, 11)
+
+
+def test_rents_are_the_revenue_only_where_they_are_above_the_sales():
+    # Camden files its fees as sales. A company that also lets some space does not live from rents.
+    assert _revenue(_facts(**{RENT: _year(100, 100, 100, 410), SALES: _year(1, 1, 1, 5)})) == (410, 110)
+    assert _revenue(_facts(**{RENT: _year(1, 1, 1, 5), SALES: _year(100, 100, 100, 410)})) == (410, 110)
+    assert _figures(_facts(**{RENT: _year(1, 1, 1, 5), "NetIncomeLoss": _year(1, 1, 1, 4)}))["year", "2025-12-31"] == (None, 4)
+
+
+@pytest.mark.parametrize("ticker,expected", [("HAS", 41), ("RSG", 41), ("ARES", 41), ("T", 55)])
+def test_companies_whose_total_is_not_their_reported_revenue(ticker, expected):
+    assert _revenue(_facts(Revenues=_year(13, 13, 13, 55), **{SALES: _year(10, 10, 10, 41)}), ticker)[0] == expected
+
+
+def test_a_fourth_quarter_needs_the_tag_that_has_the_years_revenue():
+    # Alliant Energy: the utility tag is the whole revenue in the 10-Qs and a small part of it in the 10-K.
+    facts = _facts(RegulatedAndUnregulatedOperatingRevenue=_year(10, 10, 10, 1), Revenues=[(*YEAR[0], 41.0)], **{SALES: _year(10, 10, 10, 41)})
+    assert _revenue(facts) == (41, 11)
+
+
+def test_revenue_of_a_fourth_quarter_whose_profit_the_company_gives_itself():
+    facts = _facts(Revenues=_year(10, 10, 10, 41), NetIncomeLoss=[*_year(1, 1, 1, 5), ("2025-10-01", "2025-12-31", 2.5, "10-K", "2026-02-15")])
+    assert _figures(facts)["quarter", "2025-12-31"] == (11, 2.5)
+    df = parse_results(facts, "T")
+    assert not df["filing_id"].duplicated().any()
+    assert _row(df, ticker="T", period_end="2025-12-31", period_type="quarter")["revision"] == "derived"
+
+
+@pytest.mark.parametrize("tags,profit", [
+    ({"NetIncomeLoss": 10, "ProfitLoss": 12, "NetIncomeLossAvailableToCommonStockholdersBasic": 9}, 10),
+    ({"ProfitLoss": 12, "NetIncomeLossAttributableToNoncontrollingInterest": 2, "NetIncomeLossAvailableToCommonStockholdersBasic": 9}, 10),
+    ({"ProfitLoss": 12, "NetIncomeLossAttributableToNoncontrollingInterest": 0}, 12),
+    ({"ProfitLoss": 12, "NetIncomeLossAvailableToCommonStockholdersBasic": 9}, 12),
+    ({"NetIncomeLossAvailableToCommonStockholdersBasic": 9}, 9),
+])
+def test_the_profit_is_the_owners_share_under_whatever_name(tags, profit):
+    assert _figures(_facts(**{tag: [(*YEAR[0], float(value))] for tag, value in tags.items()}))["year", "2025-12-31"] == (None, profit)
+
+
+# --------------------------------------------------------------------------- companies that moved to a new SEC number
+
+def _moved_company(monkeypatch, tmp_path, *, cik: str, answers: dict[str, Any]):
+    paths = _use_us_market(monkeypatch, tmp_path, [{"ticker": "XOM", "enabled": True, "cik": cik}])
+
+    def handler(call):
+        answer = next(a for part, a in answers.items() if part in call["url"])
+        return _FakeResp(answer) if isinstance(answer, int) else _FakeResp(200, answer)
+
+    client, session, _ = _make_client(handler, max_retries=0)
+    run_ingest_sec_filings(client=client, table_paths=paths)
+    silver = read_delta_table(paths["silver_financial_results"])
+    return silver[silver["period_type"] == "year"].set_index("period_end")["revenue"].to_dict(), session.calls
+
+
+def _subs(cik: int, tickers: list[str]) -> dict[str, Any]:
+    return {"cik": cik, "tickers": tickers, "filings": {"recent": {
+        "form": ["10-K"], "accessionNumber": ["0000000001-26-021500"], "filingDate": ["2026-02-15"], "reportDate": ["2025-12-31"]}}}
+
+
+@pytest.mark.parametrize("old_answer,years", [
+    ({**_facts(Revenues=[("2024-01-01", "2024-12-31", 30.0), (*YEAR[0], 39.0)]), "cik": 34088}, {"2024-12-31": 30, "2025-12-31": 40}),
+    (404, {"2025-12-31": 40}),
+])
+def test_older_reports_come_from_the_former_number(monkeypatch, tmp_path, old_answer, years):
+    got, calls = _moved_company(monkeypatch, tmp_path, cik="0002115436", answers={
+        "submissions/CIK0002115436": _subs(2115436, ["XOM"]),
+        "companyfacts/CIK0002115436": {**_facts(Revenues=[(*YEAR[0], 40.0)]), "cik": 2115436},
+        "companyfacts/CIK0000034088": old_answer,
+    })
+    assert got == years
+    assert len(calls) == 3
+
+
+def test_a_number_without_any_ticker_still_gives_its_own_reports(monkeypatch, tmp_path, caplog):
+    # Sysco, December 2026: the shares moved to a new holding company whose number isn't known yet.
+    with caplog.at_level(logging.WARNING):
+        got, _ = _moved_company(monkeypatch, tmp_path, cik="0000096021", answers={
+            "submissions/": _subs(96021, []), "companyfacts/": {**_facts(Revenues=[(*YEAR[0], 40.0)]), "cik": 96021},
+        })
+    assert got == {"2025-12-31": 40}
+    assert "may be under a new number" in caplog.text

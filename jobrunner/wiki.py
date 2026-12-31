@@ -423,12 +423,19 @@ US_TABLE_DOCS = {
     ),
     "us_bronze_financial_results": (
         "Raw quarterly and yearly US financial results from SEC EDGAR 10-K and 10-Q filings",
-        "Reads USD us-gaap values from SEC companyfacts JSON (etl/ingest_sec_filings.py). Tries an ordered list of revenue tags "
-        "(Revenues, RevenuesNetOfInterestExpense, RevenueFromContractWithCustomerExcludingAssessedTax, "
-        "RevenueFromContractWithCustomerIncludingAssessedTax, SalesRevenueNet) and NetIncomeLoss for profit; leaves revenue null if none fits. "
+        "Reads USD us-gaap values from SEC companyfacts JSON (etl/ingest_sec_filings.py). Revenue is the first of these that a company "
+        "reports: its total (Revenues, RevenuesNetOfInterestExpense, RegulatedAndUnregulatedOperatingRevenue), for a bank net interest "
+        "income plus noninterest income, for a landlord its rents (OperatingLeaseLeaseIncome) where they are above its other sales, then "
+        "sales to customers (RevenueFromContractWithCustomerExcludingAssessedTax or IncludingAssessedTax, SalesRevenueNet). "
+        "A yearly total below the sales is ignored if the quarterly reports don't have it, and yearly figures come from yearly reports. "
+        "Hasbro, Republic Services and Ares use their sales to customers, because their total isn't the revenue they report. "
+        "Profit is the owners' share: NetIncomeLoss, else ProfitLoss less minority interests, else the profit for common shareholders. "
+        "Revenue stays null if none fits (for example Synchrony and APA, whose revenue has no standard tag). "
+        "It is the revenue a company reports, so it can differ from Yahoo's, for example for Visa, Philip Morris and Marriott. "
         "A fourth quarter is derived as year minus nine months using figures known on the year's first filing date and marked revision = 'derived'. "
         "Fiscal quarters may end on any weekday (not only calendar month ends). Dual share classes sharing one CIK download once. "
         "EPS, equity, debt, paid-up capital and face value remain null. Re-downloads only after a new 10-K or 10-Q; missing filings retry after 7 days. "
+        "After a move to a new holding company with a new SEC number, older results come from the former number (FORMER_CIKS, ExxonMobil). "
         "Stocks without a cik in us/universe.json are skipped while SEC_CONTACT_EMAIL is empty.",
         ("source:us_sec_edgar",), "us_ingest_sec_filings",
     ),
