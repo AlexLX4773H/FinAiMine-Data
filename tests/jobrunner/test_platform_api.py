@@ -941,7 +941,7 @@ def test_news_page_uses_the_index_version(tmp_path, monkeypatch):
 
     def replace(self, key, columns, filters):
         write_deltalake(path, data.set_column(1, "headline", pa.array(["new"])), mode="overwrite")
-        assert wh.versions((key,)) == (1,)
+        assert wh.versions((key,))[0][0] == 1
         return original(self, key, columns, filters)
 
     monkeypatch.setattr(Warehouse, "rows", replace)

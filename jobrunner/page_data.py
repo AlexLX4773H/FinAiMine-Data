@@ -1,0 +1,103 @@
+"""Keeps the pages' data ready while jobs write new tables.
+
+Most of what a page shows is worked out once from whole tables, which takes several seconds for the 500 US stocks.
+Without this worker the first visitor after every write waits for that. With it, visitors keep the previous data until
+the new data is complete; then the whole warehouse object on ``app.state`` is replaced, so no page mixes the two.
+The new data is that of the tables as they are at the check: in the middle of a job, some of them can be newer than others.
+
+Only what someone has opened since the start is kept ready. If the worker fails or stops, the warehouse looks for new
+versions by itself again, as it does without the worker.
+"""
+
+import logging
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from config import store
+from config.markets import IN, US, Market
+from jobrunner.config import Settings
+from jobrunner.platform.market import build_market_overview
+from jobrunner.platform.news import load_articles
+from jobrunner.platform.predictions import load_prediction_snapshot
+from jobrunner.platform.stock_rows import build_stocks_response, load_snapshot, sector_pes
+from jobrunner.platform.universe import load_universe
+from jobrunner.platform.warehouse import Warehouse, release_build_memory
+
+logger = logging.getLogger(__name__)
+
+CHECK_S = 60.0
+HOLD_S = 900.0  # longer than any build; renewed at every check
+REST = 5  # a job that writes all the time: at most one part in six of the time goes into building
+SERVICES: tuple[tuple[Market, str, str], ...] = (
+    (IN, "warehouse", "config_store_path"), (US, "us_warehouse", "us_config_store_path"),
+)
+
+
+def prepare(wh: Warehouse, config_root: Path, settings: Settings) -> None:
+    """Build again whatever the pages have used and the new tables have changed."""
+    wh.rebuild()
+    uni = load_universe(config_root, wh)
+    if wh.remembers("stock_views"):
+        build_stocks_response(wh, uni, settings)
+    if wh.remembers("overview_sentiment"):
+        build_market_overview(wh, uni, settings)
+    if wh.remembers("sector_pes"):
+        sector_pes(wh, load_snapshot(wh), uni, settings)
+    if wh.remembers("articles"):
+        load_articles(wh, uni)
+    if wh.remembers("predictions_snapshot"):
+        load_prediction_snapshot(wh)
+
+
+class PageDataWorker:
+    def __init__(self, state: Any, settings: Settings, check_s: float = CHECK_S) -> None:
+        self._state = state
+        self._settings = settings
+        self._check_s = check_s
+        self._stop = threading.Event()  # of the current thread; the next one gets its own
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is None:
+            self._stop = threading.Event()
+            self._thread = threading.Thread(target=self._run, args=(self._stop,), name="page-data", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(timeout=2)  # a build can't be interrupted; the thread is a daemon
+
+    def _run(self, stop: threading.Event) -> None:
+        wait = self._check_s
+        while not stop.wait(wait):
+            started = time.monotonic()
+            self.check(stop)
+            wait = min(max(self._check_s, REST * (time.monotonic() - started)), HOLD_S / 2)
+
+    def check(self, stop: threading.Event | None = None) -> None:
+        """Replace the warehouse of every country whose tables have changed, unless ``stop`` is set meanwhile."""
+        for market, name, config_name in SERVICES:
+            wh: Warehouse = getattr(self._state, name)
+            try:
+                wh.hold(HOLD_S)
+                after = wh.successor()
+                if after is None:
+                    continue
+                started = time.monotonic()
+                after.hold(HOLD_S)
+                prepare(after, getattr(self._state, config_name) or store.root(market=market), self._settings)
+                if stop is not None and stop.is_set():
+                    return
+                after.adopt(wh)
+                after.hold(HOLD_S)  # the full time again, after the build
+                setattr(self._state, name, after)
+                logger.info("New page data for %s, ready after %.1f s.", market.label, time.monotonic() - started)
+                wh = after  # requests that still use the old data keep it; nobody else does
+                release_build_memory()
+            except Exception:
+                wh.release()
+                logger.warning("Could not prepare the page data for %s; the pages build it themselves.", market.label, exc_info=True)

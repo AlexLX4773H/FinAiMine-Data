@@ -66,6 +66,7 @@ from jobrunner.ui_session import (
     derive_ui_secret_key,
     ui_session,
 )
+from jobrunner.page_data import PageDataWorker
 from jobrunner.pages import Web, assistant, tracking, wiki
 from jobrunner.pages import catalog as catalog_pages
 from jobrunner.pages import config as config_pages
@@ -302,9 +303,12 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             await queue.start()
             scheduler.start()
             await sql_engine.start()
+            page_data_worker.start()
         try:
             yield
         finally:
+            if start_background:
+                await run_in_threadpool(page_data_worker.stop)
             try:
                 await run_in_threadpool(live_service.shutdown)
             finally:
@@ -366,6 +370,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     app.state.us_config_store_path = (
         app.state.config_store_path / US.config_subdir if app.state.config_store_path is not None else None)
     app.state.us_intraday_live = us_live_service
+    page_data_worker = PageDataWorker(app.state, settings)
     need = make_need(users, lambda raw: tokens.resolve(db, raw))
     ui_need = make_ui_need(users)
 

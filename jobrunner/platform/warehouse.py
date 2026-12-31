@@ -105,7 +105,7 @@ T = TypeVar("T")
 @dataclass
 class _Cached:
     table: DeltaTable | None
-    version: int | None  # None when the table does not exist
+    version: tuple[int, str] | None  # with the table's id, as a table made anew counts from 0 again; None: no table
     checked_at: float
 
 
@@ -113,6 +113,7 @@ class _Cached:
 class _Memo:
     token: Hashable
     value: Any
+    again: Callable[["Warehouse"], Any] | None = None  # builds it from another warehouse's tables
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,9 @@ class Warehouse:
     from the tables (``derived``, ``memo``) are cached beside them, one entry per name, and rebuilt
     when what they were built from changes. A cached value is shared by every caller: treat it as
     immutable.
+
+    While it is held (``hold``), it stays on the versions it has. ``successor`` is the same warehouse on
+    the newest ones, to be prepared while visitors still use this one (jobrunner.page_data).
     """
 
     def __init__(
@@ -156,6 +160,7 @@ class Warehouse:
         self.recheck_s = recheck_s
         self._clock = clock
         self._pinned = False
+        self._held_until = float("-inf")
         self._datasets: dict[str, Dataset] = {}  # of a pinned view, whose files can't change
         self._cache: dict[str, _Cached] = {}
         self._memos: dict[Hashable, _Memo] = {}
@@ -169,6 +174,44 @@ class Warehouse:
         view._cache = {key: self._entry(key) for key in keys}
         view._pinned = True
         return view
+
+    def hold(self, seconds: float) -> None:
+        """Don't look for newer versions of the tables in use. It ends by itself, so a holder that stops can't freeze them."""
+        self._held_until = self._clock() + seconds
+
+    def release(self) -> None:
+        self._held_until = float("-inf")
+
+    def remembers(self, name: str) -> bool:
+        """Whether a value of this name was asked for since the start."""
+        return any(name in (key, key[-1] if isinstance(key, tuple) else None) for key in list(self._memos))
+
+    def successor(self) -> "Warehouse | None":
+        """A warehouse on the newest versions of the tables in use, or None if they are the same.
+
+        It starts with this one's values. Those of changed tables are built again when they are asked for, or
+        by ``rebuild``; this warehouse keeps its own.
+        """
+        old = dict(self._cache)
+        new = {key: self._newest(key, entry, self._clock()) for key, entry in old.items()}
+        if all(new[key].version == entry.version for key, entry in old.items()):
+            return None
+        after = Warehouse(self.root, self.market, self.recheck_s, self._clock)
+        after._cache, after._memos = new, dict(self._memos)
+        return after
+
+    def adopt(self, before: "Warehouse") -> None:
+        """Take over what visitors had ``before`` build since this successor was made."""
+        for key, entry in list(before._cache.items()):
+            self._cache.setdefault(key, entry)
+        for name, memo in list(before._memos.items()):
+            self._memos.setdefault(name, memo)
+
+    def rebuild(self) -> None:
+        """Bring every value made by ``derived`` up to date."""
+        for memo in list(self._memos.values()):
+            if memo.again is not None:
+                memo.again(self)
 
     def _dataset(self, key: str, table: DeltaTable) -> Dataset:
         # Use native local streams for bounded reads without crossing the Python
@@ -257,27 +300,28 @@ class Warehouse:
         """Pin the Delta version, without retaining raw frames alongside derived values."""
         if self._pinned:
             return self._cache[key]
-        path = self.root / (self.market.db_prefix + TABLES[key])
         with self._table_locks[key]:
             now = self._clock()
             entry = self._cache.get(key)
-            if entry is not None and now - entry.checked_at < self.recheck_s:
+            if entry is not None and (now - entry.checked_at < self.recheck_s or now < self._held_until):
                 return entry
-
-            version: int | None = None
-            table: DeltaTable | None = None
-            if DeltaTable.is_deltatable(str(path)):
-                table = DeltaTable(str(path))
-                version = table.version()
-
-            if entry is not None and entry.version == version:
-                entry.checked_at = now
-            else:
-                entry = _Cached(table=table, version=version, checked_at=now)
-                self._cache[key] = entry
+            entry = self._cache[key] = self._newest(key, entry, now)
             return entry
 
-    def memo(self, name: Hashable, token: Hashable, build: Callable[[], T]) -> T:
+    def _newest(self, key: str, entry: _Cached | None, now: float) -> _Cached:
+        """The table as it is on disk now; ``entry``'s own table object if the version is the same."""
+        path = self.root / (self.market.db_prefix + TABLES[key])
+        version: tuple[int, str] | None = None
+        table: DeltaTable | None = None
+        if DeltaTable.is_deltatable(str(path)):
+            table = DeltaTable(str(path))
+            version = table.version(), str(table.metadata().id)
+        if entry is not None and entry.version == version:
+            table = entry.table
+        return _Cached(table=table, version=version, checked_at=now)
+
+    def memo(self, name: Hashable, token: Hashable, build: Callable[[], T],
+             again: Callable[["Warehouse"], T] | None = None) -> T:
         """``build()``, cached under ``name`` until it is asked for with a different ``token``.
 
         A separate lock per name serializes builds and releases waiters even on failure.
@@ -290,7 +334,7 @@ class Warehouse:
             if hit is not None and hit.token == token:
                 return hit.value
             value = build()
-            self._memos[name] = _Memo(token=token, value=value)
+            self._memos[name] = _Memo(token=token, value=value, again=again)
             return value
 
     def versions(self, keys: tuple[str, ...]) -> tuple:
@@ -322,7 +366,10 @@ class Warehouse:
                     frames.append(_read(key, entry))
             return builder(*frames, versions=versions) if versioned else builder(*frames)
 
-        return self.memo((keys, name), token, build)
+        def again(wh: "Warehouse"):
+            return wh.derived(keys, name, builder, extra, feature_history=feature_history, versioned=versioned)
+
+        return self.memo((keys, name), token, build, again)
 
 
 def _feature_history(entry: _Cached) -> FeatureHistory:

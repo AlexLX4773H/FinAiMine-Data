@@ -59,7 +59,7 @@ class Country:
         """India's services keep their old names on ``app.state``; the US has its own beside them."""
         return getattr(self.request.app.state, name if self.market == IN else f"us_{name}", None)
 
-    @property
+    @cached_property  # one for the whole request: jobrunner.page_data can put a newer one in its place meanwhile
     def warehouse(self) -> Warehouse:
         return self._own("warehouse")
 
