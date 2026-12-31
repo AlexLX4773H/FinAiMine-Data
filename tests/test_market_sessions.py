@@ -190,8 +190,9 @@ def test_us_intraday_job_uses_new_york_days_and_the_sp500(job):
     assert calls == [(date(2026, 12, 28),) * 2, (WINTER, WINTER)]
 
 
-@pytest.mark.parametrize("market, index_works, saved", [(US, True, ["LIVE"]), (US, False, []), (IN, True, [])])
-def test_intraday_tickers_without_data_do_not_stop_the_others_in_the_us(job, market, index_works, saved):
+@pytest.mark.parametrize("market", [IN, US])
+@pytest.mark.parametrize("index_works, saved", [(True, ["LIVE"]), (False, [])])
+def test_intraday_tickers_without_data_do_not_stop_the_others(job, market, index_works, saved):
     """Two dead tickers are asked for from the oldest session, so before everyone else."""
     paths = job(market)
     monday = date(2026, 12, 28)
@@ -211,11 +212,14 @@ def test_intraday_tickers_without_data_do_not_stop_the_others_in_the_us(job, mar
 
     result = ingest_intraday.run_ingest_intraday(["GONE1", "GONE2", "LIVE"], "r1", fetcher=fetch, sleep_fn=waits.append,
                                                  pause_s=0, now_fn=lambda: local(market, WINTER, 20, 0))
-    assert asked[0] == ("GONE1", "GONE2")
+    assert asked[:2] == [("GONE1", "GONE2"), (market.index_ticker,)]
     assert sorted(set(result["ticker"])) == saved
     assert waits == ([] if saved else [30, 60, 120])
     if saved:
-        assert store.load_state("intraday").last_attempt.no_data == ["GONE1", "GONE2"]
+        state = store.load_state("intraday")
+        assert state.last_attempt.no_data == ["GONE1", "GONE2"]
+        assert set(state.keys) == {"LIVE"}
+        assert not intraday_store.read_bars(["LIVE"], [WINTER]).empty
 
 
 def test_us_intraday_keeps_what_it_loaded_when_the_index_check_fails(job):

@@ -95,6 +95,96 @@ def test_new_and_known_tickers_get_their_own_windows(cfg, yahoo, upserts):
     assert keys["INFY.NS"] == KeyRange(covered_from=date(2016, 12, 9), last_date=TODAY)
 
 
+@pytest.fixture
+def indian_history(cfg, monkeypatch):
+    old = KeyRange(covered_from=date(2015, 1, 1), last_date=TODAY - timedelta(days=1))
+    store.save_state("prices", SourceState(source="prices", keys={"TCS.NS": old, "INFY.NS": old}))
+    days = ["2014-01-01", "2015-01-01", "2026-12-08"]
+    bronze = pd.DataFrame({"ticker": "TCS.NS", "date": days, "close": 100.0})
+    monkeypatch.setattr(ingest_prices, "read_delta_table", lambda *a, **kw: bronze.copy())
+    return days
+
+
+@pytest.mark.parametrize("field,value,period", [
+    ("Dividends", 2.0, None), ("Stock Splits", 2.0, None), ("Stock Splits", 1.281, "1mo"),
+])
+def test_indian_event_reloads_only_affected_stock(indian_history, upserts, monkeypatch, field, value, period):
+    calls = []
+
+    def download(tickers, start=None, end=None, period=None, **kw):
+        calls.append((tickers, start, end, period))
+        days = indian_history + [TODAY.isoformat()] if len(calls) > 1 else [TODAY.isoformat()]
+        frame = pd.DataFrame(80.0, index=pd.to_datetime(days),
+                             columns=pd.MultiIndex.from_product([tickers, ["Close", "Adj Close"]]))
+        frame.loc[frame.index[-1], ("TCS.NS", field)] = value
+        return frame
+
+    monkeypatch.setattr(ingest_prices.yf, "download", download)
+    ingest_prices.run_ingest_prices(["TCS.NS", "INFY.NS"], period=period)
+    assert len(calls) == 2 and calls[0][-1] == period
+    assert calls[1] == (["TCS.NS"], "2014-01-01", "2026-12-10", None)
+    assert len(upserts) == 1
+    rows = upserts[0].query("ticker == 'TCS.NS'")
+    assert rows.date.tolist() == indian_history + [TODAY.isoformat()]
+    assert rows.adj_close.tolist() == [80.0] * 4
+    assert store.load_state("prices").keys["TCS.NS"] == KeyRange(covered_from=date(2014, 1, 1), last_date=TODAY)
+
+
+@pytest.mark.parametrize("failure", ["partial", "empty", "error", "cutoff"])
+def test_indian_failed_reload_waits_for_next_run(indian_history, upserts, monkeypatch, caplog, failure):
+    before = store.load_state("prices").keys["TCS.NS"]
+    attempts = []
+
+    def download(tickers, start=None, **kw):
+        days = [TODAY.isoformat()]
+        if start == indian_history[0]:
+            attempts.append(start)
+            if len(attempts) == 1:
+                if failure == "error":
+                    raise RuntimeError("download failed")
+                if failure == "empty":
+                    return pd.DataFrame()
+                if failure == "cutoff":
+                    return pd.DataFrame({"Close": 50.0}, index=pd.to_datetime(indian_history))
+            else:
+                days = indian_history[1:] + days  # one old day is no longer available
+        frame = pd.DataFrame(50.0, index=pd.to_datetime(days),
+                             columns=pd.MultiIndex.from_product([tickers, ["Close"]]))
+        frame.loc[frame.index[-1], ("TCS.NS", "Stock Splits")] = 2.0
+        return frame
+
+    monkeypatch.setattr(ingest_prices.yf, "download", download)
+    ingest_prices.run_ingest_prices(["TCS.NS", "INFY.NS"])
+    assert upserts[0].ticker.tolist() == ["INFY.NS"]
+    assert store.load_state("prices").keys["TCS.NS"] == before
+    assert any("TCS.NS" in r.message and r.levelno >= logging.WARNING for r in caplog.records)
+    ingest_prices.run_ingest_prices(["TCS.NS"])
+    assert len(attempts) == 2
+    prices = upserts[1].set_index("date").close
+    assert pd.isna(prices[indian_history[0]])
+    assert prices.dropna().tolist() == [50.0] * 3
+    assert store.load_state("prices").keys["TCS.NS"].last_date == TODAY
+
+
+def test_indian_no_event_preserves_missing_close_and_window(cfg, yahoo, upserts, monkeypatch):
+    old = KeyRange(covered_from=date(2015, 1, 1), last_date=date(2026, 12, 8))
+    store.save_state("prices", SourceState(source="prices", keys={"TCS.NS": old}))
+
+    def download(**kw):
+        frame = yahoo(**kw)
+        frame.loc[frame.index[0], ("TCS.NS", "Close")] = np.nan
+        return frame
+
+    monkeypatch.setattr(ingest_prices.yf, "download", download)
+    monkeypatch.setattr(ingest_prices, "read_delta_table", lambda *a, **kw: pytest.fail("unexpected read"))
+    ingest_prices.run_ingest_prices(["TCS.NS"])
+    assert yahoo.calls == [{"tickers": ["TCS.NS"], "period": None, "start": "2026-12-03", "end": "2026-12-10"}]
+    assert upserts[0].date.tolist() == ["2026-12-03", "2026-12-09"]
+    assert upserts[0].close.isna().tolist() == [True, False]
+    assert pd.isna(upserts[0].close_source.iloc[0]) and upserts[0].close_source.iloc[1] == "yfinance"
+    assert store.load_state("prices").keys == {"TCS.NS": KeyRange(covered_from=old.covered_from, last_date=TODAY)}
+
+
 def test_tracked_tickers_come_from_the_universe(cfg, yahoo, upserts):
     _set("universe", '"ticker": "TCS.NS",\n      "enabled": true', '"ticker": "TCS.NS",\n      "enabled": false')
     ingest_prices.run_ingest_prices(run_id="r1")

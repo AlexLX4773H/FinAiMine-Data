@@ -126,7 +126,11 @@ _TABLE_BLOCK = re.compile(r"<table\b[^>]*>.*?</table>", re.S)
 TABLE_DOCS = {
     "bronze_prices": (
         "Daily OHLCV and corporate actions per ticker and session",
-        "Loads unadjusted bars, adjusted close, dividends and splits. Today's daily price is stored only after 15:45 IST. The ingestion can fill missing Nifty 50 closes from the official NSE index archive.",
+        "Loads unadjusted bars, adjusted close, dividends and splits. Today's daily price is stored only after 15:45 IST. The ingestion can fill missing Nifty 50 closes from the official NSE index archive. "
+        "A dividend, split or spin-off can change earlier prices. If the answer omits earlier stored closes, "
+        "the job requests that stock's full history, even on a manual period run. It clears up to the greater of "
+        "one day or 1% of stored days missing before the event. If more are missing or the request fails, "
+        "the stock keeps its old prices and dates for a retry on the next run.",
         ("source:yahoo_finance", "source:nse_index"), "ingest_prices",
     ),
     "bronze_prices_intraday": (
@@ -135,6 +139,9 @@ TABLE_DOCS = {
         "A finished session (ingested after 15:45 IST) is loaded once and not fetched again, except once when its first answer was "
         "cut short (a same-evening answer whose last bar starts before 15:00 IST), and after a share split (that evening and once more the next day). "
         "When the market is closed, opening a chart fetches only sessions the table lacks. "
+        "When a batch of two or more tickers is empty, the job checks ^NSEI for the same dates. "
+        "If the index has bars, the job continues and retries the missing tickers next run. Otherwise it waits "
+        "30, 60 and 120 seconds before successive retries. "
         "Finished live bars flush every 5 minutes even with no further viewer requests. "
         "Index volume is stored as null. No silver copy: read directly with session_date and ticker filters. "
         "Retention drops partitions older than sources.intraday.retention_days (default 365).",

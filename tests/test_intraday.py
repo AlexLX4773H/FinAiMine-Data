@@ -287,7 +287,7 @@ def test_ingest_empty_batch_is_treated_like_a_rate_limit(env):
     ingest_intraday.run_ingest_intraday(
         tickers=["A.NS", "B.NS"], run_id="r1", fetcher=lambda *a: calls.append(a) or pd.DataFrame(),
         now_fn=lambda: _ist(d2, 16, 30), sleep_fn=waits.append, pause_s=0)
-    assert waits == [30, 60, 120] and len(calls) == 4
+    assert waits == [30, 60, 120] and len(calls) == 8
     assert store.load_state("intraday").keys == {}
 
 

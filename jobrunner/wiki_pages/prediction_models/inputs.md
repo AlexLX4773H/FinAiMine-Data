@@ -14,7 +14,9 @@ Even though `gold.stock_features` already stores columns like `rsi_14`, `macd_hi
 
 ### Close versus adjusted close
 
-`close` (ordinary close) is the actual price printed on the exchange that day. `adj_close` (adjusted close) rewrites past prices to account for share splits and dividends so a 2-for-1 split does not look like a sudden `-50%` crash.
+`close` (ordinary close) can be rescaled after a split or spin-off. `adj_close` (adjusted close) rewrites past prices to account for share splits and dividends so a 2-for-1 split does not look like a sudden `-50%` crash.
+
+When a dividend, split or spin-off appears and the download omits older stored closes from before the event, the daily job requests the stock's full history. If too many days are missing or the request fails, the job keeps that stock's previous prices and retries on the next run.
 
 In `gold.stock_features`, `sma_20/50/200`, `macd_hist`, `rsi_14`, and `dist_52w` use ordinary `close`. Gold's `volatility_20d` and `excess_return` read `silver.prices.daily_return`, which uses `adj_close` with a fallback to `close`.
 

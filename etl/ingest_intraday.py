@@ -4,8 +4,8 @@ Loads only the last 60 closed sessions (the market index's dates in ``bronze_pri
 FINAL (``_ingested_at`` after ``market.final`` that day) nor already covered by run state
 (``state/intraday.json``); a covered session among the last few that has no rows is asked for again. When
 nothing is missing, makes zero Yahoo API calls. yfinance hides download errors, so a ticker counts as
-covered only when rows came back for it; an entirely empty answer is handled like a rate limit. Outside
-India the index is asked for first: if it has rows, Yahoo is answering and those tickers have no data.
+covered only when rows came back for it. For an empty multi-ticker batch, ask for the market index
+over the same dates. Treat it as a rate limit only if the index also fails to answer.
 
 If ``bronze_prices`` shows a share split after a ticker's last stored intraday session (or within
 its stored window and newer than those rows' ``_ingested_at``), refetches the ticker's full
@@ -23,7 +23,7 @@ import yfinance as yf
 
 from config import settings, store
 from config.market_args import require_market
-from config.markets import IN, Market
+from config.markets import Market
 from config.settings import new_run_id
 from config.store import KeyRange
 from etl import intraday_store, run_state
@@ -348,8 +348,8 @@ def run_ingest_intraday(
                     raw = fetch(batch.tickers, batch.start, batch.end)
                     if len(batch.tickers) > 1 and _is_empty(raw):
                         # Dead tickers share the oldest window, so stopping here would block everyone else.
-                        # India keeps its behaviour: every empty batch counts as a refusal.
-                        if market == IN or not _index_answers(fetch, market, batch):
+                        # Check the index over the same dates before waiting.
+                        if not _index_answers(fetch, market, batch):
                             raise EmptyDownload("rate limit suspected: no rows for any ticker in the batch")
                         logger.warning("No intraday rows for any of %d ticker(s), though Yahoo is answering: %s",
                                        len(batch.tickers), ", ".join(batch.tickers))

@@ -247,6 +247,22 @@ def test_warns_on_remaining_extreme_moves_only(caplog):
     assert any("BIG_JUMP.NS" in w for w in warnings)
 
 
+@pytest.mark.parametrize("prior,factor", [(25.0, 1.0), (250.0, 10.0)])
+def test_silver_after_indian_full_history_reload(tmp_path, monkeypatch, prior, factor):
+    monkeypatch.setattr(spark_config, "DELTA_ENGINE", "deltalake")
+    for name in transform_silver.TABLE_PATHS:
+        monkeypatch.setitem(transform_silver.TABLE_PATHS, name, str(tmp_path / name))
+    bronze = _frame("SYN1.NS", [
+        ("2026-02-25", prior, None, 0.0),
+        ("2026-02-26", prior, None, 0.0),
+        ("2026-02-27", 25.5, None, 10.0),
+    ])
+    write_delta_table(bronze, transform_silver.TABLE_PATHS["bronze_prices"], mode="overwrite", partition_by=["ticker"])
+    silver = transform_silver.transform_silver_prices().sort_values("date")
+    assert silver.split_factor.tolist() == [factor, factor, 1.0]
+    assert silver.daily_return.iloc[1:].tolist() == pytest.approx([0.0, 0.02])
+
+
 def test_silver_and_gold_end_to_end_with_split_factor_schema_evolution(tmp_path, monkeypatch):
     monkeypatch.setattr(spark_config, "DELTA_ENGINE", "deltalake")
     for name in list(transform_silver.TABLE_PATHS):
