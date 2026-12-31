@@ -77,6 +77,30 @@ def _reuse_scores(articles: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([scores[~new], _score_articles(articles[new])]).reindex(articles.index)
 
 
+def _return_prices(df: pd.DataFrame) -> pd.Series:
+    """The price that returns are computed from: adj_close, or the close brought to the same scale.
+
+    A close from the NSE file has no adj_close. Unadjusted, it would stand out from its neighbours before a dividend.
+    ``df`` is sorted by ticker and date, with one row a day.
+    """
+    px = df["adj_close"].where(df["adj_close"].notna(), df["close"]).to_numpy(dtype=float, copy=True)
+    missing = np.flatnonzero(df["adj_close"].isna() & df["close"].gt(0))
+    if len(missing) == 0:
+        return pd.Series(px, index=df.index)
+    tickers, closes = df["ticker"].to_numpy(), df["close"].to_numpy(dtype=float)
+    paid = df["dividends"].fillna(0.0).to_numpy(dtype=float) if "dividends" in df else np.zeros(len(df))
+    for pos in missing[::-1]:
+        dividends = 0.0
+        for after in range(pos + 1, len(df)):
+            if tickers[after] != tickers[pos]:
+                break
+            dividends += paid[after]
+            if closes[after] > 0 and px[after] > 0:
+                px[pos] = closes[pos] * px[after] / closes[after] * (1.0 - dividends / closes[pos])
+                break
+    return pd.Series(px, index=df.index)
+
+
 def transform_silver_prices():
     logger.info("Transforming bronze_prices → silver_prices...")
     df = read_delta_table(TABLE_PATHS["bronze_prices"])
@@ -138,7 +162,7 @@ def transform_silver_prices():
 
     df = repair_splits(df, odd_ratios=market == IN)
 
-    px = df["adj_close"].where(df["adj_close"].notna(), df["close"])
+    px = _return_prices(df)
     grouped = px.groupby(df["ticker"])
     df["daily_return"] = grouped.pct_change(fill_method=None)
     df["price_change"] = grouped.diff()

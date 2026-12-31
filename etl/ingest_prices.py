@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 US_BATCH_SIZE = 50
 ADJ_TOLERANCE = 1e-3  # real rows agree far more closely; a smaller dividend moves a return by less than 0.1%
+MAX_DIVIDEND_DAY_MOVE = 1.18  # a larger move of the close on a dividend day is a split (the smallest usual one is 5:4)
 US_PROBE_PERIOD = "5d"  # long enough to hold a session, whatever the weekend and holidays
 _NUMERIC_COLS = ["open", "high", "low", "close", "adj_close", "volume", "dividends", "stock_splits"]
 _OHLCV_FIELD_MAP = (
@@ -320,14 +321,20 @@ def _adjustment_breaks(df: pd.DataFrame) -> set[str]:
     """Tickers whose adj_close doesn't follow from their closes and dividends.
 
     adj_close / close changes only on a dividend day, by 1 - dividend / the close before. A split leaves it alone,
-    so rows from before a split may still be on the old scale.
+    so rows from before a split may still be on the old scale. Where such rows end on a dividend day, the close
+    before is in other units than the dividend: that day isn't judged.
     """
-    df = df[df["close"].gt(0) & df["adj_close"].gt(0)].sort_values(["ticker", "date"])
+    df = df.sort_values(["ticker", "date"])
+    paid = pd.to_numeric(df["dividends"], errors="coerce").fillna(0.0).groupby(df["ticker"]).cumsum()
+    df = df.assign(paid=paid)[df["close"].gt(0) & df["adj_close"].gt(0)]
+    by_ticker = df.groupby("ticker")
+    before = by_ticker["close"].shift()
+    dividend = by_ticker["paid"].diff()  # with those of days without a close in between
     factor = df["adj_close"] / df["close"]
-    before = df.groupby("ticker")["close"].shift()
-    expected = 1.0 - pd.to_numeric(df["dividends"], errors="coerce").fillna(0.0) / before
     change = factor.groupby(df["ticker"]).shift() / factor
-    return set(df.loc[(change / expected - 1.0).abs() > ADJ_TOLERANCE, "ticker"])
+    off = (change / (1.0 - dividend / before) - 1.0).abs() > ADJ_TOLERANCE
+    other_units = dividend.gt(0) & ~(df["close"] / before).between(1 / MAX_DIVIDEND_DAY_MOVE, MAX_DIVIDEND_DAY_MOVE)
+    return set(df.loc[off & ~other_units, "ticker"])
 
 
 def refresh_adjusted_closes(tickers: Sequence[str], today: datetime.date) -> List[str]:
@@ -337,10 +344,10 @@ def refresh_adjusted_closes(tickers: Sequence[str], today: datetime.date) -> Lis
     Only adj_close changes, and only if the stock's whole history then agrees; else the next run tries again.
     """
     table_path = TABLE_PATHS["bronze_prices"]
-    stored = read_delta_table(table_path, columns=["ticker", "date", "close", "adj_close", "dividends"])
-    if stored.empty or not {"adj_close", "dividends"}.issubset(stored.columns):
+    stored = read_delta_table(table_path, columns=["ticker", "date", "source", "close", "adj_close", "dividends"])
+    if stored.empty or not {"source", "adj_close", "dividends"}.issubset(stored.columns):
         return []
-    stored = stored[stored["ticker"].isin({t.upper() for t in tickers})]
+    stored = stored[stored["ticker"].isin({t.upper() for t in tickers}) & stored["source"].eq("yfinance")]
     broken = sorted(_adjustment_breaks(stored))
     if not broken:
         return []
@@ -349,7 +356,7 @@ def refresh_adjusted_closes(tickers: Sequence[str], today: datetime.date) -> Lis
     fresh = fetch_yfinance_prices(broken, start=first, end=today + datetime.timedelta(days=1))
 
     rows = read_delta_table(table_path)
-    rows = rows[rows["ticker"].isin(broken)].reset_index(drop=True)
+    rows = rows[rows["ticker"].isin(broken) & rows["source"].eq("yfinance")].reset_index(drop=True)
     if not fresh.empty:
         fresh = fresh[fresh["close"].gt(0) & fresh["adj_close"].gt(0)].drop_duplicates(["ticker", "date"], keep="last")
         factor = (fresh["adj_close"] / fresh["close"]).set_axis(pd.MultiIndex.from_frame(fresh[["ticker", "date"]]))
@@ -359,8 +366,8 @@ def refresh_adjusted_closes(tickers: Sequence[str], today: datetime.date) -> Lis
         rows["adj_close"] = new.where(new.notna(), rows["adj_close"])
     failed = _adjustment_breaks(rows)
     if failed:
-        logger.warning("Yahoo's adjusted closes don't agree with the dividends of %d ticker(s) yet; kept as they were, "
-                       "retrying next run: %s", len(failed), ", ".join(sorted(failed)))
+        logger.warning("The adjusted closes of %d ticker(s) don't agree with their dividends, even with Yahoo's history "
+                       "of today; kept as they were, retrying next run: %s", len(failed), ", ".join(sorted(failed)))
     rows = rows[~rows["ticker"].isin(failed)]
     if not rows.empty:
         upsert_delta_table(rows, table_path, key_cols=["ticker", "date", "source"], partition_by=["ticker"])
@@ -716,7 +723,10 @@ def run_ingest_prices(
         logger.info("Upserting %d price rows into %s", len(df), table_path)
         upsert_delta_table(df, table_path, key_cols=["ticker", "date", "source"], partition_by=["ticker"])
         rec.rows = len(df)
-        refresh_adjusted_closes(target_tickers, today)
+        try:
+            refresh_adjusted_closes(target_tickers, today)
+        except Exception:  # the prices are stored; the next run tries again, so the steps after this one can go on
+            logger.exception("Could not refresh the adjusted closes.")
     logger.info("Bronze prices ingest complete.")
     return df
 

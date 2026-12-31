@@ -142,3 +142,75 @@ def test_days_without_a_close_and_splits_ask_for_nothing(bronze, monkeypatch):
 def test_only_the_stocks_of_the_run_are_corrected(bronze, monkeypatch):
     _store(bronze, _rows("IOC.NS", [100.0] * 7, STALE, PAID))
     assert _yahoo(monkeypatch) == [] and ingest_prices.refresh_adjusted_closes(["TCS.NS"], TODAY) == []
+
+
+def _bhavcopy(paths_bronze, day, close):
+    path = paths_bronze.replace("prices", "bhavcopy")
+    spark_config.write_delta_table(pd.DataFrame({
+        "symbol": ["IOC"], "bhav_date": [day], "series": ["EQ"], "close": [close],
+        "delivery_qty": [1.0], "delivery_pct": [50.0]}), path, mode="overwrite")
+
+
+def test_a_close_from_the_nse_file_before_a_dividend_gives_no_false_return(bronze, monkeypatch):
+    """Silver takes a missing close from the NSE file. It has no adj_close, so it needs the one of its neighbours."""
+    gap = [100.0, np.nan] + [100.0] * 5
+    rows = _rows("IOC.NS", gap, [100.0, np.nan] + STALE[2:], PAID)
+    rows.loc[1, ["low", "high"]] = [99.0, 101.0]
+    _store(bronze, rows)
+    _bhavcopy(bronze, DAYS[1], 100.0)
+    _yahoo(monkeypatch, {"IOC.NS": ([100.0] * 7, RIGHT, PAID)})
+    assert ingest_prices.refresh_adjusted_closes(["IOC.NS"], TODAY) == ["IOC.NS"]
+    silver = transform_silver.transform_silver_prices().sort_values("date")
+    assert silver["close"].tolist() == [100.0] * 7 and silver["close_source"].tolist()[1] == "nse_bhavcopy"
+    assert silver["daily_return"].dropna().tolist() == pytest.approx(RETURNS)
+    assert ingest_prices.refresh_adjusted_closes(["IOC.NS"], TODAY) == []
+
+
+@pytest.mark.parametrize("unpriced", [4, 5, 6])
+def test_nse_closes_around_the_dividend_day(bronze, unpriced):
+    closes, adj = [100.0] * 7, list(RIGHT)
+    closes[unpriced] = adj[unpriced] = np.nan
+    rows = _rows("IOC.NS", closes, adj, PAID)
+    rows.loc[unpriced, ["low", "high"]] = [99.0, 101.0]
+    _store(bronze, rows)
+    _bhavcopy(bronze, DAYS[unpriced], 100.0)
+    silver = transform_silver.transform_silver_prices().sort_values("date")
+    assert silver["daily_return"].dropna().tolist() == pytest.approx(RETURNS)
+
+
+def test_a_dividend_on_a_day_without_a_close_is_still_counted(bronze, monkeypatch):
+    gap = [100.0] * 5 + [np.nan, 100.0]
+    _store(bronze, _rows("IOC.NS", gap, [98.0] * 5 + [np.nan, 100.0], PAID))
+    assert _yahoo(monkeypatch) == [] and ingest_prices.refresh_adjusted_closes(["IOC.NS"], TODAY) == []
+
+
+def test_a_dividend_where_the_old_split_scale_ends_blocks_nothing(bronze, monkeypatch):
+    """1 Dec is on the scale from before a split of 4 Dec; the 2 rupees of 2 Dec are in new units."""
+    paid = [0.0, 2.0, 0.0, 0.0, 0.0, 2.0, 0.0]
+    closes, splits = [200.0] + [100.0] * 6, [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0]
+    right = [98.0 * 0.98] + [98.0] * 4 + [100.0] * 2
+    _store(bronze, _rows("IOC.NS", closes, [196.0, 100.0, 100.0, 98.0, 98.0, 100.0, 100.0], paid, splits))
+    _yahoo(monkeypatch, {"IOC.NS": ([100.0] * 7, right, paid)})
+    assert ingest_prices.refresh_adjusted_closes(["IOC.NS"], TODAY) == ["IOC.NS"]
+    assert _load(bronze, "IOC.NS")["adj_close"].tolist() == pytest.approx([2 * right[0]] + right[1:])
+    assert ingest_prices.refresh_adjusted_closes(["IOC.NS"], TODAY) == []
+
+
+def test_rows_of_another_source_are_left_alone(bronze, monkeypatch):
+    other = _rows("IOC.NS", [101.0], [90.0], days=DAYS[:1]).assign(source="other")
+    _store(bronze, _rows("IOC.NS", [100.0] * 7, STALE, PAID), other)
+    _yahoo(monkeypatch, {"IOC.NS": ([100.0] * 7, RIGHT, PAID)})
+    assert ingest_prices.refresh_adjusted_closes(["IOC.NS"], TODAY) == ["IOC.NS"]
+    after = _load(bronze, "IOC.NS")
+    assert len(after) == 8 and after.loc[after["source"] == "other", "adj_close"].tolist() == [90.0]
+
+
+def test_a_failed_refresh_does_not_fail_the_price_job(bronze, monkeypatch, caplog):
+    def refuse(*args):
+        raise RuntimeError("no answer")
+
+    _yahoo(monkeypatch, {"IOC.NS": ([100.0] * 7, RIGHT, PAID)})
+    monkeypatch.setattr(ingest_prices, "refresh_adjusted_closes", refuse)
+    ingest_prices.run_ingest_prices(["IOC.NS"])
+    assert len(_load(bronze, "IOC.NS")) == 7 and store.load_state("prices").keys["IOC.NS"].last_date == TODAY
+    assert any("adjusted closes" in r.message and r.levelno == logging.ERROR for r in caplog.records)
