@@ -2,7 +2,7 @@
 
 Companies name both in many ways, and a name can also stand for a part of the whole or for a slip in a filing. Each
 possible meaning is a *measure*: its figures by period, with every value they have had. The year decides: its measure is
-also used for its quarters, and a fourth quarter has to add up with the year.
+also used for its quarters, and a fourth quarter has to be of the same measure and restatement.
 """
 
 import math
@@ -11,7 +11,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from statistics import median
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 # Total revenue under its several names, then sales to customers. The second kind can be only a part of the total.
 TOTAL_REVENUE_TAGS = ("Revenues", "RevenuesNetOfInterestExpense", "RegulatedAndUnregulatedOperatingRevenue")
@@ -39,7 +39,8 @@ MINORITY_SHARES = (
     (MINORITY_TAG,), (FIXED_MINORITY_TAG, REDEEMABLE_MINORITY_TAG), (MINORITY_TAG, REDEEMABLE_MINORITY_TAG),
     (FIXED_MINORITY_TAG,), (REDEEMABLE_MINORITY_TAG,),
 )
-PREFERRED_SHARE = 0.35  # preferred dividends above this part of the profit are more likely a wrong minority share
+# Preferred dividends above this part of what the company usually earns are more likely a wrong minority share.
+PREFERRED_SHARE = 0.35
 RESTATED_SHARE = 0.1  # an earlier value further away than this isn't a restatement but another figure
 COMMON_PROFIT_TAG = "NetIncomeLossAvailableToCommonStockholdersBasic"
 
@@ -49,8 +50,12 @@ NINE_MONTH_DAYS = (260, 285)
 YEAR_DAYS = (350, 380)
 # This many different quarters and nine months inside a year show that a measure is also in the quarterly reports.
 QUARTERLY_FIGURES = 3
+FIRST_YEAR, LAST_YEAR, LARGEST = 1990, 2100, 1e15  # anything outside is a slip in a filing
+SMALL_SHARE = 0.01  # better the profit with this much of minorities than a profit of another kind
 SAME = 0.005  # two figures this close are one figure, rounded differently
 ADDS_UP = 0.001  # a fourth quarter may differ from the year less nine months by this part of the year
+ROUNDING = 0.0005  # two sums this close differ only by rounding, or by one million if they are in whole millions
+MILLION = 1e6
 
 
 @dataclass(frozen=True)
@@ -96,9 +101,9 @@ def _to_number(raw: Any) -> Optional[float]:
         return None
     try:
         val = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    return val if math.isfinite(val) else None
+    return val if math.isfinite(val) and abs(val) <= LARGEST else None
 
 
 def _kind(days: int) -> Optional[str]:
@@ -110,6 +115,10 @@ def _kind(days: int) -> Optional[str]:
 
 def _same(a: float, b: float) -> bool:
     return abs(a - b) <= SAME * abs(b)
+
+
+def _equal(a: float, b: float) -> bool:
+    return abs(a - b) <= max(ROUNDING * abs(b), MILLION if a % MILLION == b % MILLION == 0 else 0)
 
 
 def _in_filing_order(items: Sequence[Filed]) -> list[Filed]:
@@ -124,8 +133,11 @@ def _inside(period: Period, year: Period) -> bool:
     return period[0] != "year" and year[1] - timedelta(days=7) <= period[1] and period[2] <= year[2] + timedelta(days=7)
 
 
-def _measure(us_gaap: Mapping[str, Any], tag: str) -> Measure:
-    """The valid 10-K and 10-Q dollar figures of one tag. Yearly figures only from yearly reports."""
+def _measure(us_gaap: Mapping[str, Any], tag: str, *, can_repeat: bool = False) -> Measure:
+    """The valid 10-K and 10-Q dollar figures of one tag. Yearly figures only from yearly reports.
+
+    ``can_repeat``: a part of the year can really have the year's amount (the minorities' share, often the same small one).
+    """
     tag_obj = us_gaap.get(tag)
     units = tag_obj.get("units") if isinstance(tag_obj, Mapping) else None
     entries = units.get("USD") if isinstance(units, Mapping) else None
@@ -139,11 +151,13 @@ def _measure(us_gaap: Mapping[str, Any], tag: str) -> Measure:
             continue
         kind = _kind((end - start).days)
         # A quarterly report can give one quarter, or the last twelve months, as if they were a fiscal year.
-        if kind is None or end.year > 2100 or (kind == "year" and not form.startswith("10-K")):
+        if kind is None or not FIRST_YEAR < end.year < LAST_YEAR or (kind == "year" and not form.startswith("10-K")):
             continue
         found[kind, start, end].append(
             Filed(val, form, str(item.get("filed") or "").strip()[:10], str(item.get("accn") or "").strip()))
 
+    if can_repeat:
+        return {key: _in_filing_order(items) for key, items in found.items()}
     # Some filings repeat the year's figure under the dates of one quarter.
     years = {key: {it.val for it in items if it.val} for key, items in found.items() if key[0] == "year"}
     out: Measure = {}
@@ -159,7 +173,7 @@ def _combine(measures: Sequence[Measure], join: Callable[..., float]) -> Measure
     """Several measures as one figure, only where one filing has them all."""
     out: Measure = {}
     for key in set(measures[0]).intersection(*measures[1:]):
-        by_filing = [{it.accn: it for it in measure[key]} for measure in measures]
+        by_filing = [{it.accn: it for it in measure[key] if it.accn} for measure in measures]
         shared = set(by_filing[0]).intersection(*by_filing[1:])
         items = [Filed(join(*(filings[accn].val for filings in by_filing)), by_filing[0][accn].form, by_filing[0][accn].filed, accn)
                  for accn in shared]
@@ -224,31 +238,45 @@ def _revenue_measures(us_gaap: Mapping[str, Any], ticker: str) -> list[Measure]:
 
 # --------------------------------------------------------------------------- profit
 
+def _usual_profit(whole: Measure, key: Period) -> float:
+    """The largest profit or loss of such a period within a year: one weak quarter says little about the dividends."""
+    return max(abs(items[-1].val) for (kind, _, end), items in whole.items()
+               if kind == key[0] and abs((end - key[2]).days) <= YEAR_DAYS[1])
+
+
 def _owners_profit(whole: Measure, minorities: Mapping[str, Measure], common: Measure) -> Measure:
     """The whole profit less the minorities' share, where it is clear what that share is.
 
-    The profit for common shareholders tells which reading is right: they agree, or differ by preferred dividends if the
-    general minority tag has the share. Anything else is unknown (only one of two parts).
+    The profit for common shareholders tells which reading is right: they are equal, or differ by preferred dividends if
+    the general minority tag has the share. Anything else is unknown (only one of two parts).
     """
     readings = [
         _combine([whole, *(minorities[tag] for tag in tags)], lambda profit, *shares: profit - sum(shares))
         for tags in MINORITY_SHARES
     ]
     readings.append(_combine([whole, minorities[MINORITY_TAG]], lambda profit, share: profit - abs(share)))  # wrong sign (Freeport)
-    shares_by_end = [(key[2], abs(items[-1].val)) for share in minorities.values() for key, items in share.items()]
+    shares_by_end = [(key[2], abs(items[-1].val), tag) for tag, share in minorities.items() for key, items in share.items()]
     out: Measure = {}
     for key, items in whole.items():
         profit = items[-1].val
-        shares = [abs(share[key][-1].val) for share in minorities.values() if key in share]
-        if not shares:  # not given for this period: judge by the periods around it
-            shares = [val for end, val in shares_by_end if abs((end - key[2]).days) <= YEAR_DAYS[1]]
-        without = items if all(val <= SAME * abs(profit) for val in shares) else None
+        shares = [val for share in minorities.values() if key in share and (val := abs(share[key][-1].val))]
+        near = [(val, tag) for end, val, tag in shares_by_end if val and abs((end - key[2]).days) <= YEAR_DAYS[1]]
+        around = [val for val, _ in near]
+        # Without a share for this period, the periods around it tell whether the company has minorities at all.
+        without = items if all(val <= SAME * abs(profit) for val in shares or around) else None
         general = readings[0].get(key)
         if key in common:
             target = common[key][-1].val
             match = min((r[key] for r in [*readings, whole] if key in r), key=lambda r: abs(r[-1].val - target))
-            if not _same(match[-1].val, target):
-                match = next((r for r in (without, general) if r and 0 <= r[-1].val - target <= PREFERRED_SHARE * abs(r[-1].val)), None)
+            unknown_but_small = items if all(val <= SMALL_SHARE * abs(profit) for val in around) else None
+            if {tag for _, tag in near} == {MINORITY_TAG} and (general or unknown_but_small):
+                # Nothing but the general tag: it is the whole share, and the common profit can be of another kind (PNC's
+                # is without the business it sold). Only its sign can be wrong.
+                match = match if _equal(match[-1].val, target) else general or unknown_but_small
+            elif not _equal(match[-1].val, target):
+                most = PREFERRED_SHARE * _usual_profit(whole, key)
+                least = 0 if around else -most  # without minorities there is nothing to mistake (CME)
+                match = next((r for r in (general, without) if r and least <= r[-1].val - target <= most), None)
         else:
             match = without or general
         if match is not None:  # a first filing can have the minorities' share with the wrong sign
@@ -259,7 +287,7 @@ def _owners_profit(whole: Measure, minorities: Mapping[str, Measure], common: Me
 def _profit_measures(us_gaap: Mapping[str, Any]) -> list[Measure]:
     """What can stand for the profit that belongs to the company's owners, best first."""
     common = _measure(us_gaap, COMMON_PROFIT_TAG)
-    minorities = {tag: _measure(us_gaap, tag) for tag in (MINORITY_TAG, FIXED_MINORITY_TAG, REDEEMABLE_MINORITY_TAG)}
+    minorities = {tag: _measure(us_gaap, tag, can_repeat=True) for tag in (MINORITY_TAG, FIXED_MINORITY_TAG, REDEEMABLE_MINORITY_TAG)}
     return [_measure(us_gaap, PROFIT_TAG), _owners_profit(_measure(us_gaap, PROFIT_WITH_MINORITIES_TAG), minorities, common), common]
 
 
@@ -276,14 +304,21 @@ def _years_measure(measures: Sequence[Measure], key: Period) -> Optional[int]:
     return _first_with(measures, max(around, key=lambda year: (year[2], year[1]))) if around else None
 
 
-def _choose(measures: Sequence[Measure], key: Period, *, as_the_year: bool) -> Optional[Figure]:
-    index = _years_measure(measures, key) if as_the_year and key[0] == "quarter" else None
+def _choose(measures: Sequence[Measure], key: Period) -> Optional[Figure]:
+    index = _years_measure(measures, key) if key[0] == "quarter" else None
     if index is None or key not in measures[index]:
         index = _first_with(measures, key)
     if index is None:
         return None
     items = measures[index][key]
-    return Figure(items[-1].val, items[-1], _first_day(items))
+    return Figure(items[-1].val, items[-1], _first_public(measures, key, items))
+
+
+def _first_public(measures: Sequence[Measure], key: Period, items: Sequence[Filed]) -> Optional[str]:
+    """The first day with any of these amounts for the period, also under another name."""
+    amounts = {it.val for it in items}
+    days = [day for measure in measures if (day := _first_day([it for it in measure.get(key, ()) if it.val in amounts]))]
+    return min(days, default=None)
 
 
 def _known_by(items: Optional[Sequence[Filed]], day: str) -> Optional[Filed]:
@@ -316,46 +351,90 @@ def _year_less_nine_months(measures: Sequence[Measure], year: Period, nine: Peri
     return None
 
 
-def _fourth_quarter(measures: Sequence[Measure], year: Period, nine: Period, given: Period, *,
-                    others: Sequence[float] = ()) -> Optional[Figure]:
-    """The quarter's own figure if it adds up with the year, else the year less nine months.
+def _by_quarters(measure: Measure, year: Period, given: Period) -> list[tuple[Filed, Filed, bool]]:
+    """The fourth quarter in every report that gives the year and its first three quarters, the newest first.
 
-    ``others`` is for revenue: what the year's other quarters brought in. If a restatement leaves several possible fourth
-    quarters, the one nearest to them is of the same business. A quarter above all of them together is the year's figure
-    in the wrong place.
+    All of them are of one restatement, so this is the surest source. Each item: the year, the fourth quarter, and whether
+    it had to be calculated because the report doesn't give it. If it gives one that doesn't add up, its quarters are
+    something else (Xcel's without a charge, in 2021).
+    """
+    out = []
+    for whole in reversed(measure.get(year, ())):
+        in_report = lambda items: next((it for it in items if it.accn == whole.accn), None)
+        quarters = {key[2]: it.val for key, items in measure.items()
+                    if key[0] == "quarter" and _inside(key, year) and key[2] < given[1] and (it := in_report(items))}
+        if whole.accn and len(quarters) == 3:
+            rest, own = whole.val - sum(quarters.values()), in_report(measure.get(given, ()))
+            if own is None:
+                out.append((whole, Filed(rest, whole.form, whole.filed, whole.accn), True))
+            elif abs(own.val - rest) <= ADDS_UP * abs(whole.val):
+                out.append((whole, own, False))
+    return out
+
+
+def _fourth_quarter_day(measures: Sequence[Measure], year: Period, nine: Period, given: Period) -> Optional[str]:
+    """The first day the quarter was given, or could be calculated from the year and the nine months."""
+    days = [_first_day(measure.get(given, ())) for measure in measures]
+    for measure in measures:
+        both = [_first_day(measure.get(key, ())) for key in (year, nine)]
+        days.append(max(both) if all(both) else None)
+    return min((day for day in days if day), default=None)
+
+
+def _fourth_quarter(measures: Sequence[Measure], year: Period, nine: Period, given: Period, *,
+                    others: Sequence[float], is_revenue: bool) -> Optional[Figure]:
+    """The fourth quarter, of the same measure and the same restatement as the year if possible.
+
+    In this order: from a report with all four quarters; the year less the newest nine months, if the three quarters
+    confirm them and a later report repeats the year unchanged; the quarter's own figure if it adds up with the year less nine months;
+    that difference. ``others`` are the year's other quarters. If a restatement leaves several possible fourth
+    quarters of revenue, the one nearest to them is of the same business. Revenue above all of them together is the year's
+    figure in the wrong place.
     """
     best = _first_with(measures, year)
     derived = _year_less_nine_months(measures, year, nine)
-    direct = {n: measure[given] for n, measure in enumerate(measures) if given in measure}
-    days = [_first_day(items) for items in direct.values()] + [
-        day for measure in measures
-        if year in measure and (day := _first_day(measure[year])) and _known_by(measure.get(nine), day) is not None
-    ] + ([derived.filed] if derived else [])
-    published = min((day for day in days if day), default=None)
-
+    published = min((day for day in (_fourth_quarter_day(measures, year, nine, given), derived and derived.filed) if day), default=None)
+    direct = [measure[given][-1] for measure in measures if given in measure]
     if best is None:
-        own = next(iter(direct.values()), None)
-        chosen = own[-1] if own else None
+        chosen = direct[0] if direct else None
     else:
-        whole, part, own = measures[best][year][-1], measures[best].get(nine), direct.get(best)
+        whole, part = measures[best][year][-1], measures[best].get(nine)
+        tables = _by_quarters(measures[best], year, given)
+        for table_year, quarter, calculated in tables:
+            if _same(table_year.val, whole.val):
+                return Figure(quarter.val, quarter, published, derived=calculated)
+        restated = Filed(whole.val - part[-1].val, whole.form, whole.filed, whole.accn) if part else None
+        confirmed = part is not None and len(others) == 3 and abs(sum(others) - part[-1].val) <= ADDS_UP * abs(whole.val)
         # The newest figures are of one restatement if the year was filed again after the nine months. If it wasn't, only
         # the other quarters can tell.
-        fits = part is not None and (whole.filed >= part[-1].filed or bool(others))
-        restated = Filed(whole.val - part[-1].val, whole.form, whole.filed, whole.accn) if fits else None
-        calculated = [it for it in (derived, restated) if it is not None]
-        given_figures = [items[-1] for items in ([own] if own else []) + [i for n, i in direct.items() if n != best]]
-        chosen = next((it for it in given_figures if any(abs(it.val - sum_.val) <= ADDS_UP * abs(whole.val) for sum_ in calculated)), None)
-        if chosen is None and others and calculated:
-            chosen = min([*calculated, *([own[-1]] if own else [])], key=lambda it: abs(it.val - median(others)))
-        elif chosen is None and calculated:
-            chosen = calculated[0]
-        elif chosen is None and given_figures:
-            chosen = given_figures[0]
-        if chosen in calculated:
+        fits = part is not None and (whole.filed >= part[-1].filed or (is_revenue and bool(others)) or (
+            derived is None and confirmed))
+        differences = [it for it in (derived, restated if fits else None) if it is not None]
+        before = _known_by(measures[best][year], part[-1].filed) if confirmed else None
+        # Revised nine months are usually followed by a revised year, so the year has to be filed again, unchanged.
+        if before is not None and before.val == whole.val and whole.filed > part[-1].filed:
+            differences = [restated]
+        own = measures[best][given][-1] if given in measures[best] else None
+        if own is not None and any(abs(own.val - it.val) <= ADDS_UP * abs(whole.val) for it in differences):
+            chosen = own
+        elif tables:
+            return Figure(tables[0][1].val, tables[0][1], published, derived=tables[0][2])
+        elif differences and is_revenue and others:
+            chosen = min([*differences, *([own] if own else [])], key=lambda it: abs(it.val - median(others)))
+        elif differences:
+            chosen = differences[0]
+        else:
+            chosen = own or (direct[0] if direct else None)
+        if chosen in differences:
             return Figure(chosen.val, chosen, published, derived=True)
-    if chosen is None or (len(others) == 3 and chosen.val > sum(others) > 0):
+    if chosen is None or (is_revenue and len(others) == 3 and chosen.val > sum(others) > 0):
         return None
     return Figure(chosen.val, chosen, published)
+
+
+def _by_end(figures: Iterable[tuple[date, Optional[Figure]]]) -> list[float]:
+    """The figures that exist, one for each last day."""
+    return list({end: figure.val for end, figure in figures if figure is not None}.values())
 
 
 def period_results(us_gaap: Mapping[str, Any], ticker: str) -> list[PeriodResult]:
@@ -363,9 +442,10 @@ def period_results(us_gaap: Mapping[str, Any], ticker: str) -> list[PeriodResult
     revenues, profits = _revenue_measures(us_gaap, ticker), _profit_measures(us_gaap)
     keys = {key for measure in (*revenues, *profits) for key in measure}
     out: dict[Period, PeriodResult] = {
-        key: PeriodResult(*key, _choose(revenues, key, as_the_year=True), _choose(profits, key, as_the_year=False))
+        key: PeriodResult(*key, _choose(revenues, key), _choose(profits, key))
         for key in sorted(keys) if key[0] != "nine_months"
     }
+    done: dict[date, PeriodResult] = {}
     for year in sorted(key for key in keys if key[0] == "year"):
         _, start, end = year
         nines = [key for key in keys if key[0] == "nine_months" and key[1] == start
@@ -375,11 +455,16 @@ def period_results(us_gaap: Mapping[str, Any], ticker: str) -> list[PeriodResult
             continue
         nine = max(nines)
         quarter = given or ("quarter", nine[2] + timedelta(days=1), end)
-        others = [result.revenue.val for key, result in out.items()
-                  if _inside(key, year) and key[2] != end and result.revenue is not None]
-        result = PeriodResult(*quarter, _fourth_quarter(revenues, year, nine, quarter, others=others),
-                              _fourth_quarter(profits, year, nine, quarter))
+        inside = [result for key, result in out.items() if _inside(key, year) and key[2] != end]
+        revenue = _fourth_quarter(revenues, year, nine, quarter, is_revenue=True, others=_by_end(
+            (result.end, result.revenue) for result in inside))
+        profit = _fourth_quarter(profits, year, nine, quarter, is_revenue=False, others=_by_end(
+            (result.end, result.profit) for result in inside))
+        if end in done:  # the same year with another start date: only what the first one lacks
+            revenue, profit = done[end].revenue or revenue, done[end].profit or profit
+            out.pop(("quarter", done[end].start, end), None)
         out.pop(quarter, None)
-        if result.revenue is not None or result.profit is not None:
-            out[quarter] = result
+        done[end] = PeriodResult(*quarter, revenue, profit)
+        if revenue is not None or profit is not None:
+            out[quarter] = done[end]
     return list(out.values())

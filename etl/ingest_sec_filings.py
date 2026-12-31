@@ -300,18 +300,18 @@ def _is_for(payload: Mapping[str, Any], cik: str) -> bool:
 
 
 def _former_facts(client: SecClient, cik: str) -> Optional[dict[str, Any]]:
-    """The older reports of a company that has a new SEC number. A failed download fails the company, so that it is retried."""
+    """The older reports of a company that has a new SEC number.
+
+    Without them the company fails for this run and is asked for again: once its rows are stored, it is only read again
+    after its next report.
+    """
     former = FORMER_CIKS.get(cik)
     if former is None:
         return None
-    try:
-        facts = client.get_json(COMPANY_FACTS_URL.format(cik=former))
-    except SecNotFound:
-        facts = {}
-    if _is_for(facts, former) and isinstance(facts.get("facts"), Mapping):
+    facts = client.get_json(COMPANY_FACTS_URL.format(cik=former))
+    if _is_for(facts, former) and isinstance(facts.get("facts"), Mapping) and facts["facts"].get("us-gaap"):
         return facts
-    logger.warning("SEC companyfacts of the former CIK %s of CIK %s are unusable; its older results are missing.", former, cik)
-    return None
+    raise SecError(f"companyfacts of its former CIK {former} are unusable")
 
 
 def _with_older_rows(rows: list[dict[str, Any]], older: list[dict[str, Any]]) -> list[dict[str, Any]]:

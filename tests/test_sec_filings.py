@@ -1116,6 +1116,111 @@ def test_two_start_dates_for_a_year_and_a_fourth_quarter_given_by_the_company():
     assert _row(df, ticker="T", period_end="2025-12-31", period_type="quarter")["profit"] == 8
 
 
+def _dated(figures: list[tuple[str, str, float]], filed: str, accn: str, form: str = "10-K") -> list[dict[str, Any]]:
+    """Figures of one filing, as entries of a tag."""
+    return [{"start": s, "end": e, "val": v, "form": form, "filed": filed, "accn": accn} for s, e, v in figures]
+
+
+def _with_entries(facts: dict[str, Any], tag: str, entries: list[dict[str, Any]]) -> dict[str, Any]:
+    facts["facts"]["us-gaap"].setdefault(tag, {"units": {"USD": []}})["units"]["USD"].extend(entries)
+    return facts
+
+
+@pytest.mark.parametrize("tag,field", [("Revenues", 0), ("NetIncomeLoss", 1)])
+@pytest.mark.parametrize("own,fourth", [
+    ([14.0], 14),  # Dell, fiscal 2021: without VMware
+    ([], 14),  # STERIS, fiscal 2023: the report gives the year and three quarters
+])
+def test_a_report_with_the_whole_year_decides_the_fourth_quarter(tag, field, own, fourth):
+    year = _year(18, 19, 18, 100)
+    restated = [(*year[0][:2], 11.0), (*year[1][:2], 12.0), (*year[2][:2], 13.0), (*YEAR[0], 50.0), *((*Q4, v) for v in own)]
+    facts = _with_entries(_facts(**{tag: year}), tag, _dated(restated, "2027-02-15", "0000000001-27-000001"))
+    assert _figures(facts)["quarter", "2025-12-31"][field] == fourth
+
+
+def test_quarters_that_do_not_add_up_with_their_report_do_not_count():
+    # Xcel, 2021: the yearly report has the quarters without a charge.
+    others = [("2025-01-01", "2025-03-31", 11.0), ("2025-04-01", "2025-06-30", 12.0), ("2025-07-01", "2025-09-30", 13.0), (*Q4, 13.0), (*YEAR[0], 100.0)]
+    facts = _with_entries(_facts(NetIncomeLoss=_year(18, 19, 18, 100)), "NetIncomeLoss", _dated(others, "2027-02-15", "0000000001-27-000001"))
+    assert _figures(facts)["quarter", "2025-12-31"][1] == 45
+
+
+def test_a_fourth_quarter_of_the_common_profit_is_not_the_owners():
+    # Prologis: the preferred dividends are less than the rounding allowed for the year.
+    facts = _facts(NetIncomeLoss=_year(1000, 1000, 1000, 4000), **{COMMON: [*_year(999, 999, 999, 3996), (*Q4, 999.0, "10-K", "2026-02-15")]})
+    assert _figures(facts)["quarter", "2025-12-31"][1] == 1000
+
+
+def test_the_same_minorities_share_in_the_nine_months_and_the_year():
+    # Truist and Caterpillar: nothing for the minorities in the fourth quarter.
+    facts = _facts(ProfitLoss=_year(100, 100, 100, 400), **{MINORITY: _year(10, 10, 10, 30), COMMON: _year(85, 85, 85, 350)})
+    figures = _figures(facts)
+    assert (figures["year", "2025-12-31"][1], figures["quarter", "2025-12-31"][1]) == (370, 100)
+
+
+def test_the_quarters_use_the_profit_of_their_year():
+    # A company that gives its common profit as net income in some quarters only.
+    facts = _facts(NetIncomeLoss=[("2025-01-01", "2025-03-31", 80.0)], ProfitLoss=_year(100, 100, 100, 400),
+                   **{MINORITY: _year(5, 5, 5, 20), COMMON: _year(80, 80, 80, 320)})
+    figures = _figures(facts)
+    assert [figures["quarter", end][1] for end in ("2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31")] == [95, 95, 95, 95]
+
+
+@pytest.mark.parametrize("tags,profit", [
+    # PNC, 2020: the common profit is without the business it sold.
+    ({"ProfitLoss": 3655, MINORITY: 7, COMMON: -808}, 3648),
+    # CME: no minorities, and a common profit above the whole one.
+    ({"ProfitLoss": 1154, COMMON: 1168}, 1154),
+    # Boston Scientific: the minorities have a small loss.
+    ({"ProfitLoss": 1592, MINORITY: -1, COMMON: 1565}, 1593),
+])
+def test_the_owners_profit_beside_another_common_profit(tags, profit):
+    assert _figures(_facts(**{tag: [(*YEAR[0], float(value))] for tag, value in tags.items()}))["year", "2025-12-31"][1] == profit
+
+
+@pytest.mark.parametrize("repeated,fourth", [(True, 6), (False, 10)])
+def test_revised_nine_months_count_once_a_later_report_repeats_the_year(repeated, fourth):
+    # Duke, 2019. Before that report it is not known whether the year will be revised too (it usually is).
+    year = _year(10, 10, 10, 40)
+    facts = _facts(NetIncomeLoss=year)
+    revised = [*((*q[:2], q[2] + d) for q, d in zip(year, (0, 1, 3))), (*year[3][:2], 34.0)]
+    _with_entries(facts, "NetIncomeLoss", _dated(revised, "2026-11-05", "0000000001-26-000900", "10-Q"))
+    if repeated:
+        _with_entries(facts, "NetIncomeLoss", _dated([(*YEAR[0], 40.0)], "2027-02-15", "0000000001-27-000001"))
+    assert _figures(facts)["quarter", "2025-12-31"][1] == fourth
+
+
+@pytest.mark.parametrize("later,fourth", [(30.0, 10), (28.0, None)])
+def test_later_nine_months_need_the_quarters_to_confirm_them(later, fourth):
+    # SharkNinja, 2025: its nine months came a year later, as a comparison.
+    facts = _facts(NetIncomeLoss=[*_year(10, 10, 10, 40)[:3], *_year(10, 10, 10, 40)[4:]])
+    _with_entries(facts, "NetIncomeLoss", _dated([("2025-01-01", "2025-09-30", later)], "2026-11-04", "0000000001-26-000900", "10-Q"))
+    assert _figures(facts).get(("quarter", "2025-12-31"), (None, None))[1] == fourth
+    if fourth:
+        row = _row(parse_results(facts, "T"), ticker="T", period_end="2025-12-31", period_type="quarter")
+        assert row["published_at"] == "2026-11-04"
+
+
+def test_a_figure_keeps_its_first_day_under_another_name():
+    # Alliant Energy, 2024.
+    facts = _facts(Revenues=[(s, e, v, "10-K", "2027-02-15") for s, e, v in _year(10, 10, 10, 41)], **{SALES: _year(10, 10, 10, 41)})
+    first = _row(parse_results(_facts(**{SALES: _year(10, 10, 10, 41)}), "T"), ticker="T", period_end="2025-06-30", period_type="quarter")
+    row = _row(parse_results(facts, "T"), ticker="T", period_end="2025-06-30", period_type="quarter")
+    assert row["published_at"] == first["published_at"] < "2027"
+
+
+@pytest.mark.parametrize("bad", [("0001-01-01", "0001-12-31", 5.0), ("2025-01-01", "2025-03-31", 10**400), ("2025-01-01", "2025-03-31", 1e300)])
+def test_impossible_dates_and_amounts_are_ignored(bad):
+    assert _revenue(_facts(Revenues=[bad, *_year(10, 10, 10, 41)])) == (41, 11)
+
+
+def test_figures_without_a_filing_number_are_not_joined():
+    entries = lambda value, filed: _dated([("2025-01-01", "2025-03-31", value)], filed, "", "10-Q")
+    facts = _facts(NetIncomeLoss=_year(1, 1, 1, 4))
+    _with_entries(_with_entries(facts, "InterestIncomeExpenseNet", entries(11.0, "2025-05-01")), "NoninterestIncome", entries(-11.0, "2026-05-01"))
+    assert _figures(facts)["quarter", "2025-03-31"] == (None, 1)
+
+
 # --------------------------------------------------------------------------- companies that moved to a new SEC number
 
 def _moved_company(monkeypatch, tmp_path, *, cik: str, answers: dict[str, Any], ticker: str = "XOM"):
@@ -1138,24 +1243,21 @@ def _subs(cik: int, tickers: list[str]) -> dict[str, Any]:
         "form": ["10-K"], "accessionNumber": ["0000000001-26-021500"], "filingDate": ["2026-02-15"], "reportDate": ["2025-12-31"]}}}
 
 
-@pytest.mark.parametrize("old_answer,years", [
-    ({**_facts(Revenues=[("2024-01-01", "2024-12-31", 30.0), (*YEAR[0], 39.0)]), "cik": 34088}, {"2024-12-31": 30, "2025-12-31": 40}),
-    (404, {"2025-12-31": 40}),
-])
-def test_older_reports_come_from_the_former_number(monkeypatch, tmp_path, old_answer, years):
+def test_older_reports_come_from_the_former_number(monkeypatch, tmp_path):
     got, calls = _moved_company(monkeypatch, tmp_path, cik="0002115436", answers={
         "submissions/CIK0002115436": _subs(2115436, ["XOM"]),
         "companyfacts/CIK0002115436": {**_facts(Revenues=[(*YEAR[0], 40.0)]), "cik": 2115436},
-        "companyfacts/CIK0000034088": old_answer,
+        "companyfacts/CIK0000034088": {**_facts(Revenues=[("2024-01-01", "2024-12-31", 30.0), (*YEAR[0], 39.0)]), "cik": 34088},
     })
-    assert got == years
+    assert got == {"2024-12-31": 30, "2025-12-31": 40}
     assert len(calls) == 3
 
 
-def test_failed_older_reports_are_asked_for_again_the_next_day(monkeypatch, tmp_path):
+@pytest.mark.parametrize("bad", [500, 404, {"cik": 34088, "facts": {}}, {**_facts(Revenues=[(*YEAR[0], 1.0)]), "cik": 1}])
+def test_failed_older_reports_are_asked_for_again_the_next_day(monkeypatch, tmp_path, bad):
     new = {"submissions/CIK0002115436": _subs(2115436, ["XOM"]),
            "companyfacts/CIK0002115436": {**_facts(Revenues=[(*YEAR[0], 40.0)]), "cik": 2115436}}
-    assert _moved_company(monkeypatch, tmp_path, cik="0002115436", answers={**new, "companyfacts/CIK0000034088": 500})[0] == {}
+    assert _moved_company(monkeypatch, tmp_path, cik="0002115436", answers={**new, "companyfacts/CIK0000034088": bad})[0] == {}
     old = {**_facts(Revenues=[("2024-01-01", "2024-12-31", 30.0)]), "cik": 34088}
     got, _ = _moved_company(monkeypatch, tmp_path, cik="0002115436", answers={**new, "companyfacts/CIK0000034088": old})
     assert got == {"2024-12-31": 30, "2025-12-31": 40}
