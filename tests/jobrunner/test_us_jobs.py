@@ -332,43 +332,68 @@ def _fails(error):
 
 
 @pytest.mark.parametrize("pipeline", ["us_pipeline_daily", "us_pipeline_train", "us_backfill"])
-def test_the_us_pipeline_pages_list_what_run_pipeline_really_does(ran, pipeline):
-    run_pipeline.main(list(JOBS[pipeline].argv[2:]))
-    assert [job_id for job_id, _ in ran] == [spec.id for spec in pipeline_steps(pipeline)]
+def test_the_us_pipeline_pages_list_what_run_pipeline_really_does(ran, caplog, pipeline):
+    expected = [spec.id for spec in pipeline_steps(pipeline)]
+    with caplog.at_level(logging.INFO, logger="FinAiMine-Data"):
+        run_pipeline.main(list(JOBS[pipeline].argv[2:]))
+    assert [job_id for job_id, _ in ran] == expected
+    markers = [r.getMessage() for r in caplog.records if r.getMessage().startswith((">>> JOB ", "<<< JOB "))]
+    assert markers == [m for jid in expected for m in (f">>> JOB {jid}", f"<<< JOB {jid} done")]
     kwargs = dict(ran)
     assert kwargs["us_ingest_prices"]["backfill"] is (pipeline == "us_backfill")
     # Not named: these then follow their own switch and list on the Config page.
     assert kwargs["us_ingest_sec_filings"]["tickers"] is None and kwargs["us_ingest_logos"]["tickers"] is None
 
 
-def test_the_us_model_pipeline_page_matches_too(ran, monkeypatch):
+def test_the_us_model_pipeline_page_matches_too(ran, monkeypatch, caplog):
     report = run_pipeline.TrainingReport(run_id="r", gold_usable=True, succeeded=["pooled-gb"])
     monkeypatch.setattr(run_pipeline, "train_and_predict_with_report",
                         lambda **kw: (ran.append(("us_train_models", kw)), (pd.DataFrame(), report))[1])
-    run_pipeline.main(list(JOBS["us_pipeline_models"].argv[2:]))
-    assert [job_id for job_id, _ in ran] == [spec.id for spec in pipeline_steps("us_pipeline_models")]
+    expected = [spec.id for spec in pipeline_steps("us_pipeline_models")]
+    with caplog.at_level(logging.INFO, logger="FinAiMine-Data"):
+        run_pipeline.main(list(JOBS["us_pipeline_models"].argv[2:]))
+    assert [job_id for job_id, _ in ran] == expected
+    markers = [r.getMessage() for r in caplog.records if r.getMessage().startswith((">>> JOB ", "<<< JOB "))]
+    assert markers == [m for jid in expected for m in (f">>> JOB {jid}", f"<<< JOB {jid} done")]
+
+    bad = run_pipeline.TrainingReport(run_id="r", gold_usable=True, failed=["pooled-gb"])
+    monkeypatch.setattr(run_pipeline, "train_and_predict_with_report", lambda **kw: (pd.DataFrame(), bad))
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="FinAiMine-Data"):
+        with pytest.raises(RuntimeError, match="Model pipeline failed"):
+            run_pipeline.main(list(JOBS["us_pipeline_models"].argv[2:]))
+    assert "<<< JOB us_train_models failed" in caplog.text
 
 
-def test_named_tickers_and_skip_news_reach_the_us_steps(ran):
-    run_pipeline.main(["--market", "US", "--tickers", "aapl,brk-b", "--skip-news"])
+def test_named_tickers_and_skip_news_reach_the_us_steps(ran, caplog):
+    with caplog.at_level(logging.INFO, logger="FinAiMine-Data"):
+        run_pipeline.main(["--market", "US", "--tickers", "aapl,brk-b", "--skip-news"])
     kwargs = dict(ran)
     assert "us_ingest_news" not in kwargs
+    assert ">>> JOB us_ingest_news" not in caplog.text and "<<< JOB us_ingest_news" not in caplog.text
     for step in ("prices", "intraday", "fundamentals", "sec_filings", "logos"):
         assert kwargs[f"us_ingest_{step}"]["tickers"] == ["AAPL", "BRK-B"], step
 
 
 @pytest.mark.parametrize("name", ["run_ingest_intraday", "run_ingest_sec_filings", "run_ingest_instruments",
                                   "run_ingest_logos", "run_ingest_fx_rates"])
-def test_an_optional_us_source_never_stops_the_run(ran, monkeypatch, name):
+def test_an_optional_us_source_never_stops_the_run(ran, monkeypatch, caplog, name):
     monkeypatch.setattr(run_pipeline, name, _fails(RuntimeError("down")))
-    run_pipeline.main(["--market", "US", "--train"])
+    with caplog.at_level(logging.INFO, logger="FinAiMine-Data"):
+        run_pipeline.main(["--market", "US", "--train"])
     assert [i for i, _ in ran] == [s.id for s in pipeline_steps("us_pipeline_train") if s.id != US_FUNCTIONS[name]]
+    job_id = US_FUNCTIONS[name]
+    msgs = [r.getMessage() for r in caplog.records]
+    assert msgs.index(f">>> JOB {job_id}") < next(i for i, m in enumerate(msgs) if "failed; continuing" in m) < msgs.index(f"<<< JOB {job_id} failed")
 
 
-def test_unsaved_profiles_dont_stop_the_run_but_unsaved_fundamentals_do(ran, monkeypatch):
+def test_unsaved_profiles_dont_stop_the_run_but_unsaved_fundamentals_do(ran, monkeypatch, caplog):
     monkeypatch.setattr(run_pipeline, "run_ingest_fundamentals", _fails(us_profile.ProfileError("no profiles")))
-    run_pipeline.main(["--market", "US"])
+    with caplog.at_level(logging.INFO, logger="FinAiMine-Data"):
+        run_pipeline.main(["--market", "US"])
     assert ran[-1][0] == "us_qa_checks"
+    msgs = [r.getMessage() for r in caplog.records]
+    assert msgs.index(">>> JOB us_ingest_fundamentals") < next(i for i, m in enumerate(msgs) if "Company profiles failed" in m) < msgs.index("<<< JOB us_ingest_fundamentals failed")
     ran.clear()
     monkeypatch.setattr(run_pipeline, "run_ingest_fundamentals", _fails(RuntimeError("disk full")))
     with pytest.raises(RuntimeError, match="disk full"):

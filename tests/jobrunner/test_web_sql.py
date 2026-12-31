@@ -1,8 +1,11 @@
 """The SQL editor page: run, poll, cancel, CSV, history and the engine pill (the engine is a fake here)."""
 
+import re
+
 import pandas as pd
 import pytest
 from deltalake import write_deltalake
+from fastapi.testclient import TestClient
 
 from jobrunner.sql_engine import QueryResult
 
@@ -152,3 +155,61 @@ def test_sql_status_poller_targets_itself_not_results(logged_in):
     assert 'id="sql-form"' in page
     assert 'hx-disinherit="hx-target hx-swap"' in page
     assert 'class="sql-engine" hx-get="/partials/sql-status" hx-trigger="every 5s" hx-target="this"' in page
+
+
+def test_clear_history_button_and_permissions(app, client_as, login, db):
+    admin = client_as("admin")
+    reader = client_as("reader")
+    writer = client_as("writer")
+    app.state.users.create("demoted_viewer", "reader", "viewer-password-1")
+    viewer = TestClient(app)
+    assert login(viewer, password="viewer-password-1", username="demoted_viewer").status_code == 303
+    viewer.csrf = re.search(r'name="csrf-token" content="([^"]+)"', viewer.get("/").text).group(1)
+    app.state.users.set_role("demoted_viewer", "viewer")
+
+    # Empty history: button is present in DOM but hidden.
+    empty_page = admin.get("/sql").text
+    assert 'id="sql-clear-history"' in empty_page
+    assert 'data-has-history="0"' in empty_page
+    assert 'hidden' in empty_page[empty_page.index('id="sql-clear-history"'):empty_page.index(">Clear History</button>")]
+
+    # Seed queries: anonymous (old), reader1, writer1, and a hidden US query by admin.
+    db.add_query("SELECT 1", "2026-12-06T09:00:00+00:00", 10, 1, None, username=None, uses_us=False)
+    db.add_query("SELECT 2", "2026-12-06T09:01:00+00:00", 10, 1, None, username="reader1", uses_us=False)
+    db.add_query("SELECT 3", "2026-12-06T09:02:00+00:00", 10, 1, None, username="writer1", uses_us=False)
+    db.add_query("SELECT * FROM us_gold.secret", "2026-12-06T09:03:00+00:00", 10, 1, None, username="admin", uses_us=True)
+
+    # Confirm message differs between admin and others; button is visible when history has rows.
+    admin_sql = admin.get("/sql").text
+    assert "Clear the query history of everyone? This can't be undone." in admin_sql.replace("&#39;", "'")
+    assert 'data-has-history="1"' in admin_sql
+    reader_sql = reader.get("/sql").text
+    assert "Clear your own queries from the history? This can't be undone." in reader_sql.replace("&#39;", "'")
+
+    # Missing CSRF refused; viewer refused.
+    assert reader.post("/sql/history/clear").status_code == 403
+    assert post(viewer, "/sql/history/clear").status_code in (401, 403)
+
+    # Reader clears only their own; anonymous, writer1 and hidden US stay; response leaks nothing of US or counts.
+    res = post(reader, "/sql/history/clear")
+    assert res.status_code == 200
+    assert res.headers["HX-Trigger"] == '{"showToast": "History cleared"}'
+    assert "SELECT 2" not in res.text
+    assert "SELECT 1" in res.text and "SELECT 3" in res.text
+    assert "us_gold" not in res.text and "secret" not in res.text
+    assert [q.sql for q in db.list_queries(10, include_us=True)] == [
+        "SELECT * FROM us_gold.secret", "SELECT 3", "SELECT 1"
+    ]
+
+    # Writer clears only their own.
+    res_w = post(writer, "/sql/history/clear")
+    assert res_w.status_code == 200
+    assert "SELECT 3" not in res_w.text and "SELECT 1" in res_w.text
+
+    # Admin clears everything (including old unnamed row and US row).
+    res_a = post(admin, "/sql/history/clear")
+    assert res_a.status_code == 200
+    assert res_a.headers["HX-Trigger"] == '{"showToast": "History cleared"}'
+    assert 'data-has-history="0"' in res_a.text
+    assert "No queries yet." in res_a.text
+    assert db.list_queries(10, include_us=True) == []

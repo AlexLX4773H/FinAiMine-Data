@@ -1,13 +1,17 @@
 {% extends "base.html" %}
+{% from "partials/search_field.html" import search_field %}
 {% block title %}Jobs{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Jobs</h1>
-  <p class="muted">Run any step of the pipeline. One job runs at a time; the rest wait in the queue. Open a folder to see its jobs.</p>
+  <div class="page-head-main">
+    <h1>Jobs</h1>
+    <p class="muted">Run any step of the pipeline. One job runs at a time; the rest wait in the queue. Open a folder to see its jobs.</p>
+  </div>
+  {{ search_field("jobs", "Search jobs", "Job name or description", "jobs", "job") }}
 </div>
 <div class="card">
   <div class="table-scroll">
-  <table id="job-table" class="table jobs" data-sortable data-poll="/partials/jobs?view=jobs" data-poll-every="5000">
+  <table id="job-table" class="table jobs" data-sortable data-poll="/partials/jobs?view=jobs" data-poll-every="5000" data-filter-list="jobs">
     {% include "partials/job_table.html" %}
   </table>
   </div>

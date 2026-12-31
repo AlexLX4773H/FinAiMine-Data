@@ -20,6 +20,7 @@
 
   function startStream(pre) {
     var runId = pre.getAttribute("data-run");
+    var headerUrl = pre.getAttribute("data-header") || ("/runs/" + encodeURIComponent(runId) + "/partials/header");
     var follow = true;
     var opened = false;
     pre.addEventListener("scroll", function () {
@@ -37,8 +38,8 @@
     source.addEventListener("done", function () {
       source.close();
       if (window.htmx) {
-        window.htmx.ajax("GET", "/runs/" + encodeURIComponent(runId) + "/partials/header", {
-          target: "#run-header", swap: "innerHTML"
+        window.htmx.ajax("GET", headerUrl, {
+          target: "#run-header", swap: "outerHTML"
         });
       }
     });
@@ -95,6 +96,248 @@
     }
   }
 
+  // Shared client-side search filter: any [data-search-for="<group>"] filters all [data-filter-list="<group>"].
+  var filterSnapshots = {};
+  var filterActive = {};
+
+  function anyFilterActiveForFolder(folder) {
+    var list = folder.closest ? folder.closest("[data-filter-list]") : null;
+    if (!list) return false;
+    var group = list.getAttribute("data-filter-list");
+    return !!(group && filterActive[group]);
+  }
+
+  function itemSearchText(item) {
+    if (item.hasAttribute("data-filter-text")) {
+      return (item.getAttribute("data-filter-text") || "").toLowerCase();
+    }
+    var clone = item.cloneNode(true);
+    var skip = clone.querySelectorAll("button, select, option, form, details, script, style, .sr-only");
+    for (var i = 0; i < skip.length; i++) {
+      if (skip[i].parentNode) skip[i].parentNode.removeChild(skip[i]);
+    }
+    return (clone.textContent || "").toLowerCase();
+  }
+
+  function setItemVisible(item, visible) {
+    item.hidden = !visible;
+    var next = item.nextElementSibling;
+    if (next && next.classList && next.classList.contains("preview-row")) {
+      next.hidden = !visible;
+    }
+  }
+
+  // A ticked row that a form would send stays in view, so the search can't hide what the button acts on.
+  function isKept(item) {
+    return !!item.querySelector("input[data-filter-keep]:checked");
+  }
+
+  function wordsMatch(text, terms) {
+    for (var i = 0; i < terms.length; i++) {
+      if (text.indexOf(terms[i]) === -1) return false;
+    }
+    return true;
+  }
+
+  function directChildrenByAttr(root, selector, ownerFolder) {
+    var all = root.querySelectorAll(selector);
+    var out = [];
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      var parent = el.parentElement ? el.parentElement.closest("[data-filter-folder]") : null;
+      if (parent === ownerFolder) out.push(el);
+    }
+    return out;
+  }
+
+  function showWholeFolder(folder, open) {
+    folder.hidden = false;
+    if (open && folder.hasAttribute("data-folder")) setFolderOpen(folder, true);
+    var items = folder.querySelectorAll("[data-filter-item]");
+    for (var i = 0; i < items.length; i++) setItemVisible(items[i], true);
+    var subFolders = folder.querySelectorAll("[data-filter-folder]");
+    for (var j = 0; j < subFolders.length; j++) {
+      subFolders[j].hidden = false;
+      if (subFolders[j].hasAttribute("data-folder")) setFolderOpen(subFolders[j], true);
+    }
+    return items.length > 0 ? items.length : 1;
+  }
+
+  function filterFolder(folder, terms, ancestorText) {
+    var ownName = (folder.getAttribute("data-filter-folder-name") || "").toLowerCase();
+    var combinedName = (ancestorText + " " + ownName).trim();
+    if (wordsMatch(combinedName, terms)) {
+      var shownCount = showWholeFolder(folder, true);
+      return { total: shownCount, visible: shownCount, matched: true };
+    }
+    var subFolders = directChildrenByAttr(folder, "[data-filter-folder]", folder);
+    var directItems = directChildrenByAttr(folder, "[data-filter-item]", folder);
+    var total = 0;
+    var visible = 0;
+    var matched = false;
+    for (var i = 0; i < subFolders.length; i++) {
+      var sub = filterFolder(subFolders[i], terms, combinedName);
+      total += sub.total;
+      visible += sub.visible;
+      if (sub.matched) matched = true;
+    }
+    for (var j = 0; j < directItems.length; j++) {
+      var item = directItems[j];
+      total++;
+      var text = (combinedName + " " + itemSearchText(item)).trim();
+      var ok = wordsMatch(text, terms) || isKept(item);
+      setItemVisible(item, ok);
+      if (ok) {
+        visible++;
+        matched = true;
+      }
+    }
+    if (subFolders.length === 0 && directItems.length === 0) {
+      total = 1;
+    }
+    folder.hidden = !matched;
+    if (matched && folder.hasAttribute("data-folder")) setFolderOpen(folder, true);
+    return { total: total, visible: visible, matched: matched };
+  }
+
+  function captureFolderSnapshot(lists) {
+    var snap = {};
+    for (var i = 0; i < lists.length; i++) {
+      var folders = lists[i].querySelectorAll("[data-folder]");
+      for (var j = 0; j < folders.length; j++) {
+        snap[folders[j].getAttribute("data-folder")] = folders[j].classList.contains("is-open");
+      }
+    }
+    return snap;
+  }
+
+  function restoreFolderSnapshot(lists, snap) {
+    var stored = openFolderIds();
+    for (var i = 0; i < lists.length; i++) {
+      var folders = lists[i].querySelectorAll("[data-folder]");
+      for (var j = 0; j < folders.length; j++) {
+        var f = folders[j];
+        var id = f.getAttribute("data-folder");
+        var wasOpen = snap && Object.prototype.hasOwnProperty.call(snap, id)
+          ? snap[id]
+          : stored.indexOf(id) !== -1;
+        setFolderOpen(f, wasOpen);
+      }
+    }
+  }
+
+  function applyFilterWidget(widget) {
+    var group = widget.getAttribute("data-search-for");
+    var input = widget.querySelector("[data-search-input]");
+    var countEl = widget.querySelector("[data-search-count]");
+    if (!group || !input) return;
+    var raw = (input.value || "").trim();
+    var terms = raw ? raw.toLowerCase().split(/\s+/) : [];
+    var lists = document.querySelectorAll('[data-filter-list="' + group + '"]');
+    if (!terms.length) {
+      for (var i = 0; i < lists.length; i++) {
+        var items = lists[i].querySelectorAll("[data-filter-item]");
+        for (var j = 0; j < items.length; j++) setItemVisible(items[j], true);
+        var folders = lists[i].querySelectorAll("[data-filter-folder]");
+        for (var k = 0; k < folders.length; k++) folders[k].hidden = false;
+      }
+      if (filterActive[group]) {
+        restoreFolderSnapshot(lists, filterSnapshots[group]);
+        filterActive[group] = false;
+        delete filterSnapshots[group];
+      }
+      if (countEl) countEl.textContent = "";
+      document.dispatchEvent(new CustomEvent("filterchange", { detail: { group: group, query: "" } }));
+      return;
+    }
+    if (!filterActive[group]) {
+      filterSnapshots[group] = captureFolderSnapshot(lists);
+      filterActive[group] = true;
+    }
+    var total = 0;
+    var visible = 0;
+    for (var l = 0; l < lists.length; l++) {
+      var list = lists[l];
+      if (list.matches && list.matches("[data-filter-folder]")) {
+        var selfRes = filterFolder(list, terms, "");
+        total += selfRes.total;
+        visible += selfRes.visible;
+        continue;
+      }
+      var topFolders = directChildrenByAttr(list, "[data-filter-folder]", null);
+      for (var tf = 0; tf < topFolders.length; tf++) {
+        var res = filterFolder(topFolders[tf], terms, "");
+        total += res.total;
+        visible += res.visible;
+      }
+      var topItems = directChildrenByAttr(list, "[data-filter-item]", null);
+      for (var ti = 0; ti < topItems.length; ti++) {
+        var row = topItems[ti];
+        total++;
+        var ok = wordsMatch(itemSearchText(row), terms);
+        setItemVisible(row, ok);
+        if (ok) visible++;
+      }
+    }
+    if (countEl) {
+      if (visible === 0) {
+        countEl.textContent = "Nothing matches \u201c" + raw + "\u201d.";
+      } else {
+        var noun = widget.getAttribute("data-search-noun") || "items";
+        var nounOne = widget.getAttribute("data-search-noun-one") || noun;
+        countEl.textContent = visible + " of " + total + " " + (total === 1 ? nounOne : noun);
+      }
+    }
+    document.dispatchEvent(new CustomEvent("filterchange", { detail: { group: group, query: raw } }));
+  }
+
+  function reapplyFilters(target) {
+    var widgets = document.querySelectorAll("[data-search-for]");
+    for (var i = 0; i < widgets.length; i++) {
+      var group = widgets[i].getAttribute("data-search-for");
+      if (!filterActive[group]) continue;
+      var lists = document.querySelectorAll('[data-filter-list="' + group + '"]');
+      var overlaps = false;
+      for (var j = 0; j < lists.length; j++) {
+        if (lists[j] === target || lists[j].contains(target) || (target.contains && target.contains(lists[j]))) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (overlaps) applyFilterWidget(widgets[i]);
+    }
+  }
+
+  function syncSqlClearButton() {
+    var btn = document.getElementById("sql-clear-history");
+    var rows = document.getElementById("sql-history-list");
+    if (btn && rows) {
+      btn.hidden = rows.getAttribute("data-has-history") !== "1";
+    }
+  }
+
+  function initSearchFilters() {
+    var widgets = document.querySelectorAll("[data-search-for]");
+    for (var i = 0; i < widgets.length; i++) {
+      (function (widget) {
+        var input = widget.querySelector("[data-search-input]");
+        if (!input || input.hasAttribute("data-search-ready")) return;
+        input.setAttribute("data-search-ready", "1");
+        input.addEventListener("input", function () { applyFilterWidget(widget); });
+        input.addEventListener("keydown", function (event) {
+          if (event.key === "Escape" && input.value !== "") {
+            event.preventDefault();
+            input.value = "";
+            applyFilterWidget(widget);
+          }
+        });
+        if ((input.value || "").trim()) applyFilterWidget(widget);
+      })(widgets[i]);
+    }
+  }
+
+  var pendingFocusId = null;
+
   document.body.addEventListener("click", function (event) {
     var button = event.target.closest ? event.target.closest(".folder-toggle") : null;
     if (!button) return;
@@ -102,6 +345,7 @@
     if (!folder) return;
     var open = !folder.classList.contains("is-open");
     setFolderOpen(folder, open);
+    if (anyFilterActiveForFolder(folder)) return;
     var id = folder.getAttribute("data-folder");
     var ids = openFolderIds().filter(function (x) { return x !== id; });
     if (open) ids.push(id);
@@ -109,10 +353,26 @@
   });
   // htmx fires afterSwap on each swapped-in element; after an outerHTML swap detail.target is the
   // removed node, so enhance the element the event fired on.
+  document.body.addEventListener("htmx:beforeSwap", function (event) {
+    var target = event.detail && event.detail.target;
+    var active = document.activeElement;
+    if (target && active && active.id && target.contains && target.contains(active)) {
+      pendingFocusId = active.id;
+    }
+  });
   document.body.addEventListener("htmx:afterSwap", function (event) {
     var target = event.target || document;
     initFolders(target);
     initSortables(target);
+    reapplyFilters(target);
+    syncSqlClearButton();
+    if (pendingFocusId) {
+      var restore = document.getElementById(pendingFocusId);
+      if (restore && (!target.contains || target.contains(restore))) {
+        try { restore.focus({ preventScroll: true }); } catch (e) { restore.focus(); }
+      }
+      pendingFocusId = null;
+    }
   });
 
   // Table sorting: any table[data-sortable] or .nb-html table. 1st click ascending, 2nd click descending.
@@ -522,6 +782,8 @@
 
   initFolders(document);
   initSortables(document);
+  initSearchFilters();
+  syncSqlClearButton();
   var log = document.querySelector("#log[data-stream]");
   if (log) startStream(log);
   var polled = document.querySelectorAll("[data-poll]");

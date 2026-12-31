@@ -143,6 +143,15 @@ def register(app: FastAPI, web: Web) -> None:
     def sql_history(request: Request):
         return web.render(request, "partials/sql_history.html", history=web.view(request).queries(HISTORY_SHOWN))
 
+    @app.post("/sql/history/clear", dependencies=web.need("reader", csrf=True))
+    def sql_history_clear(request: Request):
+        user = request.state.user
+        web.db.clear_queries(None if user.can("admin") else user.name)
+        response = web.render(request, "partials/sql_history.html",
+                              history=web.view(request).queries(HISTORY_SHOWN))
+        response.headers["HX-Trigger"] = json.dumps({"showToast": "History cleared"})
+        return response
+
     @app.get("/partials/sql-status", dependencies=web.need("reader"))
     def sql_status(request: Request):
         return web.render(request, "partials/sql_status.html", sql_state=engine.state)

@@ -1,3 +1,4 @@
+<div id="sql-history-list" data-has-history="{{ '1' if history else '0' }}">
 {% for h in history %}
 <div class="sql-history-row">
   <button type="button" class="sql-load mono" data-load-sql="{{ h.sql }}" title="Put this query in the editor">{{ h.sql|truncate(200) }}</button>
@@ -8,3 +9,4 @@
 {% else %}
 <p class="muted small sql-empty">No queries yet.</p>
 {% endfor %}
+</div>

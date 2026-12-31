@@ -140,6 +140,7 @@ DECISIONS: dict[tuple[str, str], Hides | ByMarket | Nothing] = {
         _storage("notebooks", ("Wall Street", "No Street"), ("Wall Street/", "No Street/"))),
     ("GET", "/sql"): Hides(("/sql",)),
     ("GET", "/sql/history"): Hides(("/sql/history",)),
+    ("POST", "/sql/history/clear"): Hides(),
     ("GET", "/sql/results/{qid}"): Hides(
         ("/sql/results/indianresult",), (("/sql/results/usresult", "/sql/results/nothing"),
                                          ("/sql/results/usrunning", "/sql/results/nothing"))),
@@ -409,6 +410,24 @@ def test_an_indian_step_of_a_mixed_pipeline_has_no_trace_of_it(workspace):
     # The step of an Indian pipeline keeps its link.
     step = workspace.run("ingest_prices", parent_run_id=ids.indian_pipeline_run, step_index=0)
     assert "Step 1 of 2" in reader.get(f"/runs/{step}").text
+
+
+def test_reader_sees_nothing_of_us_via_step_or_search(workspace):
+    reader, writer = workspace_login(workspace, "reader1"), workspace_login(workspace, "writer1")
+    us_builtin = workspace.run("us_pipeline_daily", started_by="writer1")
+    assert writer.get(f"/runs/{us_builtin}?step=us_ingest_prices").status_code == 200
+    for url in (
+        f"/runs/{us_builtin}?step=us_ingest_prices",
+        f"/runs/{us_builtin}/partials/header?step=us_ingest_prices",
+        f"/runs/{us_builtin}/stream?step=us_ingest_prices",
+    ):
+        assert reader.get(url).status_code == 404, url
+    for query in ("us_pipeline_daily", "US full", us_builtin, "Yankee", "writer1"):
+        res = reader.get("/runs", params={"q": query})
+        assert res.status_code == 200
+        table = res.text[res.text.index('id="runs-table"'):]
+        assert f'href="/runs/{us_builtin}"' not in table
+        assert f'href="/runs/{workspace.ids.us_run}"' not in table
 
 
 def test_pages_of_runs_stay_full(workspace):

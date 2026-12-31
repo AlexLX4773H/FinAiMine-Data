@@ -18,6 +18,7 @@ from jobrunner.config import Settings
 from jobrunner.db import Db, RunRow, StepRow
 from jobrunner.labels import NOT_STARTED, STATUS_LABELS
 from jobrunner.notebooks import resolve_notebook
+from jobrunner.run_steps import ParsedRunSteps
 
 DEFAULT_STEP = StepRow("job", "ingest_prices", {}, 30)
 KINDS = ("job", "notebook")
@@ -173,8 +174,54 @@ def run_steps(parent: RunRow, children: Sequence[RunRow]) -> List[Dict[str, Any]
     rows = []
     for index, step in enumerate((parent.spec or {}).get("steps", [])):
         run = by_index.get(index)
+        kind = step.get("kind", "job")
+        target = step.get("target", "")
+        if kind == "job" and target in jobs.JOBS:
+            description = jobs.JOBS[target].description
+        elif kind == "notebook":
+            description = f"Notebook {target}"
+        else:
+            description = ""
         icon, text, css = STATUS_LABELS.get(run.status, NOT_STARTED) if run else NOT_STARTED
-        rows.append({"number": index + 1, "title": step.get("title") or step.get("target", ""), "run": run,
-                     "icon": icon, "text": text, "css": css,
-                     "href": f"/runs/{run.id}" if run and run.status != "SKIPPED" else None, "missing": False})
+        rows.append({
+            "number": index + 1,
+            "id": str(index + 1),
+            "title": step.get("title") or target,
+            "description": description,
+            "status": run.status if run else "WAITING",
+            "duration_s": "",
+            "duration_text": "—",
+            "run": run,
+            "icon": icon,
+            "text": text,
+            "css": css,
+            "started": bool(run and run.status != "SKIPPED"),
+            "href": f"/runs/{run.id}" if run and run.status != "SKIPPED" else None,
+            "message": run.message if run else None,
+            "missing": False,
+        })
     return rows
+
+
+def builtin_step_rows(run_id: str, parsed: ParsedRunSteps) -> List[Dict[str, Any]]:
+    """Rows for a built-in pipeline run's jobs table, shaped like `run_steps`."""
+    return [
+        {
+            "number": s.number,
+            "id": s.id,
+            "title": s.title,
+            "description": s.description,
+            "status": s.status,
+            "duration_s": "" if s.duration_s is None else str(s.duration_s),
+            "duration_text": s.duration_text,
+            "run": None,
+            "icon": s.icon,
+            "text": s.label,
+            "css": s.css,
+            "started": s.started,
+            "href": f"/runs/{run_id}?step={s.id}" if s.started else None,
+            "message": None,
+            "missing": False,
+        }
+        for s in parsed.steps
+    ]

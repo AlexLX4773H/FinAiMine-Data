@@ -518,6 +518,11 @@ def _names_us(text: Optional[str]) -> bool:
     return bool(text and US_NAME.search(text))
 
 
+def _like_pattern(term: str) -> str:
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def _run_from(row: sqlite3.Row) -> RunRow:
     return RunRow(
         id=row["id"], job_id=row["job_id"], params=json.loads(row["params_json"] or "{}"),
@@ -840,7 +845,8 @@ class Db(TrackingStore):
 
     def list_runs(self, job_id: Optional[str] = None, status: Optional[str] = None,
                   limit: int = 50, offset: int = 0, include_steps: bool = False,
-                  hidden: Optional[HiddenRuns] = None) -> List[RunRow]:
+                  hidden: Optional[HiddenRuns] = None, q: Optional[str] = None,
+                  job_titles: Optional[Mapping[str, str]] = None) -> List[RunRow]:
         """Newest first. Pipeline steps are left out unless include_steps (they show on their pipeline's run).
 
         `hidden` runs are left out before limit and offset count, so a page is full whatever was left out.
@@ -857,6 +863,26 @@ class Db(TrackingStore):
         if hidden is not None and hidden.jobs:
             where.append(f"job_id NOT IN ({', '.join('?' * len(hidden.jobs))})")
             values.extend(hidden.jobs)
+        query = (q or "").strip()[:200]
+        if query:
+            for term in dict.fromkeys(query.lower().split()):
+                pattern = _like_pattern(term)
+                clauses = [
+                    "lower(id) LIKE ? ESCAPE '\\'",
+                    "lower(job_id) LIKE ? ESCAPE '\\'",
+                    'lower("trigger") LIKE ? ESCAPE \'\\\'',
+                    "lower(COALESCE(started_by, '')) LIKE ? ESCAPE '\\'",
+                    "lower(COALESCE(json_extract(spec_json, '$.name'), '')) LIKE ? ESCAPE '\\'",
+                    "EXISTS (SELECT 1 FROM pipelines p WHERE runs.job_id = 'pipeline:' || p.id "
+                    "AND lower(p.name) LIKE ? ESCAPE '\\')",
+                ]
+                values.extend([pattern] * 6)
+                if job_titles:
+                    matched_ids = [jid for jid, title in job_titles.items() if term in title.lower()]
+                    if matched_ids:
+                        clauses.append(f"job_id IN ({', '.join('?' * len(matched_ids))})")
+                        values.extend(matched_ids)
+                where.append(f"({' OR '.join(clauses)})")
         clause = f"WHERE {' AND '.join(where)}" if where else ""
         sql = f"SELECT * FROM runs {clause} ORDER BY queued_at DESC, id DESC"
         with self._conn() as conn:
@@ -1024,6 +1050,14 @@ class Db(TrackingStore):
         with self._conn() as conn:
             rows = conn.execute(f"SELECT * FROM query_history {where}ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [QueryRow(**{**dict(r), "uses_us": bool(r["uses_us"])}) for r in rows]
+
+    def clear_queries(self, username: Optional[str] = None) -> None:
+        """Delete all query history (when username is None), or only the rows run by `username`."""
+        with self._conn() as conn:
+            if username is None:
+                conn.execute("DELETE FROM query_history")
+            else:
+                conn.execute("DELETE FROM query_history WHERE username = ?", (username,))
 
     # ---------------------------------------------------------------- users
     def insert_user(

@@ -1,7 +1,9 @@
 {% extends "base.html" %}
+{% from "partials/search_field.html" import search_field %}
 {% block title %}Config{% endblock %}
 {% block content %}
 <div class="page-head">
+  <div class="page-head-main">
   <h1>Config</h1>
   {% if countries %}
   <nav class="tabs" aria-label="Country">
@@ -11,13 +13,15 @@
   </nav>
   {% endif %}
   <p class="muted">What data to collect and how. The files are in <span class="mono">{{ host_path }}</span>; jobs read them when they start. Times are India time (IST).</p>
+  </div>
+  {% if tab == 'state' %}{{ search_field("config-state", "Search run state sources and keys", "Source or ticker", "entries", "entry") }}{% endif %}
 </div>
 <nav class="tabs" aria-label="Config views">
   {%- for id, label, href in tabs %}
   <a class="tab{{ ' active' if tab == id }}" href="{{ href }}"{% if tab == id %} aria-current="page"{% endif %}>{{ label }}</a>
   {%- endfor %}
 </nav>
-<div class="config-body">
+<div class="config-body"{% if tab == 'state' %} data-filter-list="config-state"{% endif %}>
 {% if problem %}
 <div class="alert" role="alert">{{ problem }}
   {% if errors %}<ul class="config-errors">{% for e in errors %}<li><span class="mono">{{ e.loc or 'file' }}</span>: {{ e.msg }}</li>{% endfor %}</ul>{% endif %}

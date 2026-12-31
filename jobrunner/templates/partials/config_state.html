@@ -1,6 +1,6 @@
 {% for s in sources %}
 {% set st = s.state %}
-<section class="card pad config-source">
+<section class="card pad config-source" data-filter-folder data-filter-folder-name="{{ s.source }}">
   <h2>{{ s.source }}</h2>
   {% if s.error %}
   <div class="alert" role="alert">state/{{ s.source }}.json has a problem: {{ s.error }}
@@ -29,8 +29,8 @@
       <thead><tr>{% if can('writer') %}<th data-nosort><span class="sr-only">Pick</span></th>{% endif %}<th>Key</th><th>Loaded from</th><th>Last date</th><th class="num">Weekdays behind</th></tr></thead>
       <tbody>
       {% for key, kr, behind in s.key_rows %}
-        <tr>
-          {% if can('writer') %}<td><input type="checkbox" name="keys" value="{{ key }}" aria-label="Pick {{ key }}"></td>{% endif %}
+        <tr data-filter-item data-filter-text="{{ key }} {{ kr.covered_from }} {{ kr.last_date }} {{ s.source }}">
+          {% if can('writer') %}<td><input type="checkbox" name="keys" value="{{ key }}" data-filter-keep aria-label="Pick {{ key }}"></td>{% endif %}
           <td class="mono">{{ key }}</td>
           <td class="nowrap">{{ kr.covered_from }}</td>
           <td class="nowrap">{{ kr.last_date }}</td>

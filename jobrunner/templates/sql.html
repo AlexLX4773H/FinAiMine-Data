@@ -1,13 +1,17 @@
 {% extends "base.html" %}
+{% from "partials/search_field.html" import search_field %}
 {% block title %}SQL editor{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>SQL editor</h1>
-  <p class="muted">Spark SQL over the bronze, silver, gold, backup and operations tables. Read-only: SELECT, WITH, SHOW, DESCRIBE,
-    EXPLAIN and VALUES. To change data, use a notebook.</p>
+  <div class="page-head-main">
+    <h1>SQL editor</h1>
+    <p class="muted">Spark SQL over the bronze, silver, gold, backup and operations tables. Read-only: SELECT, WITH, SHOW, DESCRIBE,
+      EXPLAIN and VALUES. To change data, use a notebook.</p>
+  </div>
+  {{ search_field("sql-tree", "Search SQL tables and columns", "Layer, table or column", "items", "item") }}
 </div>
 <div class="sql-layout">
-  <aside class="card sql-tree" aria-label="Tables">
+  <aside class="card sql-tree" aria-label="Tables" data-filter-list="sql-tree">
     {% include "partials/sql_tree.html" %}
   </aside>
   <section class="sql-main">
@@ -33,8 +37,12 @@
       <div class="nb-folder-head">
         <button type="button" class="folder-toggle" aria-expanded="false">History</button>
         <span class="folder-summary">the last {{ history_shown }} queries · click one to put it back in the editor</span>
+        {% set clear_msg = "Clear the query history of everyone? This can't be undone." if can('admin') else "Clear your own queries from the history? This can't be undone." %}
+        <button type="button" id="sql-clear-history" class="btn btn-danger btn-sm sql-clear-history"
+                hx-post="/sql/history/clear" hx-target="#sql-history-body" hx-swap="innerHTML"
+                hx-confirm="{{ clear_msg }}"{% if not history %} hidden{% endif %}>Clear History</button>
       </div>
-      <div class="folder-body" hx-get="/sql/history" hx-trigger="sqlDone from:body" hx-swap="innerHTML">
+      <div id="sql-history-body" class="folder-body" hx-get="/sql/history" hx-trigger="sqlDone from:body" hx-swap="innerHTML">
         {% include "partials/sql_history.html" %}
       </div>
     </div>

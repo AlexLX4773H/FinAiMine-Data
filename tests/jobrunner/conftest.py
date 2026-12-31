@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from jobrunner.config import Settings
 from jobrunner.db import Db
 from jobrunner.main import create_app
+from jobrunner.runner import RunQueue
 from jobrunner.sql_engine import EngineBusy, QueryResult, check_query
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +27,7 @@ def settings(tmp_path):
         password=TEST_PASSWORD,
         secret_key="s" * 40,
         state_dir=tmp_path,
+        notebooks_dir=tmp_path / "notebooks",  # not the real default, which starting the app fills
         repo_dir=REPO_ROOT,
         log_retention_days=90,
         lock_wait_s=600,
@@ -68,6 +70,8 @@ class FakeQueue:
             if keep_going is not None and not keep_going():
                 return
             yield line
+
+    follow_step_log = RunQueue.follow_step_log  # the real one, reading the lines above
 
 
 @pytest.fixture

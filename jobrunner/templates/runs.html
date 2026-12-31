@@ -1,13 +1,17 @@
 {% extends "base.html" %}
 {% block title %}Runs{% endblock %}
 {% block content %}
-{% set here = '/runs?job=' ~ job|urlencode ~ '&status=' ~ status ~ '&page=' ~ page %}
+{% set q_part = ('&q=' ~ q|urlencode) if q else '' %}
+{% set here = '/runs?job=' ~ job|urlencode ~ '&status=' ~ status ~ q_part ~ '&page=' ~ page %}
 <div class="page-head">
   <div class="runs-title">
     <h1>Runs</h1>
     <span id="runs-status" class="muted small" role="status">{% if active_runs %}⟳ {{ active_runs }} running or waiting{% else %}Nothing is running{% endif %} · updated {{ now|time }} IST</span>
   </div>
   <form class="filters" method="get" action="/runs">
+    <label>Search
+      <input type="search" name="q" value="{{ q }}" maxlength="200" placeholder="Job, run id or person" autocomplete="off" spellcheck="false">
+    </label>
     <label>Job
       <select name="job">
         <option value="">All jobs</option>
@@ -48,15 +52,15 @@
         <td class="nowrap">{{ status_label(r.status) }}</td>
       </tr>
     {% else %}
-      <tr><td colspan="8" class="muted">No runs yet.</td></tr>
+      <tr><td colspan="8" class="muted">{% if q %}No runs match “{{ q }}”.{% else %}No runs yet.{% endif %}</td></tr>
     {% endfor %}
     </tbody>
   </table>
   </div>
 </div>
 <div class="pager">
-  {% if page > 1 %}<a class="btn btn-ghost btn-sm" href="/runs?job={{ job|urlencode }}&status={{ status }}&page={{ page - 1 }}">← Newer</a>{% endif %}
-  {% if has_next %}<a class="btn btn-ghost btn-sm" href="/runs?job={{ job|urlencode }}&status={{ status }}&page={{ page + 1 }}">Older →</a>{% endif %}
+  {% if page > 1 %}<a class="btn btn-ghost btn-sm" href="/runs?job={{ job|urlencode }}&status={{ status }}{{ q_part }}&page={{ page - 1 }}">← Newer</a>{% endif %}
+  {% if has_next %}<a class="btn btn-ghost btn-sm" href="/runs?job={{ job|urlencode }}&status={{ status }}{{ q_part }}&page={{ page + 1 }}">Older →</a>{% endif %}
 </div>
 </div>
 {% endblock %}

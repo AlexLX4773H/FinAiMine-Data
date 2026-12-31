@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/search_field.html" import search_field %}
 {% block title %}Users{% endblock %}
 {% macro role_select(selected="", username="") %}
 <select name="role" aria-label="{{ 'Role for ' ~ username if username else 'Role' }}">
@@ -7,8 +8,11 @@
 {% endmacro %}
 {% block content %}
 <div class="page-head">
-  <h1>Users</h1>
-  <p class="muted">Role changes apply on the person's next click. Times are India time (IST).</p>
+  <div class="page-head-main">
+    <h1>Users</h1>
+    <p class="muted">Role changes apply on the person's next click. Times are India time (IST).</p>
+  </div>
+  {{ search_field("users", "Search users and access requests", "Username, email or role", "people", "person") }}
 </div>
 {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
 {% if jupyter %}
@@ -19,11 +23,11 @@
 <div class="notice" role="status">Emails are unverified. Verify the person's identity independently before approving higher access — especially Contributor, which allows running code as a trusted operator.</div>
 <div class="card">
   <div class="table-scroll" tabindex="0" role="region" aria-label="Pending access requests">
-  <table class="table">
+  <table class="table" data-filter-list="users">
     <thead><tr><th>Username</th><th>Email</th><th>Change</th><th>Reason</th><th>Requested</th><th class="actions-col">Actions</th></tr></thead>
     <tbody>
     {% for r in pending_requests %}
-      <tr>
+      <tr data-filter-item data-filter-text="{{ r.username }} {{ r.email or '' }} {{ role_label(r.from_role) }} {{ role_label(r.requested_role) }} {{ r.reason or '' }} pending request">
         <td>{{ r.username }}</td>
         <td>{% if r.email %}{{ r.email }} <span class="muted small">(unverified)</span>{% else %}<span class="muted">—</span>{% endif %}</td>
         <td class="nowrap">{{ role_label(r.from_role) }} → {{ role_label(r.requested_role) }}</td>
@@ -50,10 +54,10 @@
 {% endif %}
 <div class="card">
   <div class="table-scroll" tabindex="0" role="region" aria-label="Users table">
-  <table class="table users-table" data-sortable>
+  <table class="table users-table" data-sortable data-filter-list="users">
     <thead><tr><th>Username</th><th>Email</th><th>Role</th><th>Source</th><th>Status</th><th>Created</th><th>Last login</th><th class="actions-col" data-nosort>Actions</th></tr></thead>
     <tbody>
-      <tr>
+      <tr data-filter-item data-filter-text="{{ admin_name }} {{ role_label('admin') }} env Active">
         <td>{{ admin_name }} <span class="muted small">from .env</span></td>
         <td class="muted">—</td>
         <td>{{ role_label("admin") }}</td>
@@ -64,7 +68,7 @@
         <td class="actions-col muted small">Set in <span class="mono">deploy/casaos/.env</span></td>
       </tr>
     {% for u in rows %}
-      <tr>
+      <tr data-filter-item data-filter-text="{{ u.username }} {{ u.email or '' }} {{ role_label(u.role) }} {{ u.created_via }} {{ 'Disabled' if u.disabled else 'Active' }}">
         <td>{{ u.username }}</td>
         <td>{% if u.email %}{{ u.email }} <span class="muted small">(unverified)</span>{% else %}<span class="muted">—</span>{% endif %}</td>
         <td>{{ role_label(u.role) }}</td>

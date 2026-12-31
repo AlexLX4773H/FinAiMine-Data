@@ -161,8 +161,15 @@ def register(app: FastAPI, web: Web) -> None:
     def run_steps_partial(request: Request, run_id: str):
         view = web.view(request)
         run = view.run(run_id)
-        if run is None or run.spec is None:
+        if run is None:
+            raise HTTPException(status_code=404, detail="Not a pipeline run")
+        if run.spec is not None:
+            steps = view.run_steps(run)
+        elif view.is_builtin_pipeline(run.job_id):
+            _, parsed = view.builtin_run_steps(run)
+            steps = pl.builtin_step_rows(run.id, parsed)
+        else:
             raise HTTPException(status_code=404, detail="Not a pipeline run")
         return web.render(request, "partials/pipeline_steps.html", run=run, run_active=run.status in ACTIVE_STATUSES,
-                          steps=view.run_steps(run))
+                          steps=steps)
 

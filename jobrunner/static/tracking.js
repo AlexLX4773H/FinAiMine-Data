@@ -20,6 +20,15 @@
     );
   }
 
+  function isVisibleBox(box) {
+    var row = box.closest ? box.closest("tr") : null;
+    return !row || !row.hidden;
+  }
+
+  function visibleSelectableBoxes() {
+    return selectableBoxes().filter(isVisibleBox);
+  }
+
   function findBoxBySymbol(boxes, symbol) {
     for (var i = 0; i < boxes.length; i++) {
       if (boxes[i].value === symbol) return i;
@@ -28,32 +37,51 @@
   }
 
   function updateState() {
-    var boxes = selectableBoxes();
-    var checkedCount = 0;
-    for (var i = 0; i < boxes.length; i++) {
-      if (boxes[i].checked) checkedCount++;
+    var allBoxes = selectableBoxes();
+    var visibleBoxes = visibleSelectableBoxes();
+    var totalChecked = 0;
+    var visibleChecked = 0;
+    for (var i = 0; i < allBoxes.length; i++) {
+      if (allBoxes[i].checked) {
+        totalChecked++;
+        if (isVisibleBox(allBoxes[i])) visibleChecked++;
+      }
     }
+    var hiddenChecked = totalChecked - visibleChecked;
     if (countEl) {
-      countEl.textContent = checkedCount + " selected";
+      if (hiddenChecked > 0) {
+        countEl.textContent = totalChecked + " selected, " + hiddenChecked + " of them hidden by the search";
+      } else {
+        countEl.textContent = totalChecked + " selected";
+      }
     }
     if (selectAllBox) {
-      selectAllBox.disabled = !universeAvailable || boxes.length === 0;
-      selectAllBox.checked = boxes.length > 0 && checkedCount === boxes.length;
-      selectAllBox.indeterminate = checkedCount > 0 && checkedCount < boxes.length;
+      selectAllBox.disabled = !universeAvailable || visibleBoxes.length === 0;
+      selectAllBox.checked = visibleBoxes.length > 0 && visibleChecked === visibleBoxes.length;
+      selectAllBox.indeterminate = visibleChecked > 0 && visibleChecked < visibleBoxes.length;
     }
     if (selectAllBtn) {
-      selectAllBtn.disabled = !universeAvailable || boxes.length === 0 || checkedCount === boxes.length;
+      selectAllBtn.disabled = !universeAvailable || visibleBoxes.length === 0 || visibleChecked === visibleBoxes.length;
     }
     if (clearBtn) {
-      clearBtn.disabled = checkedCount === 0;
+      clearBtn.disabled = totalChecked === 0;
     }
     for (var j = 0; j < actionButtons.length; j++) {
-      actionButtons[j].disabled = !universeAvailable || checkedCount === 0;
+      actionButtons[j].disabled = !universeAvailable || totalChecked === 0;
     }
   }
 
   function setAll(checked) {
-    var boxes = selectableBoxes();
+    var boxes = checked ? visibleSelectableBoxes() : selectableBoxes();
+    for (var i = 0; i < boxes.length; i++) {
+      boxes[i].checked = checked;
+    }
+    lastAnchorSymbol = null;
+    updateState();
+  }
+
+  function setVisible(checked) {
+    var boxes = visibleSelectableBoxes();
     for (var i = 0; i < boxes.length; i++) {
       boxes[i].checked = checked;
     }
@@ -65,7 +93,7 @@
     var target = event.target;
     if (!target || target.tagName !== "INPUT" || target.type !== "checkbox") return;
     if (!target.hasAttribute("data-row-select") || target.disabled) return;
-    var boxes = selectableBoxes();
+    var boxes = visibleSelectableBoxes();
     if (event.shiftKey && lastAnchorSymbol !== null) {
       var anchorIdx = findBoxBySymbol(boxes, lastAnchorSymbol);
       var currentIdx = boxes.indexOf(target);
@@ -83,7 +111,7 @@
 
   if (selectAllBox) {
     selectAllBox.addEventListener("change", function () {
-      setAll(selectAllBox.checked);
+      setVisible(selectAllBox.checked);
     });
   }
   if (selectAllBtn) {
@@ -130,6 +158,7 @@
     }
   });
 
+  document.addEventListener("filterchange", updateState);
   // Browsers can restore checked boxes after this script runs (Back button).
   window.addEventListener("pageshow", updateState);
   updateState();

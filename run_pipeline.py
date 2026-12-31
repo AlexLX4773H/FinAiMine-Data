@@ -14,7 +14,8 @@ run when MARKET says otherwise; the job app passes it with every US job.
 import argparse
 import logging
 import sys
-from typing import Callable, List, Optional
+from contextlib import contextmanager
+from typing import Callable, Iterator, List, Optional
 
 from config import settings, store
 from config.market_args import require_market
@@ -47,43 +48,78 @@ def parse_tickers(raw: Optional[str]) -> Optional[List[str]]:
     return [t.strip().upper() for t in raw.split(",") if t.strip()]
 
 
-def _optional(what: str, step: Callable[..., object], **kwargs) -> None:
-    """Run a step whose failure (recorded in its run state) must not keep the later steps from running."""
+class _JobStatus:
+    def __init__(self) -> None:
+        self.failed = False
+
+    def fail(self) -> None:
+        self.failed = True
+
+
+@contextmanager
+def _job_marker(job_id: str) -> Iterator[_JobStatus]:
+    """Write start/end markers so the workspace can show each job's state and log section."""
+    status = _JobStatus()
+    logger.info(">>> JOB %s", job_id)
     try:
-        step(**kwargs)
-    except Exception:
-        logger.warning("%s failed; continuing pipeline.", what, exc_info=True)
+        yield status
+    except BaseException:
+        status.failed = True
+        raise
+    finally:
+        logger.info("<<< JOB %s %s", job_id, "failed" if status.failed else "done")
+
+
+def _optional(job_id: str, what: str, step: Callable[..., object], **kwargs) -> None:
+    """Run a step whose failure (recorded in its run state) must not keep the later steps from running."""
+    with _job_marker(job_id) as job:
+        try:
+            step(**kwargs)
+        except Exception:
+            job.fail()
+            logger.warning("%s failed; continuing pipeline.", what, exc_info=True)
 
 
 def _us_bronze(names: List[str], tickers: Optional[List[str]], rid: str, skip_news: bool, period: Optional[str],
                backfill: bool) -> None:
     """The US downloads. As in India, the run stops when prices, news or fundamentals can't be stored."""
-    run_ingest_prices(tickers=names, period=period, run_id=rid, backfill=backfill)
-    _optional("Intraday ingest", run_ingest_intraday, tickers=names, run_id=rid)
+    with _job_marker("us_ingest_prices"):
+        run_ingest_prices(tickers=names, period=period, run_id=rid, backfill=backfill)
+    _optional("us_ingest_intraday", "Intraday ingest", run_ingest_intraday, tickers=names, run_id=rid)
     if not skip_news:
-        run_ingest_news(tickers=names, run_id=rid)
-    try:  # also stores the company profiles and ownership, from the same Yahoo answers
-        run_ingest_fundamentals(tickers=names, run_id=rid)
-    except ProfileError:
-        logger.warning("Company profiles failed; continuing pipeline.", exc_info=True)
-    _optional("SEC filings ingest", run_ingest_sec_filings, tickers=tickers, run_id=rid)
-    _optional("Instrument lists", run_ingest_instruments, run_id=rid)
-    _optional("Company logos", run_ingest_logos, tickers=tickers, run_id=rid)
-    _optional("Exchange rates", run_ingest_fx_rates, run_id=rid, backfill=backfill)
+        with _job_marker("us_ingest_news"):
+            run_ingest_news(tickers=names, run_id=rid)
+    with _job_marker("us_ingest_fundamentals") as job:
+        try:  # also stores the company profiles and ownership, from the same Yahoo answers
+            run_ingest_fundamentals(tickers=names, run_id=rid)
+        except ProfileError:
+            job.fail()
+            logger.warning("Company profiles failed; continuing pipeline.", exc_info=True)
+    _optional("us_ingest_sec_filings", "SEC filings ingest", run_ingest_sec_filings, tickers=tickers, run_id=rid)
+    _optional("us_ingest_instruments", "Instrument lists", run_ingest_instruments, run_id=rid)
+    _optional("us_ingest_logos", "Company logos", run_ingest_logos, tickers=tickers, run_id=rid)
+    _optional("us_ingest_fx_rates", "Exchange rates", run_ingest_fx_rates, run_id=rid, backfill=backfill)
 
 
 def _india_bronze(names: List[str], rid: str, skip_news: bool, period: Optional[str], backfill: bool) -> None:
-    run_ingest_prices(tickers=names, period=period, run_id=rid, backfill=backfill)
-    _optional("Intraday ingest", run_ingest_intraday, tickers=names, run_id=rid)
-    run_ingest_bhavcopy(run_id=rid)
+    with _job_marker("ingest_prices"):
+        run_ingest_prices(tickers=names, period=period, run_id=rid, backfill=backfill)
+    _optional("ingest_intraday", "Intraday ingest", run_ingest_intraday, tickers=names, run_id=rid)
+    with _job_marker("ingest_bhavcopy"):
+        run_ingest_bhavcopy(run_id=rid)
     if not skip_news:
-        run_ingest_news(tickers=names, run_id=rid)
-    run_ingest_fundamentals(tickers=names, run_id=rid)
-    _optional("NSE filings ingest", run_ingest_nse_filings, tickers=names, run_id=rid)
-    run_ingest_mutual_funds(run_id=rid, backfill=backfill)
-    run_ingest_instruments(run_id=rid)
-    run_ingest_logos(run_id=rid)
-    _optional("Exchange rates", run_ingest_fx_rates, run_id=rid, backfill=backfill)
+        with _job_marker("ingest_news"):
+            run_ingest_news(tickers=names, run_id=rid)
+    with _job_marker("ingest_fundamentals"):
+        run_ingest_fundamentals(tickers=names, run_id=rid)
+    _optional("ingest_nse_filings", "NSE filings ingest", run_ingest_nse_filings, tickers=names, run_id=rid)
+    with _job_marker("ingest_mutual_funds"):
+        run_ingest_mutual_funds(run_id=rid, backfill=backfill)
+    with _job_marker("ingest_instruments"):
+        run_ingest_instruments(run_id=rid)
+    with _job_marker("ingest_logos"):
+        run_ingest_logos(run_id=rid)
+    _optional("ingest_fx_rates", "Exchange rates", run_ingest_fx_rates, run_id=rid, backfill=backfill)
 
 
 def run_full_pipeline(
@@ -94,6 +130,7 @@ def run_full_pipeline(
     backfill: bool = False,
 ):
     rid = new_run_id()
+    prefix = "us_" if settings.MARKET == "US" else ""
     names = tickers or store.tracked_tickers()
     logger.info("==========================================")
     logger.info("   FIN AI MINE — DATA PIPELINE  run=%s", rid)
@@ -107,27 +144,33 @@ def run_full_pipeline(
         _india_bronze(names, rid, skip_news, period, backfill)
 
     logger.info(">>> STEP 2: SILVER")
-    run_silver_pipeline(run_id=rid)
+    with _job_marker(f"{prefix}transform_silver"):
+        run_silver_pipeline(run_id=rid)
 
     logger.info(">>> STEP 3: GOLD")
-    run_gold_pipeline(run_id=rid)
+    with _job_marker(f"{prefix}transform_gold"):
+        run_gold_pipeline(run_id=rid)
 
     scoring_error: Optional[Exception] = None
     logger.info(">>> STEP 3.5: SCORE PREDICTIONS")
-    try:
-        run_score_predictions(run_id=rid)
-    except Exception as exc:
-        scoring_error = exc
-        logger.warning("Scoring past predictions failed; continuing pipeline.", exc_info=True)
+    with _job_marker(f"{prefix}score_predictions") as job:
+        try:
+            run_score_predictions(run_id=rid)
+        except Exception as exc:
+            scoring_error = exc
+            job.fail()
+            logger.warning("Scoring past predictions failed; continuing pipeline.", exc_info=True)
 
     if train:
         logger.info(">>> STEP 4: TRAIN / PREDICT")
-        train_and_predict_all(tickers=names, run_id=rid, score_first=False)
+        with _job_marker(f"{prefix}train_models"):
+            train_and_predict_all(tickers=names, run_id=rid, score_first=False)
     else:
         logger.info(">>> STEP 4: skipped (pass --train to fit return models)")
 
     logger.info(">>> STEP 5: QA")
-    run_qa(run_id=rid)
+    with _job_marker(f"{prefix}qa_checks"):
+        run_qa(run_id=rid)
 
     if scoring_error is not None:
         msg = f"Pipeline failed at step score_predictions ({type(scoring_error).__name__}: {scoring_error})"
@@ -142,6 +185,7 @@ def run_full_pipeline(
 def run_model_pipeline(run_id: Optional[str] = None) -> TrainingReport:
     """Score past guesses, train all registered models on stored data, and run QA."""
     rid = run_id or new_run_id()
+    prefix = "us_" if settings.MARKET == "US" else ""
     logger.info("==========================================")
     logger.info("   FIN AI MINE — MODEL PIPELINE  run=%s", rid)
     logger.info("   stored data only (no downloads)")
@@ -150,17 +194,23 @@ def run_model_pipeline(run_id: Optional[str] = None) -> TrainingReport:
     failures: List[str] = []
 
     logger.info(">>> STEP 1: SCORE PREDICTIONS")
-    try:
-        run_score_predictions(run_id=rid)
-    except Exception as exc:
-        failures.append(f"score_predictions ({type(exc).__name__}: {exc})")
-        logger.warning("Scoring past predictions failed; continuing model pipeline.", exc_info=True)
+    with _job_marker(f"{prefix}score_predictions") as job:
+        try:
+            run_score_predictions(run_id=rid)
+        except Exception as exc:
+            failures.append(f"score_predictions ({type(exc).__name__}: {exc})")
+            job.fail()
+            logger.warning("Scoring past predictions failed; continuing model pipeline.", exc_info=True)
 
     logger.info(">>> STEP 2: TRAIN / PREDICT")
-    _preds, report = train_and_predict_with_report(run_id=rid, score_first=False)
+    with _job_marker(f"{prefix}train_models") as job:
+        _preds, report = train_and_predict_with_report(run_id=rid, score_first=False)
+        if not report.gold_usable or report.failed or not report.succeeded:
+            job.fail()
 
     logger.info(">>> STEP 3: QA")
-    run_qa(run_id=rid, expect_predictions=True)
+    with _job_marker(f"{prefix}qa_checks"):
+        run_qa(run_id=rid, expect_predictions=True)
 
     if not report.gold_usable:
         failures.append("train (gold_stock_features is empty or unusable)")

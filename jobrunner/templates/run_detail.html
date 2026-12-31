@@ -1,24 +1,57 @@
 {% extends "base.html" %}
-{% block title %}{{ title }}{% endblock %}
+{% block title %}{{ step.title ~ ' · ' ~ title if step else title }}{% endblock %}
 {% block content %}
-<div id="run-header">
-  {% include "partials/run_header.html" %}
-</div>
-{% if steps is not none %}{% include "partials/pipeline_steps.html" %}{% endif %}
-{% if run.output_path %}
-<nav class="tabs" aria-label="Run views">
-  <a class="tab{{ ' active' if tab == 'log' }}" href="/runs/{{ run.id }}"{% if tab == 'log' %} aria-current="page"{% endif %}>Log</a>
-  <a class="tab{{ ' active' if tab == 'output' }}" href="/runs/{{ run.id }}?tab=output"{% if tab == 'output' %} aria-current="page"{% endif %}>Notebook output</a>
-</nav>
-{% endif %}
-{% if tab == 'output' %}
-<div class="card nb-output-card" hx-get="/runs/{{ run.id }}/output" hx-trigger="load" hx-swap="innerHTML">
-  <p class="muted pad">Loading the notebook…</p>
-</div>
-{% else %}
-<div class="card log-card">
-<pre id="log" class="log"{% if run_active %} data-stream="/runs/{{ run.id }}/stream" data-run="{{ run.id }}"{% endif %}>{% for line in lines %}<span class="{{ line|logclass }}">{{ line }}
+{% include "partials/run_header.html" %}
+{% if step %}
+  {% if step_active %}
+  <div class="card log-card">
+  <pre id="log" class="log" data-stream="/runs/{{ run.id }}/stream?step={{ step.id }}" data-run="{{ run.id }}" data-header="/runs/{{ run.id }}/partials/header?step={{ step.id }}"></pre>
+  </div>
+  {% elif step.started %}
+  <div class="card log-card">
+  <pre id="log" class="log">{% for line in lines %}<span class="{{ line|logclass }}">{{ line }}
 </span>{% endfor %}</pre>
-</div>
+  </div>
+  {% else %}
+  <div class="card pad">
+    <p class="muted">{% if step.status == 'SKIPPED' %}This job was skipped.{% else %}This job hasn't started yet.{% endif %}</p>
+  </div>
+  {% endif %}
+{% elif is_pipeline %}
+  <nav class="tabs" aria-label="Run views">
+    <a class="tab{{ ' active' if tab == 'jobs' }}" href="/runs/{{ run.id }}"{% if tab == 'jobs' %} aria-current="page"{% endif %}>Jobs</a>
+    <a class="tab{{ ' active' if tab == 'log' }}" href="/runs/{{ run.id }}?tab=log"{% if tab == 'log' %} aria-current="page"{% endif %}>Full log</a>
+  </nav>
+  {% if show_unrecorded %}
+  <p class="muted small unrecorded-note">The jobs inside this run weren't recorded.</p>
+  <div class="card log-card">
+  <pre id="log" class="log">{% for line in lines %}<span class="{{ line|logclass }}">{{ line }}
+</span>{% endfor %}</pre>
+  </div>
+  {% elif tab == 'jobs' %}
+    {% include "partials/pipeline_steps.html" %}
+  {% else %}
+  <div class="card log-card">
+  <pre id="log" class="log"{% if run_active %} data-stream="/runs/{{ run.id }}/stream" data-run="{{ run.id }}" data-header="/runs/{{ run.id }}/partials/header"{% endif %}>{% for line in lines %}<span class="{{ line|logclass }}">{{ line }}
+</span>{% endfor %}</pre>
+  </div>
+  {% endif %}
+{% else %}
+  {% if run.output_path %}
+  <nav class="tabs" aria-label="Run views">
+    <a class="tab{{ ' active' if tab == 'log' }}" href="/runs/{{ run.id }}"{% if tab == 'log' %} aria-current="page"{% endif %}>Log</a>
+    <a class="tab{{ ' active' if tab == 'output' }}" href="/runs/{{ run.id }}?tab=output"{% if tab == 'output' %} aria-current="page"{% endif %}>Notebook output</a>
+  </nav>
+  {% endif %}
+  {% if tab == 'output' %}
+  <div class="card nb-output-card" hx-get="/runs/{{ run.id }}/output" hx-trigger="load" hx-swap="innerHTML">
+    <p class="muted pad">Loading the notebook…</p>
+  </div>
+  {% else %}
+  <div class="card log-card">
+  <pre id="log" class="log"{% if run_active %} data-stream="/runs/{{ run.id }}/stream" data-run="{{ run.id }}" data-header="/runs/{{ run.id }}/partials/header"{% endif %}>{% for line in lines %}<span class="{{ line|logclass }}">{{ line }}
+</span>{% endfor %}</pre>
+  </div>
+  {% endif %}
 {% endif %}
 {% endblock %}

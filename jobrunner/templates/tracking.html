@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/search_field.html" import search_field %}
 {% block title %}Tracking requests{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="/static/tracking.css">
@@ -6,6 +7,7 @@
 {% endblock %}
 {% block content %}
 <div class="page-head">
+  <div class="page-head-main">
   <h1>Tracking requests</h1>
   {% if countries %}
   <nav class="tabs" aria-label="Country">
@@ -24,6 +26,8 @@
   <p class="muted">Symbols requested from the dashboard. Enabled symbols are included the next time the relevant ingestion job runs with the default universe.
     {% if sql_tracking_url %}<a href="{{ sql_tracking_url }}">View {{ sql_tracking_table }} in SQL</a>{% endif %}
   </p>
+  </div>
+  {{ search_field("tracking", "Search tracking requests", "Symbol or company name", "requests", "request") }}
 </div>
 {% if notice %}<div class="notice" role="status">{{ notice }}</div>{% endif %}
 {% if problem %}<div class="alert" role="alert">{{ problem }}</div>{% endif %}
@@ -50,7 +54,7 @@
 </form>
 {% endif %}
 <div class="card table-scroll">
-  <table id="tracking-table" class="table tracking-table" data-sortable aria-label="Tracking requests">
+  <table id="tracking-table" class="table tracking-table" data-sortable aria-label="Tracking requests" data-filter-list="tracking">
     <thead>
       <tr>
         {% if can('contributor') %}
@@ -75,7 +79,7 @@
       {% set type_label = type_labels.get(row.type, row.type) %}
       {% set req_sort = sort_time(row.requested_at) %}
       {% set selectable = universe_available and not configured %}
-      <tr>
+      <tr data-filter-item data-filter-text="{{ row.symbol }} {{ row.name }} {{ type_label }} {{ row.exchange or '' }} {{ st.label }} {{ st.review_label or '' }}">
         {% if can('contributor') %}
         <td class="tracking-check">
           <input type="checkbox"

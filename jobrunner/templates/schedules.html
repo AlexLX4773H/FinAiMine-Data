@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/search_field.html" import search_field %}
 {% block title %}Schedules{% endblock %}
 {% macro schedule_form(action, s=None, submit="Save") %}
 <form class="schedule-form" method="post" action="{{ action }}">
@@ -24,8 +25,11 @@
 {% endmacro %}
 {% block content %}
 <div class="page-head">
-  <h1>Schedules</h1>
-  <p class="muted">Times are India time (IST). Day-of-week uses names: <span class="mono">mon-fri</span>, <span class="mono">sat</span>, <span class="mono">sun</span>. Tickers, period and skip news are for jobs that take them; leave them empty for pipelines and notebooks. If the computer was off or asleep when a run was due, it starts a few minutes after the computer is back, once per schedule.</p>
+  <div class="page-head-main">
+    <h1>Schedules</h1>
+    <p class="muted">Times are India time (IST). Day-of-week uses names: <span class="mono">mon-fri</span>, <span class="mono">sat</span>, <span class="mono">sun</span>. Tickers, period and skip news are for jobs that take them; leave them empty for pipelines and notebooks. If the computer was off or asleep when a run was due, it starts a few minutes after the computer is back, once per schedule.</p>
+  </div>
+  {{ search_field("schedules", "Search schedules", "Name, job or cron", "schedules", "schedule") }}
 </div>
 {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
 <datalist id="cron-presets">
@@ -33,12 +37,12 @@
 </datalist>
 <div class="card">
   <div class="table-scroll">
-  <table class="table" data-sortable>
+  <table class="table" data-sortable data-filter-list="schedules">
     <thead><tr><th>Name</th><th>Job</th><th>Cron</th><th>Next run</th><th>State</th><th class="actions-col" data-nosort>Actions</th></tr></thead>
     <tbody>
     {% for row in rows %}
       {% set s = row.s %}
-      <tr>
+      <tr data-filter-item data-filter-text="{{ s.name }} {{ row.title }} {{ s.job_id }} {{ s.cron }} {{ row.next }} {{ 'On' if s.enabled else 'Off' }}{% for k, v in s.params.items() %} {{ k }}={{ v }}{% endfor %}">
         <td>{{ s.name }}{% for k, v in s.params.items() %}<div class="muted small">{{ k }}={{ v }}</div>{% endfor %}</td>
         <td>{{ row.title }}</td>
         <td class="mono nowrap">{{ s.cron }}</td>

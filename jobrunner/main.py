@@ -68,6 +68,7 @@ from jobrunner.ui_session import (
 )
 from jobrunner.page_data import PageDataWorker
 from jobrunner.pages import Web, assistant, tracking, wiki
+from jobrunner import pipelines as pl
 from jobrunner.pages import catalog as catalog_pages
 from jobrunner.pages import config as config_pages
 from jobrunner.pages import config_api as config_api_pages
@@ -82,6 +83,7 @@ from jobrunner.pages import users as users_pages
 from jobrunner.platform import routes as platform_routes
 from jobrunner.platform.state_store import StateStore
 from jobrunner.platform.warehouse import Warehouse
+from jobrunner.run_steps import format_duration_s, slice_log_lines
 from jobrunner.runner import RunQueue
 from jobrunner.scheduler import JobScheduler, format_ist
 from jobrunner.spark_status import fetch_cluster_status
@@ -168,14 +170,7 @@ def fmt_duration(run: Optional[RunRow]) -> str:
     if run is None or not run.started_at:
         return "—"
     end = _parse(run.finished_at) or datetime.now(timezone.utc)
-    secs = max(0, int((end - _parse(run.started_at)).total_seconds()))
-    hours, rest = divmod(secs, 3600)
-    minutes, seconds = divmod(rest, 60)
-    if hours:
-        return f"{hours}h {minutes:02d}m"
-    if minutes:
-        return f"{minutes}m {seconds:02d}s"
-    return f"{seconds}s"
+    return format_duration_s(int((end - _parse(run.started_at)).total_seconds()))
 
 
 def duration_seconds(run: Optional[RunRow]) -> str:
@@ -285,6 +280,9 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if start_background:  # without a handler, Python shows warnings only
+            logging.basicConfig(level=logging.WARNING, format="%(asctime)s [%(levelname)s] %(message)s")
+            logging.getLogger("jobrunner").setLevel(logging.INFO)
         try:
             if seed(settings.notebooks_dir, EXAMPLE_NOTEBOOK):
                 logger.info("Put %s into the empty notebook folder.", EXAMPLE_NOTEBOOK.name)
@@ -777,43 +775,90 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
         return RedirectResponse(f"/runs/{run_id}", status_code=303)
 
     # ------------------------------------------------------------ runs
+    def _step_context(view: WorkspaceView, run: RunRow, step: str) -> tuple[list[str], dict]:
+        if not view.is_builtin_pipeline(run.job_id):
+            raise HTTPException(status_code=404, detail="No such job step")
+        all_lines, parsed = view.builtin_run_steps(run)
+        step_state = parsed.by_id(step)
+        if step_state is None:
+            raise HTTPException(status_code=404, detail="No such job step")
+        ctx = view.run_context(run)
+        ctx.update(step=step_state, step_total=len(parsed.steps),
+                   step_active=ctx["run_active"] and step_state.status == "RUNNING",
+                   has_markers=parsed.has_markers)
+        return all_lines, ctx
+
     @app.get("/runs", dependencies=need("reader"))
-    def runs_page(request: Request, job: str = "", status: str = "", page: int = 1):
+    def runs_page(request: Request, job: str = "", status: str = "", q: str = "", page: int = 1):
         page = max(1, page)
         try:
             targets.parse(job)
         except ValueError:
             job = ""
         status = status if status in RUN_STATUSES else ""
+        q = (q or "").strip()[:200]
         view = web.view(request)
-        rows = view.runs(job, status, limit=PAGE_SIZE + 1, offset=(page - 1) * PAGE_SIZE)
+        rows = view.runs(job, status, limit=PAGE_SIZE + 1, offset=(page - 1) * PAGE_SIZE, q=q)
         groups = view.target_groups()
         known = {value for _, items in groups for value, _ in items}
         titles = {r.job_id: view.title(r.job_id) for r in rows}
         return render(request, "runs.html", active="/runs", runs=rows[:PAGE_SIZE], has_next=len(rows) > PAGE_SIZE,
                       page=page, job=job, job_title=view.title(job) if job else "",
-                      job_listed=job in known, target_groups=groups, titles=titles, status=status,
+                      job_listed=job in known, target_groups=groups, titles=titles, status=status, q=q,
                       statuses=RUN_STATUSES, now=datetime.now(timezone.utc).isoformat(),
                       active_runs=sum(len(view.runs(status=s, limit=PAGE_SIZE)) for s in ACTIVE_STATUSES))
 
     @app.get("/runs/{run_id}", dependencies=need("reader"))
-    def run_page(request: Request, run_id: str, tab: str = "log"):
+    def run_page(request: Request, run_id: str, tab: str = "", step: str = ""):
         view = web.view(request)
         run = run_or_404(view, run_id)
+        if step:
+            all_lines, ctx = _step_context(view, run, step)
+            step_state = ctx["step"]
+            lines = [] if ctx["step_active"] or not step_state.started else slice_log_lines(all_lines, step_state)
+            return render(request, "run_detail.html", active="/runs", lines=lines, tab="step", steps=None, **ctx)
         ctx = view.run_context(run)
+        if ctx["is_pipeline"]:
+            tab = "log" if tab == "log" else "jobs"
+            steps = None
+            has_markers = False
+            if ctx["is_builtin"]:
+                all_lines, parsed = view.builtin_run_steps(run)
+                has_markers = parsed.has_markers
+                steps = pl.builtin_step_rows(run.id, parsed)
+                show_unrecorded = tab == "jobs" and not ctx["run_active"] and not has_markers
+                lines = all_lines[-LOG_TAIL_LINES:] if show_unrecorded or (tab == "log" and not ctx["run_active"]) else []
+            else:
+                show_unrecorded = False
+                steps = view.run_steps(run)
+                lines = [] if ctx["run_active"] or tab != "log" else _tail(run.log_path)
+            return render(request, "run_detail.html", active="/runs", lines=lines, tab=tab, steps=steps,
+                          has_markers=has_markers, show_unrecorded=show_unrecorded, **ctx)
         tab = "output" if tab == "output" and run.output_path else "log"
         lines = [] if ctx["run_active"] or tab == "output" else _tail(run.log_path)
-        steps = view.run_steps(run) if run.spec is not None else None
-        return render(request, "run_detail.html", active="/runs", lines=lines, tab=tab, steps=steps, **ctx)
+        return render(request, "run_detail.html", active="/runs", lines=lines, tab=tab, steps=None,
+                      has_markers=False, show_unrecorded=False, **ctx)
 
     @app.get("/runs/{run_id}/partials/header", dependencies=need("reader"))
-    def run_header(request: Request, run_id: str):
+    def run_header(request: Request, run_id: str, step: str = ""):
         view = web.view(request)
-        return render(request, "partials/run_header.html", **view.run_context(run_or_404(view, run_id)))
+        run = run_or_404(view, run_id)
+        if step:
+            _, ctx = _step_context(view, run, step)
+            return render(request, "partials/run_header.html", **ctx)
+        return render(request, "partials/run_header.html", **view.run_context(run))
 
     @app.get("/runs/{run_id}/stream", dependencies=need("reader"))
-    async def run_stream(request: Request, run_id: str):
-        run = run_or_404(await run_in_threadpool(web.view, request), run_id)
+    async def run_stream(request: Request, run_id: str, step: str = ""):
+        view = await run_in_threadpool(web.view, request)
+        run = run_or_404(view, run_id)
+        valid_ids: list[str] = []
+        if step:
+            if not view.is_builtin_pipeline(run.job_id):
+                raise HTTPException(status_code=404, detail="No such job step")
+            valid_ids = [spec.id for spec in view.builtin_steps(run.job_id)]
+            if step not in valid_ids:
+                raise HTTPException(status_code=404, detail="No such job step")
         required_role = "contributor" if is_data_host(request) else "reader"
         session_snapshot = dict(request.session)
 
@@ -822,26 +867,41 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
             return current is not None and current.can(required_role) and web.view_of(current).run_visible(run)
 
         async def events():
-            async for line in queue.follow_log(run_id, keep_going=still_allowed):
+            stream = (
+                queue.follow_step_log(run_id, step, valid_ids, keep_going=still_allowed)
+                if step
+                else queue.follow_log(run_id, keep_going=still_allowed)
+            )
+            async for line in stream:
                 if not still_allowed():
                     return
                 yield f"data: {line}\n\n"
             if not still_allowed():
                 return
-            final = web.view(request).run(run_id)
-            yield f"event: done\ndata: {final.status if final else 'UNKNOWN'}\n\n"
+            current_view = web.view(request)
+            final = current_view.run(run_id)
+            if step and final is not None:
+                _, parsed = current_view.builtin_run_steps(final)
+                step_state = parsed.by_id(step)
+                done_status = step_state.status if step_state else final.status
+            else:
+                done_status = final.status if final else "UNKNOWN"
+            yield f"event: done\ndata: {done_status}\n\n"
 
         return StreamingResponse(events(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @app.post("/runs/{run_id}/cancel", dependencies=need("writer", csrf=True))
-    async def cancel_run(request: Request, run_id: str, view: str = "jobs"):
+    async def cancel_run(request: Request, run_id: str, view: str = "jobs", step: str = ""):
         view = await run_in_threadpool(web.view, request)
-        run_or_404(view, run_id)
+        run = run_or_404(view, run_id)
         await queue.cancel(run_id)
         if request.headers.get("HX-Target") == "job-table":
             return job_table(request, view, toast="Stopping…")
         if request.headers.get("HX-Request"):
+            if step:
+                _, ctx = _step_context(view, run_or_404(view, run_id), step)
+                return render(request, "partials/run_header.html", **ctx)
             return render(request, "partials/run_header.html", **view.run_context(run_or_404(view, run_id)))
         return RedirectResponse(f"/runs/{run_id}", status_code=303)
 

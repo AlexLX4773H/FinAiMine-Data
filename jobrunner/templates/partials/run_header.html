@@ -1,4 +1,19 @@
-<div class="run-head">
+<div id="run-header" class="run-head"{% if (step and step_active) or (not step and is_pipeline and run_active) %} hx-get="/runs/{{ run.id }}/partials/header{% if step %}?step={{ step.id }}{% endif %}" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+{% if step %}
+  <a class="muted small" href="/runs/{{ run.id }}">← {{ title }}</a>
+  <span class="muted small">· Job {{ step.number }} of {{ step_total }} · <a href="/runs/{{ run.id }}?tab=log">Full log</a></span>
+  <div class="run-title">
+    <h1>{{ step.title }}</h1>
+    {% if step.status == 'WAITING' %}<span class="status st-queued"><span aria-hidden="true">◌</span> Waiting</span>{% else %}{{ status_label(step.status) }}{% endif %}
+    {% if step_active and can('writer') %}
+      <button id="run-cancel-btn" class="btn btn-danger btn-sm" hx-post="/runs/{{ run.id }}/cancel?step={{ step.id }}" hx-target="#run-header"
+              hx-swap="outerHTML" hx-confirm="Stop this pipeline run?">■ Cancel</button>
+    {% endif %}
+  </div>
+  <p class="muted small">
+    run {{ run.id }} · {{ step.duration_text }}{% if step.started_at %} · started {{ step.started_at.strftime('%H:%M:%S') }}{% endif %}{% if run.started_by %} · by {{ run.started_by }}{% endif %}
+  </p>
+{% else %}
   <a class="muted small" href="/runs">← Runs</a>
   {% if parent %}<span class="muted small">· Step {{ run.step_index + 1 }} of {{ step_total }} ·
     <a href="/runs/{{ parent.id }}">↑ {{ parent_title }}</a></span>{% endif %}
@@ -6,8 +21,8 @@
     <h1>{{ title }}</h1>
     {{ status_label(run.status) }}
     {% if run.status in ('RUNNING', 'QUEUED') and can('writer') %}
-      <button class="btn btn-danger btn-sm" hx-post="/runs/{{ run.id }}/cancel" hx-target="#run-header"
-              hx-swap="innerHTML" hx-confirm="Stop this run?">■ Cancel</button>
+      <button id="run-cancel-btn" class="btn btn-danger btn-sm" hx-post="/runs/{{ run.id }}/cancel" hx-target="#run-header"
+              hx-swap="outerHTML" hx-confirm="Stop this run?">■ Cancel</button>
     {% endif %}
   </div>
   <p class="muted small">
@@ -22,4 +37,5 @@
     <a href="{{ links.history }}" target="_blank" rel="noopener">history ↗ :9180</a>
   </p>
   {% endif %}
+{% endif %}
 </div>

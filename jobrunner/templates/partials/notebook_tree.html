@@ -6,7 +6,7 @@
 
 {% macro folder_tree(folder) %}
   {% for child in folder.folders %}
-  <div class="folder nb-folder" data-folder="nb:{{ child.rel }}">
+  <div class="folder nb-folder" data-folder="nb:{{ child.rel }}" data-filter-folder data-filter-folder-name="{{ child.name }}">
     <div class="nb-folder-head">
       <button type="button" class="folder-toggle" aria-expanded="false">{{ child.name }}</button>
       <span class="folder-summary">{{ count(child) }}</span>
@@ -18,7 +18,7 @@
   {% for n in folder.notebooks %}
   {% set target = 'notebook:' ~ n.rel %}
   {% set run = last.get(n.rel) %}
-  <div class="nb-row">
+  <div class="nb-row" data-filter-item data-filter-text="{{ n.name }} {{ n.rel }} {{ run.status|replace('_', ' ') if run else 'never run' }}">
     {% if can('contributor') %}<a class="nb-name" href="/notebooks/open?path={{ n.rel|urlencode }}">{{ n.name }}</a>
     {% else %}<span class="nb-name">{{ n.name }}</span>{% endif %}
     <span class="muted small nowrap">changed {{ n.modified_utc|when }} IST</span>

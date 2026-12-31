@@ -2,14 +2,14 @@
   <tr><th class="dot-col" data-nosort><span class="sr-only">State</span></th><th>Job</th><th>Last run</th><th>Duration</th><th>Status</th><th class="actions-col" data-nosort>Actions</th></tr>
 </thead>
 {% for g in groups %}
-<tbody class="folder{{ '' if collapsible else ' is-open' }}"{% if collapsible %} data-folder="{{ view }}:{{ g.slug }}"{% endif %}>
+<tbody class="folder{{ '' if collapsible else ' is-open' }}"{% if collapsible %} data-folder="{{ view }}:{{ g.slug }}"{% endif %} data-filter-folder data-filter-folder-name="{{ g.name }}">
 <tr class="folder-head"><td colspan="6">
   {% if collapsible %}<button type="button" class="folder-toggle" aria-expanded="false">{{ g.name }}</button>{% else %}<span class="folder-name">{{ g.name }}</span>{% endif %}
   <span class="folder-summary">{{ g.summary }}</span>
 </td></tr>
 {% for spec, run in g.rows %}
 {% set state = (run.status|lower) if run else 'idle' %}
-<tr class="job-row">
+<tr class="job-row" data-filter-item data-filter-text="{{ spec.id }} {{ spec.title }} {{ spec.description }} {{ spec.group }} {{ run.status|replace('_', ' ') if run else 'never' }}">
   <td class="dot-col"><span class="dot dot-{{ state }}" aria-hidden="true"></span></td>
   <td>
     {% set nbi = job_notebook(spec) %}

@@ -95,7 +95,7 @@ EXPECTED_ROLES = {
         "/account", "/config", "/config/{name}/history/{version}"]},
     ("GET", "/ui/csrf"): V,
     **{("POST", p): V for p in ["/logout", "/ui/logout"]},
-    **{("POST", p): R for p in ["/sql/run", "/sql/cancel/{qid}", "/account/password",
+    **{("POST", p): R for p in ["/sql/run", "/sql/cancel/{qid}", "/sql/history/clear", "/account/password",
         "/config/{name}/validate"]},
     **{("POST", p): W for p in ["/jobs/{job_id}/run", "/runs/{run_id}/cancel", "/notebooks/run",
         "/pipelines/{pipeline_id}/run", "/schedules/{schedule_id}/run-now", "/config/state/{source}/reset"]},

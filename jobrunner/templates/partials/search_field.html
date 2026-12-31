@@ -1,0 +1,8 @@
+{# Shared client-side search field. Attach data-filter-list="<group>" to each container it filters. #}
+{% macro search_field(group, label, placeholder, noun, noun_one="") -%}
+<div class="search-field" data-search-for="{{ group }}" data-search-noun="{{ noun }}"{% if noun_one %} data-search-noun-one="{{ noun_one }}"{% endif %}>
+  <label class="sr-only" for="search-{{ group }}">{{ label }}</label>
+  <input id="search-{{ group }}" type="search" placeholder="{{ placeholder }}" autocomplete="off" spellcheck="false" data-search-input>
+  <span class="muted small search-count" role="status" aria-live="polite" data-search-count></span>
+</div>
+{%- endmacro %}

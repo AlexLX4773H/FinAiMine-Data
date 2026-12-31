@@ -17,7 +17,8 @@ from jobrunner import pipelines as pl
 from jobrunner import targets
 from jobrunner.config import Settings
 from jobrunner.db import ACTIVE_STATUSES, Db, HiddenRuns, PipelineRow, QueryRow, RunRow, ScheduleRow, StepRow
-from jobrunner.jobs import JobGroup, JobSpec, available_jobs, group_jobs, pipeline_steps
+from jobrunner.jobs import JOBS, JobGroup, JobSpec, available_jobs, group_jobs, pipeline_steps
+from jobrunner.run_steps import ParsedRunSteps, parse_run_steps, read_log_lines
 from jobrunner.sql_engine import QueryResult
 from jobrunner.storage import DirectoryListing, list_directory
 from jobrunner.us_access import NAMES_US, UsRules, allowed, job_side, table_is_us
@@ -180,9 +181,11 @@ class WorkspaceView:
         us_jobs = sorted(t for t in self._db.run_targets() if ":" not in t and job_side(t) == "us")
         return HiddenRuns(us_jobs, lambda run: self._rules.run(run) == "us")
 
-    def runs(self, job: str = "", status: str = "", limit: int = 50, offset: int = 0) -> list[RunRow]:
+    def runs(self, job: str = "", status: str = "", limit: int = 50, offset: int = 0,
+             q: str = "") -> list[RunRow]:
+        job_titles = {spec.id: spec.title for spec in self.jobs()} if q else None
         return self._db.list_runs(job_id=job or None, status=status or None, limit=limit, offset=offset,
-                                  hidden=self._hidden_runs)
+                                  hidden=self._hidden_runs, q=q or None, job_titles=job_titles)
 
     def last_runs(self) -> dict[str, RunRow]:
         return self._db.last_run_per_job(self._hidden_runs)
@@ -197,13 +200,37 @@ class WorkspaceView:
     def run_steps(self, run: RunRow) -> list[dict[str, Any]]:
         return pl.run_steps(run, self._db.list_steps(run.id))
 
+    def is_builtin_pipeline(self, job_id: str) -> bool:
+        spec = JOBS.get(job_id)
+        return spec is not None and spec.is_pipeline and self._job_visible(job_id)
+
+    def builtin_run_steps(self, run: RunRow) -> tuple[list[str], ParsedRunSteps]:
+        lines = read_log_lines(run.log_path)
+        parsed = parse_run_steps(
+            lines,
+            self.builtin_steps(run.job_id),
+            run.status,
+            run_started_at=run.started_at,
+            run_finished_at=run.finished_at,
+        )
+        return lines, parsed
+
     def run_title(self, run: RunRow) -> str:
         """A pipeline run keeps the name it had when it ran (the pipeline may since be renamed or deleted)."""
         return (run.spec or {}).get("name") or self.title(run.job_id)
 
     def run_context(self, run: RunRow) -> dict[str, Any]:
         """What a run's page shows of it. A step of a pipeline this account can't see looks like a run of its own."""
-        context = {"run": run, "title": self.run_title(run), "run_active": run.status in ACTIVE_STATUSES, "parent": None}
+        is_builtin = self.is_builtin_pipeline(run.job_id)
+        context = {
+            "run": run,
+            "title": self.run_title(run),
+            "run_active": run.status in ACTIVE_STATUSES,
+            "is_builtin": is_builtin,
+            "is_pipeline": is_builtin or run.spec is not None,
+            "parent": None,
+            "step": None,
+        }
         if run.parent_run_id:
             parent = self.run(run.parent_run_id)
             if parent is not None:

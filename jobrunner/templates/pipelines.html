@@ -1,9 +1,13 @@
 {% extends "base.html" %}
+{% from "partials/search_field.html" import search_field %}
 {% block title %}Pipelines{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Pipelines</h1>
-  <p class="muted">Several steps in one run. A pipeline takes one place in the queue: nothing else runs between its steps.</p>
+  <div class="page-head-main">
+    <h1>Pipelines</h1>
+    <p class="muted">Several steps in one run. A pipeline takes one place in the queue: nothing else runs between its steps.</p>
+  </div>
+  {{ search_field("pipelines", "Search pipelines", "Pipeline or step name", "pipelines", "pipeline") }}
 </div>
 {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
 <div class="section-head">
@@ -12,11 +16,11 @@
 </div>
 <div class="card">
   <div class="table-scroll">
-  <table class="table" data-sortable>
+  <table class="table" data-sortable data-filter-list="pipelines">
     <thead><tr><th>Pipeline</th><th>Steps</th><th>Last run</th><th class="actions-col" data-nosort></th></tr></thead>
     <tbody>
     {% for p in yours %}
-      <tr>
+      <tr data-filter-item data-filter-text="{{ p.row.name }} {{ p.row.description }}{% for c in p.chips %} {{ c.title }}{% endfor %} {{ p.last.status|replace('_', ' ') if p.last else 'never' }}">
         <td><a href="/pipelines/{{ p.row.id }}/steps" title="See its steps">{{ p.row.name }}</a>{% if p.row.description %}<div class="muted small">{{ p.row.description }}</div>{% endif %}</td>
         <td>{% set chips = p.chips %}{% include "partials/step_chips.html" %}</td>
         <td class="nowrap" data-sort="{{ p.last.queued_at if p.last else '' }}">{% if p.last %}<a href="/runs/{{ p.last.id }}">{{ status_label(p.last.status) }}</a>
@@ -45,7 +49,7 @@
 <h2 class="section-title">Built-in</h2>
 <div class="card">
   <div class="table-scroll">
-  <table id="job-table" class="table jobs" data-sortable data-poll="/partials/jobs?view=pipelines" data-poll-every="5000">
+  <table id="job-table" class="table jobs" data-sortable data-poll="/partials/jobs?view=pipelines" data-poll-every="5000" data-filter-list="pipelines">
     {% include "partials/job_table.html" %}
   </table>
   </div>

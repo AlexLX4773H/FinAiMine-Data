@@ -145,9 +145,9 @@ This is a research tool, not financial advice.
 
 | Page | What it is for |
 |---|---|
-| **Jobs, Runs, Schedules** | Run ingestion, transforms, training, backups and maintenance by hand or on a timetable, with live logs. A scheduled run missed while the computer was off or asleep starts by itself a few minutes after it is back: once per schedule, oldest first. On Runs, **Refresh** sits beside the filters and updates both the list and the running status beside the title |
-| **Pipelines** | Chain jobs and notebooks into one run. Click a pipeline to see the jobs it runs, in order |
-| **Tables, SQL editor** | Browse table schemas, previews, history and CREATE statements (each button toggles open and closed), see how much disk space each table and each layer takes, and run read-only SQL |
+| **Jobs, Runs, Schedules** | Run ingestion, transforms, training, backups and maintenance by hand or on a timetable, with live logs. A scheduled run missed while the computer was off or asleep starts by itself a few minutes after it is back: once per schedule, oldest first. On Runs, search by job, run id, trigger or person, and click **Refresh** beside the filters to update both the list and the running status beside the title |
+| **Pipelines** | Chain jobs and notebooks into one run. Click a pipeline to see the jobs it runs, in order. Opening a pipeline run (built-in or your own) starts on its jobs table showing each job's status and duration; click a started job to view or follow its own log |
+| **Tables, SQL editor** | Browse table schemas, previews, history and CREATE statements (each button toggles open and closed), see how much disk space each table and each layer takes, run read-only SQL, and clear query history (all for the admin, own queries for others) |
 | **Notebooks** | JupyterLab with Spark ready to use |
 | **Config** | Choose what to collect and how far back, with version history |
 | **Tracking requests** | Enable, hold or reject instruments people have asked for |

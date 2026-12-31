@@ -249,7 +249,7 @@ def test_check_sources_skips_google_news_when_switched_off(cfg):
         check_sources.check_google_news()
 
 
-def test_the_pipeline_pages_list_what_run_pipeline_really_does(cfg, monkeypatch):
+def test_the_pipeline_pages_list_what_run_pipeline_really_does(cfg, monkeypatch, caplog):
     functions = {"run_ingest_prices": "ingest_prices", "run_ingest_intraday": "ingest_intraday",
                  "run_ingest_bhavcopy": "ingest_bhavcopy",
                  "run_ingest_news": "ingest_news", "run_ingest_fundamentals": "ingest_fundamentals",
@@ -273,10 +273,21 @@ def test_the_pipeline_pages_list_what_run_pipeline_really_does(cfg, monkeypatch)
     for pipeline in ("pipeline_daily", "pipeline_train", "backfill_5y"):
         ran.clear()
         score_first_flags.clear()
-        run_pipeline.main(["--tickers", "TCS.NS", *JOBS[pipeline].argv[2:]])
-        assert ran == [spec.id for spec in pipeline_steps(pipeline)]
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="FinAiMine-Data"):
+            run_pipeline.main(["--tickers", "TCS.NS", *JOBS[pipeline].argv[2:]])
+        expected = [spec.id for spec in pipeline_steps(pipeline)]
+        assert ran == expected
+        markers = [(r.getMessage()) for r in caplog.records if r.getMessage().startswith((">>> JOB ", "<<< JOB "))]
+        assert markers == [m for jid in expected for m in (f">>> JOB {jid}", f"<<< JOB {jid} done")]
         if pipeline == "pipeline_train":
             assert score_first_flags == [False]
+
+    # --skip-news emits no news marker.
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="FinAiMine-Data"):
+        run_pipeline.main(["--tickers", "TCS.NS", "--skip-news"])
+    assert ">>> JOB ingest_news" not in caplog.text and "<<< JOB ingest_news" not in caplog.text
 
     # Model-only pipeline: no downloads, scores once, calls train_and_predict_with_report(score_first=False)
     ran.clear()
@@ -287,15 +298,40 @@ def test_the_pipeline_pages_list_what_run_pipeline_really_does(cfg, monkeypatch)
         "train_and_predict_with_report",
         lambda **kw: (ran.append("train_models"), model_flags.append(kw.get("score_first")), (pd.DataFrame(), ok_report))[2],
     )
-    run_pipeline.main(["--models-only"])
-    assert ran == [spec.id for spec in pipeline_steps("pipeline_models")]
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="FinAiMine-Data"):
+        run_pipeline.main(["--models-only"])
+    expected_models = [spec.id for spec in pipeline_steps("pipeline_models")]
+    assert ran == expected_models
     assert model_flags == [False]
+    markers = [r.getMessage() for r in caplog.records if r.getMessage().startswith((">>> JOB ", "<<< JOB "))]
+    assert markers == [m for jid in expected_models for m in (f">>> JOB {jid}", f"<<< JOB {jid} done")]
 
-    # NSE filings failure must not stop the full pipeline.
+    # Model-only pipeline marks train_models failed when its report reports a failure.
+    for bad_report in (
+        run_pipeline.TrainingReport(run_id="r-bad", gold_usable=False),
+        run_pipeline.TrainingReport(run_id="r-bad", gold_usable=True, failed=["pooled-gb"]),
+        run_pipeline.TrainingReport(run_id="r-bad", gold_usable=True, succeeded=[], skipped=["pooled-gb"]),
+    ):
+        monkeypatch.setattr(run_pipeline, "train_and_predict_with_report", lambda **kw: (pd.DataFrame(), bad_report))
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="FinAiMine-Data"):
+            with pytest.raises(RuntimeError, match="Model pipeline failed"):
+                run_pipeline.main(["--models-only"])
+        assert "<<< JOB train_models failed" in caplog.text
+
+    # NSE filings failure must not stop the full pipeline, and its warning sits inside its job markers.
     ran.clear()
+    caplog.clear()
     monkeypatch.setattr(run_pipeline, "run_ingest_nse_filings", lambda **kw: (_ for _ in ()).throw(RuntimeError("nse down")))
-    run_pipeline.main(["--tickers", "TCS.NS"])
+    with caplog.at_level(logging.INFO, logger="FinAiMine-Data"):
+        run_pipeline.main(["--tickers", "TCS.NS"])
     assert "ingest_mutual_funds" in ran and "qa_checks" in ran
+    msgs = [r.getMessage() for r in caplog.records]
+    start_i = msgs.index(">>> JOB ingest_nse_filings")
+    warn_i = next(i for i, m in enumerate(msgs) if "NSE filings ingest failed" in m)
+    end_i = msgs.index("<<< JOB ingest_nse_filings failed")
+    assert start_i < warn_i < end_i
 
 
 def test_models_only_exits_nonzero_on_failed_model_or_missing_gold(cfg, monkeypatch):

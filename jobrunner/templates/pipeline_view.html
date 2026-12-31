@@ -36,6 +36,6 @@
   </table>
   </div>
 </div>
-<p class="muted small">{% if builtin %}All steps share one run and one log. If a step stops with an error, the later steps don't run.
+<p class="muted small">{% if builtin %}All steps run in one process. Each job records its own status, duration and log section on the run page; if a step stops with an error, the later steps don't run.
   {%- else %}Each step gets its own run and log. If a step fails, the later steps are skipped.{% endif %}</p>
 {% endblock %}

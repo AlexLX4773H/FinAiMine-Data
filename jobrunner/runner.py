@@ -20,13 +20,14 @@ import uuid
 from collections import deque
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Deque, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, AsyncIterator, Callable, Deque, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from jobrunner import jobs as jobs_module
 from jobrunner import targets
 from jobrunner.config import Settings
 from jobrunner.db import ACTIVE_STATUSES, Db, RunRow, StepRow, utc_now_iso
 from jobrunner.hardening import child_env
+from jobrunner.run_steps import parse_end_marker, parse_start_marker
 
 logger = logging.getLogger(__name__)
 
@@ -184,6 +185,29 @@ class RunQueue:
                     yield partial.decode("utf-8", errors="replace").rstrip("\r")
                 return
             await asyncio.sleep(poll_s)
+
+    async def follow_step_log(self, run_id: str, job_id: str, valid_ids: Sequence[str],
+                              poll_s: float = 0.5,
+                              keep_going: Optional[Callable[[], bool]] = None) -> AsyncIterator[str]:
+        """One built-in pipeline job's lines, until the job ends. A failed job's part goes on to the next job or the
+        end of the run: when the job stops the pipeline, its traceback comes after the end marker."""
+        allowed = set(valid_ids)
+        inside = failed = False
+        async for line in self.follow_log(run_id, poll_s=poll_s, keep_going=keep_going):
+            if not inside:
+                start = parse_start_marker(line, allowed)
+                if start is not None and start[1] == job_id:
+                    inside = True
+                    yield line
+                continue
+            if failed and parse_start_marker(line, allowed) is not None:
+                return
+            yield line
+            end = parse_end_marker(line, allowed)
+            if end is not None and end[1] == job_id:
+                if end[2] == "done":
+                    return
+                failed = True
 
     # ---------------------------------------------------------------- internals
     async def _work(self) -> None:

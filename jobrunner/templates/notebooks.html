@@ -1,11 +1,15 @@
 {% extends "base.html" %}
 {% from "partials/notebook_tree.html" import folder_tree with context %}
+{% from "partials/search_field.html" import search_field %}
 {% block title %}Notebooks{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Notebooks</h1>
-  <p class="muted">Your shared notebook folder. Open a notebook to edit it in JupyterLab, or run it as a job: it runs
-    on the cluster like the other jobs, and the executed notebook is kept with the run.</p>
+  <div class="page-head-main">
+    <h1>Notebooks</h1>
+    <p class="muted">Your shared notebook folder. Open a notebook to edit it in JupyterLab, or run it as a job: it runs
+      on the cluster like the other jobs, and the executed notebook is kept with the run.</p>
+  </div>
+  {{ search_field("notebooks", "Search notebooks", "Notebook or folder name", "notebooks", "notebook") }}
 </div>
 {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
 {% if imported_count %}<div class="notice" role="status">Imported {{ imported_count }} notebook{{ '' if imported_count == 1 else 's' }}.</div>{% endif %}
@@ -45,7 +49,7 @@
   <a class="btn btn-ghost btn-sm" href="{{ jupyter_url }}/lab" target="_blank" rel="noopener">JupyterLab ↗</a>
   {% endif %}
 </div>
-<div class="card nb-tree">
+<div class="card nb-tree" data-filter-list="notebooks">
   {% if tree.folders or tree.notebooks %}
     {{ folder_tree(tree) }}
   {% else %}
