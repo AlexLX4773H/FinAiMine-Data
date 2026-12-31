@@ -88,7 +88,9 @@ def _return_prices(df: pd.DataFrame) -> pd.Series:
     if len(missing) == 0:
         return pd.Series(px, index=df.index)
     tickers, closes = df["ticker"].to_numpy(), df["close"].to_numpy(dtype=float)
-    paid = df["dividends"].fillna(0.0).to_numpy(dtype=float) if "dividends" in df else np.zeros(len(df))
+    # A dividend is in the units of its own row; closes from before a split have been divided by split_factor.
+    paid = ((df["dividends"].fillna(0.0) / df["split_factor"]).to_numpy(dtype=float) if "dividends" in df
+            else np.zeros(len(df)))
     for pos in missing[::-1]:
         dividends = 0.0
         for after in range(pos + 1, len(df)):
@@ -96,7 +98,11 @@ def _return_prices(df: pd.DataFrame) -> pd.Series:
                 break
             dividends += paid[after]
             if closes[after] > 0 and px[after] > 0:
-                px[pos] = closes[pos] * px[after] / closes[after] * (1.0 - dividends / closes[pos])
+                if dividends < closes[pos]:
+                    px[pos] = closes[pos] * px[after] / closes[after] * (1.0 - dividends / closes[pos])
+                else:
+                    logger.warning("%s: a dividend of %g after a close of %g can't be right; that close stays unadjusted.",
+                                   tickers[pos], dividends, closes[pos])
                 break
     return pd.Series(px, index=df.index)
 

@@ -317,12 +317,12 @@ def _merge_loaded_ranges(
             target[ticker] = (first, last)
 
 
-def _adjustment_breaks(df: pd.DataFrame) -> set[str]:
+def _adjustment_breaks(df: pd.DataFrame, *, one_scale: bool = False) -> set[str]:
     """Tickers whose adj_close doesn't follow from their closes and dividends.
 
     adj_close / close changes only on a dividend day, by 1 - dividend / the close before. A split leaves it alone,
     so rows from before a split may still be on the old scale. Where such rows end on a dividend day, the close
-    before is in other units than the dividend: that day isn't judged.
+    before is in other units than the dividend: that day isn't judged, except in a fresh answer (``one_scale``).
     """
     df = df.sort_values(["ticker", "date"])
     paid = pd.to_numeric(df["dividends"], errors="coerce").fillna(0.0).groupby(df["ticker"]).cumsum()
@@ -334,7 +334,7 @@ def _adjustment_breaks(df: pd.DataFrame) -> set[str]:
     change = factor.groupby(df["ticker"]).shift() / factor
     off = (change / (1.0 - dividend / before) - 1.0).abs() > ADJ_TOLERANCE
     other_units = dividend.gt(0) & ~(df["close"] / before).between(1 / MAX_DIVIDEND_DAY_MOVE, MAX_DIVIDEND_DAY_MOVE)
-    return set(df.loc[off & ~other_units, "ticker"])
+    return set(df.loc[off if one_scale else off & ~other_units, "ticker"])
 
 
 def refresh_adjusted_closes(tickers: Sequence[str], today: datetime.date) -> List[str]:
@@ -358,6 +358,8 @@ def refresh_adjusted_closes(tickers: Sequence[str], today: datetime.date) -> Lis
     rows = read_delta_table(table_path)
     rows = rows[rows["ticker"].isin(broken) & rows["source"].eq("yfinance")].reset_index(drop=True)
     if not fresh.empty:
+        # An answer that lacks one adjusted close has the plain close there: none of it is used.
+        fresh = fresh[~fresh["ticker"].isin(_adjustment_breaks(fresh, one_scale=True))]
         fresh = fresh[fresh["close"].gt(0) & fresh["adj_close"].gt(0)].drop_duplicates(["ticker", "date"], keep="last")
         factor = (fresh["adj_close"] / fresh["close"]).set_axis(pd.MultiIndex.from_frame(fresh[["ticker", "date"]]))
         keys = pd.MultiIndex.from_arrays([rows["ticker"], rows["date"].astype(str).str.slice(0, 10)])

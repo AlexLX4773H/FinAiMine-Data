@@ -214,3 +214,39 @@ def test_a_failed_refresh_does_not_fail_the_price_job(bronze, monkeypatch, caplo
     ingest_prices.run_ingest_prices(["IOC.NS"])
     assert len(_load(bronze, "IOC.NS")) == 7 and store.load_state("prices").keys["IOC.NS"].last_date == TODAY
     assert any("adjusted closes" in r.message and r.levelno == logging.ERROR for r in caplog.records)
+
+
+def test_a_missing_adjusted_close_before_a_large_dividend_overwrites_nothing(bronze, monkeypatch):
+    """20 rupees on 2 Dec look like a split to the check of the stored rows, so the fresh answer is checked by itself."""
+    closes, paid = [100.0] + [80.0] * 6, [0.0, 20.0, 0.0, 0.0, 0.0, 2.0, 0.0]
+    _store(bronze, _rows("IOC.NS", closes, [80.0, 80.0, 80.0, 78.0, 78.0, 80.0, 80.0], paid))
+    before, right = _load(bronze, "IOC.NS"), [78.0] * 5 + [80.0] * 2
+    _yahoo(monkeypatch, {"IOC.NS": (closes, [np.nan] + right[1:], paid)}, {"IOC.NS": (closes, right, paid)})
+    assert ingest_prices.refresh_adjusted_closes(["IOC.NS"], TODAY) == []
+    pd.testing.assert_frame_equal(_load(bronze, "IOC.NS"), before)
+    assert ingest_prices.refresh_adjusted_closes(["IOC.NS"], TODAY) == ["IOC.NS"]
+    assert _load(bronze, "IOC.NS")["adj_close"].tolist() == pytest.approx(right)
+
+
+def _with_nse_close(bronze, closes, adj, paid, splits=None, at=1):
+    rows = _rows("IOC.NS", closes, adj, paid, splits)
+    price = closes[at]
+    rows.loc[at, ["low", "high"]] = [price - 1, price + 1]
+    rows.loc[at, ["close", "adj_close"]] = np.nan
+    _store(bronze, rows)
+    _bhavcopy(bronze, DAYS[at], price)
+    return transform_silver.transform_silver_prices().sort_values("date")["daily_return"].dropna().tolist()
+
+
+def test_an_nse_close_with_a_dividend_from_before_a_split(bronze):
+    """300 to 100 is a 3:1 split on 4 Dec; the 6 rupees of 3 Dec are in the units from before it."""
+    returns = _with_nse_close(bronze, [300.0] * 3 + [100.0] * 4, [294.0, 294.0, 300.0] + [100.0] * 4,
+                              [0.0, 0.0, 6.0] + [0.0] * 4, [0.0] * 3 + [3.0] + [0.0] * 3)
+    assert returns == pytest.approx([0.0, 300 / 294 - 1, 0.0, 0.0, 0.0, 0.0])
+
+
+@pytest.mark.parametrize("paid", [100.0, 110.0])
+def test_a_dividend_as_large_as_the_close_never_makes_a_price_of_zero(bronze, paid, caplog):
+    returns = _with_nse_close(bronze, [100.0] * 7, [100.0] * 7, [0.0, 0.0, paid] + [0.0] * 4)
+    assert returns == pytest.approx([0.0] * 6)
+    assert any("can't be right" in r.message for r in caplog.records)
