@@ -127,10 +127,9 @@ TABLE_DOCS = {
     "bronze_prices": (
         "Daily OHLCV and corporate actions per ticker and session",
         "Loads unadjusted bars, adjusted close, dividends and splits. Today's daily price is stored only after 15:45 IST. The ingestion can fill missing Nifty 50 closes from the official NSE index archive. "
-        "A dividend, split or spin-off can change earlier prices. If the answer omits earlier stored closes, "
-        "the job requests that stock's full history, even on a manual period run. It clears up to the greater of "
-        "one day or 1% of stored days missing before the event. If more are missing or the request fails, "
-        "the stock keeps its old prices and dates for a retry on the next run.",
+        "After a dividend Yahoo lowers all earlier adjusted closes. When a stock's stored adj_close no longer agrees with "
+        "its closes and dividends, the job asks for the stock's history again and corrects adj_close only. If Yahoo's "
+        "answer doesn't agree either, nothing changes and the next run tries again.",
         ("source:yahoo_finance", "source:nse_index"), "ingest_prices",
     ),
     "bronze_prices_intraday": (

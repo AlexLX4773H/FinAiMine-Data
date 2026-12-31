@@ -2,7 +2,8 @@
 Bronze: ingest NSE/BSE OHLCV from yfinance.
 MERGE on (ticker, date, source). Each ticker is fetched from its last loaded date (minus overlap_days); a ticker
 with no run state yet gets backfill_years of history (ingestion.json, NEW_PLAN_06).
-Reload older prices after dividends, splits and spin-offs before storing the new scale.
+Yahoo lowers all earlier adjusted closes after a dividend: see refresh_adjusted_closes (India) and
+_run_us_ingest_prices, which reloads the whole history (US).
 """
 
 import csv
@@ -36,6 +37,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger(__name__)
 
 US_BATCH_SIZE = 50
+ADJ_TOLERANCE = 1e-3  # real rows agree far more closely; a smaller dividend moves a return by less than 0.1%
 US_PROBE_PERIOD = "5d"  # long enough to hold a session, whatever the weekend and holidays
 _NUMERIC_COLS = ["open", "high", "low", "close", "adj_close", "volume", "dividends", "stock_splits"]
 _OHLCV_FIELD_MAP = (
@@ -314,100 +316,55 @@ def _merge_loaded_ranges(
             target[ticker] = (first, last)
 
 
-class _PriceHistory:
-    """Keep a stock on one price scale across all windows of a run."""
+def _adjustment_breaks(df: pd.DataFrame) -> set[str]:
+    """Tickers whose adj_close doesn't follow from their closes and dividends.
 
-    def __init__(self):
-        self.held_back: Dict[str, str] = {}  # ticker -> date of its new event
-        self.cleared: set[Tuple[str, str]] = set()
-        self.stored: Optional[Dict[str, set[str]]] = None
-
-    def _old_scale_days(self, df: pd.DataFrame, actions: Dict[str, str]) -> Dict[str, set[str]]:
-        """Ticker -> stored dates before its last event that the answer doesn't bring on the new scale."""
-        if not actions:
-            return {}
-        if self.stored is None:
-            self.stored = _stored_sessions(TABLE_PATHS["bronze_prices"])
-        priced = df[df["close"].notna()]
-        answered = {t: set(days) for t, days in priced.groupby("ticker")["date"]}
-        found = {}
-        for ticker, event_day in actions.items():
-            days = {d for d in self.stored.get(ticker, set()) if d < event_day} - answered.get(ticker, set())
-            if days:
-                found[ticker] = days
-        return found
-
-    def full_start(self, ticker: str, today: datetime.date, years: int, keys) -> datetime.date:
-        starts = [run_state.wanted_start(today, years)]
-        if ticker in keys:
-            starts.append(keys[ticker].covered_from)
-        if self.stored and self.stored.get(ticker):
-            starts.append(datetime.date.fromisoformat(min(self.stored[ticker])))
-        return min(starts)
-
-    def screen(self, raw_df: pd.DataFrame, *, full_history: bool = False, require_close: bool = False) -> pd.DataFrame:
-        if raw_df.empty:
-            return raw_df
-        if self.held_back and not full_history:
-            raw_df = raw_df[~raw_df["ticker"].isin(self.held_back)].reset_index(drop=True)
-        actions = _last_actions(raw_df)
-        if full_history:
-            # Keep the original event date even if the reload omits the action.
-            actions = {t: max(self.held_back[t], actions.get(t, ""))
-                       for t in raw_df["ticker"].unique() if t in self.held_back}
-        for ticker, days in self._old_scale_days(raw_df, actions).items():
-            if full_history and len(days) <= max(1, len(self.stored[ticker]) // 100):
-                # Clear the few old-scale prices Yahoo no longer supplies.
-                logger.warning("%s: Yahoo's full history lacks %d stored day(s); their prices are cleared: %s",
-                               ticker, len(days), ", ".join(sorted(days)[:10]))
-                raw_df = pd.concat([raw_df, pd.DataFrame({"ticker": ticker, "date": sorted(days)})],
-                                   ignore_index=True)
-                self.cleared.update((ticker, d) for d in days)
-                continue
-            if full_history:
-                logger.warning("%s: the full history lacks %d of %d stored days; nothing stored, retrying next run.",
-                               ticker, len(days), len(self.stored[ticker]))
-            self.held_back[ticker] = actions[ticker]
-            raw_df = raw_df[raw_df["ticker"] != ticker].reset_index(drop=True)
-        if full_history and not raw_df.empty:
-            for ticker in raw_df["ticker"].unique():
-                self.held_back.pop(ticker, None)
-
-        # An event without a price must not erase a stored close.
-        if require_close and not raw_df.empty:
-            is_cleared = np.array([pair in self.cleared for pair in zip(raw_df["ticker"], raw_df["date"])], dtype=bool)
-            keep = raw_df["close"].notna() | is_cleared
-            raw_df = raw_df[keep].reset_index(drop=True)
-
-        return raw_df
-
-    def warn_pending(self) -> None:
-        if self.held_back:
-            logger.warning("%d ticker(s) with a new dividend or split keep their old prices until their full history "
-                           "arrives: %s", len(self.held_back), ", ".join(sorted(self.held_back)))
+    adj_close / close changes only on a dividend day, by 1 - dividend / the close before. A split leaves it alone,
+    so rows from before a split may still be on the old scale.
+    """
+    df = df[df["close"].gt(0) & df["adj_close"].gt(0)].sort_values(["ticker", "date"])
+    factor = df["adj_close"] / df["close"]
+    before = df.groupby("ticker")["close"].shift()
+    expected = 1.0 - pd.to_numeric(df["dividends"], errors="coerce").fillna(0.0) / before
+    change = factor.groupby(df["ticker"]).shift() / factor
+    return set(df.loc[(change / expected - 1.0).abs() > ADJ_TOLERANCE, "ticker"])
 
 
-def _reload_indian_prices(df: pd.DataFrame, today: datetime.date, years: int, keys) -> pd.DataFrame:
-    history = _PriceHistory()
-    # Check all windows together so a failed reload also holds back any older backfill.
-    df = history.screen(df)
-    if not history.held_back:
-        return df
+def refresh_adjusted_closes(tickers: Sequence[str], today: datetime.date) -> List[str]:
+    """Correct the stored adj_close of Indian stocks after a dividend; returns the corrected tickers.
 
-    frames = [df] if not df.empty else []
-    for ticker in sorted(history.held_back):
-        start = history.full_start(ticker, today, years, keys)
-        full = fetch_yfinance_prices([ticker], start=start, end=today + datetime.timedelta(days=1))
-        full = _within(full, run_state.Window(start, today, (ticker,)), today)
-        if full.empty or full["date"].max() < history.held_back[ticker]:
-            continue
-        # A day without a close must not erase a stored one. Any other keeps its range, which the NSE close needs.
-        full = full[full["close"].notna() | ~full["date"].isin(history.stored[ticker])]
-        full = history.screen(full, full_history=True)
-        if not full.empty:
-            frames.append(full)
-    history.warn_pending()
-    return pd.concat(frames, ignore_index=True) if frames else df
+    A daily run brings the new adj_close for the last days only, so Silver would show a false fall where they begin.
+    Only adj_close changes, and only if the stock's whole history then agrees; else the next run tries again.
+    """
+    table_path = TABLE_PATHS["bronze_prices"]
+    stored = read_delta_table(table_path, columns=["ticker", "date", "close", "adj_close", "dividends"])
+    if stored.empty or not {"adj_close", "dividends"}.issubset(stored.columns):
+        return []
+    stored = stored[stored["ticker"].isin({t.upper() for t in tickers})]
+    broken = sorted(_adjustment_breaks(stored))
+    if not broken:
+        return []
+    logger.info("Refreshing the adjusted closes of %d ticker(s) after a dividend: %s", len(broken), ", ".join(broken))
+    first = datetime.date.fromisoformat(str(stored.loc[stored["ticker"].isin(broken), "date"].min())[:10])
+    fresh = fetch_yfinance_prices(broken, start=first, end=today + datetime.timedelta(days=1))
+
+    rows = read_delta_table(table_path)
+    rows = rows[rows["ticker"].isin(broken)].reset_index(drop=True)
+    if not fresh.empty:
+        fresh = fresh[fresh["close"].gt(0) & fresh["adj_close"].gt(0)].drop_duplicates(["ticker", "date"], keep="last")
+        factor = (fresh["adj_close"] / fresh["close"]).set_axis(pd.MultiIndex.from_frame(fresh[["ticker", "date"]]))
+        keys = pd.MultiIndex.from_arrays([rows["ticker"], rows["date"].astype(str).str.slice(0, 10)])
+        # The factor, not the price itself: the stored close may be on the scale from before a split.
+        new = rows["close"] * factor.reindex(keys).to_numpy()
+        rows["adj_close"] = new.where(new.notna(), rows["adj_close"])
+    failed = _adjustment_breaks(rows)
+    if failed:
+        logger.warning("Yahoo's adjusted closes don't agree with the dividends of %d ticker(s) yet; kept as they were, "
+                       "retrying next run: %s", len(failed), ", ".join(sorted(failed)))
+    rows = rows[~rows["ticker"].isin(failed)]
+    if not rows.empty:
+        upsert_delta_table(rows, table_path, key_cols=["ticker", "date", "source"], partition_by=["ticker"])
+    return [t for t in broken if t not in failed]
 
 
 def _run_us_ingest_prices(
@@ -464,11 +421,36 @@ def _run_us_ingest_prices(
     rate_limited_tickers: set[str] = set()
     # Map window (or None for period=) -> tickers a batch returned no rows for, though Yahoo was answering.
     missing_by_window: Dict[Optional[run_state.Window], List[str]] = {}
-    history = _PriceHistory()
-    held_back = history.held_back
+    held_back: Dict[str, str] = {}  # ticker -> date of its new event
+    cleared: set[Tuple[str, str]] = set()
+    stored: Optional[Dict[str, set[str]]] = None  # read only when some stock has an event
     rate_limited = False
     total_rows = 0
     call_idx = 0
+
+    def _old_scale_days(df: pd.DataFrame, actions: Dict[str, str]) -> Dict[str, set[str]]:
+        """Ticker -> stored dates before its last event that the answer doesn't bring on the new scale."""
+        nonlocal stored
+        if not actions:
+            return {}
+        if stored is None:
+            stored = _stored_sessions(table_path)
+        priced = df[df["close"].notna()]
+        answered = {t: set(days) for t, days in priced.groupby("ticker")["date"]}
+        found = {}
+        for ticker, event_day in actions.items():
+            days = {d for d in stored.get(ticker, set()) if d < event_day} - answered.get(ticker, set())
+            if days:
+                found[ticker] = days
+        return found
+
+    def _full_start(ticker: str) -> datetime.date:
+        starts = [run_state.wanted_start(today, cfg.backfill_years)]
+        if ticker in state.keys:
+            starts.append(state.keys[ticker].covered_from)
+        if stored and stored.get(ticker):
+            starts.append(datetime.date.fromisoformat(min(stored[ticker])))
+        return min(starts)
 
     def _consume_batch(
         w: Optional[run_state.Window],
@@ -492,7 +474,33 @@ def _run_us_ingest_prices(
                     if t not in bucket:
                         bucket.append(t)
 
-        raw_df = history.screen(raw_df, full_history=full_history, require_close=True)
+        if held_back and not full_history and not raw_df.empty:
+            raw_df = raw_df[~raw_df["ticker"].isin(held_back)].reset_index(drop=True)
+        actions = _last_actions(raw_df)
+        if full_history:  # an answer that stops before the event must not pass as complete
+            actions = {t: max(held_back[t], actions.get(t, "")) for t in raw_present if t in held_back}
+        for ticker, days in _old_scale_days(raw_df, actions).items():
+            if full_history and len(days) <= max(1, len(stored[ticker]) // 100):
+                # Yahoo no longer has these few days. Their old price is on the old scale: missing is right, wrong isn't.
+                logger.warning("%s: Yahoo's full history lacks %d stored day(s); their prices are cleared: %s",
+                               ticker, len(days), ", ".join(sorted(days)[:10]))
+                raw_df = pd.concat([raw_df, pd.DataFrame({"ticker": ticker, "date": sorted(days)})],
+                                   ignore_index=True)
+                cleared.update((ticker, d) for d in days)
+                continue
+            if full_history:
+                logger.warning("%s: the full history lacks %d of %d stored days; nothing stored, retrying next run.",
+                               ticker, len(days), len(stored[ticker]))
+            held_back[ticker] = actions[ticker]
+            raw_df = raw_df[raw_df["ticker"] != ticker].reset_index(drop=True)
+        if full_history and not raw_df.empty:
+            for ticker in raw_df["ticker"].unique():
+                held_back.pop(ticker, None)
+
+        if not raw_df.empty:  # Yahoo can list an event without a price: that must not erase a stored price
+            is_cleared = np.array([pair in cleared for pair in zip(raw_df["ticker"], raw_df["date"])], dtype=bool)
+            keep = raw_df["close"].notna() | is_cleared
+            raw_df = raw_df[keep].reset_index(drop=True)
 
         batch_df, batch_dropped = _drop_unfinished_today(
             raw_df, today_is_open, today_str, final_after, market
@@ -560,7 +568,7 @@ def _run_us_ingest_prices(
     elif held_back:
         by_start: Dict[datetime.date, List[str]] = {}
         for t in sorted(held_back):
-            by_start.setdefault(history.full_start(t, today, cfg.backfill_years, state.keys), []).append(t)
+            by_start.setdefault(_full_start(t), []).append(t)
         reload_plan = [
             (run_state.Window(start, today, tuple(b)), b)
             for start, tickers in sorted(by_start.items())
@@ -596,7 +604,9 @@ def _run_us_ingest_prices(
     )
     if rec.no_data:
         logger.warning("No price rows for %d ticker(s): %s", len(rec.no_data), ", ".join(rec.no_data))
-    history.warn_pending()
+    if held_back:
+        logger.warning("%d ticker(s) with a new dividend or split keep their old prices until their full history "
+                       "arrives: %s", len(held_back), ", ".join(sorted(held_back)))
     if rate_limited:
         logger.warning(
             "Prices rate limit persisted after waits %s; stopping with %d ticker(s) left for the next run (%d rows saved).",
@@ -682,7 +692,6 @@ def run_ingest_prices(
             frames = [f for f in frames if not f.empty]
             df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
-        df = _reload_indian_prices(df, today, cfg.backfill_years, state.keys)
         df, dropped_tickers = _drop_unfinished_today(df, today_is_open, today_str, final_after, market)
 
         loaded = run_state.loaded_ranges(df, "ticker", "date")
@@ -707,6 +716,7 @@ def run_ingest_prices(
         logger.info("Upserting %d price rows into %s", len(df), table_path)
         upsert_delta_table(df, table_path, key_cols=["ticker", "date", "source"], partition_by=["ticker"])
         rec.rows = len(df)
+        refresh_adjusted_closes(target_tickers, today)
     logger.info("Bronze prices ingest complete.")
     return df
 

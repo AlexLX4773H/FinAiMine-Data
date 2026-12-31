@@ -32,7 +32,7 @@ A predicted return of `0%` or higher is always labelled `UP`. Any value strictly
 
 Reading the diagram from top to bottom:
 
-1. Daily prices from Yahoo Finance and NSE enter the warehouse, along with optional NSE corporate filings. After a dividend, split or spin-off, the job reloads earlier prices if the download omits any stored closes from before the event.
+1. Daily prices from Yahoo Finance and NSE enter the warehouse, along with optional NSE corporate filings.
 2. Cleaning and alignment build the Silver and Gold tables.
 3. The model code recalculates its inputs directly from adjusted close (prices rewritten for splits and dividends).
 4. Three separate models fit from zero on historical data, once per horizon (8 horizons total).

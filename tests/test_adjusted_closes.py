@@ -1,0 +1,144 @@
+"""After a dividend India's stored adj_close is corrected for all earlier days, and nothing else changes."""
+
+from datetime import date, datetime, time, timezone
+import logging
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from config import spark_config, store
+from config.markets import IN
+from config.store import KeyRange, SourceState
+from etl import ingest_prices, run_state, transform_silver
+
+DAYS = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09"]
+TODAY = date(2026, 12, 9)
+
+
+@pytest.fixture
+def bronze(load_settings, tmp_path, monkeypatch):
+    # tmp_path is local to this process, so a Spark cluster (DELTA_ENGINE=spark in the image) can't use it.
+    monkeypatch.setattr(spark_config, "DELTA_ENGINE", "deltalake")
+    paths = dict(load_settings({}).TABLE_PATHS)
+    monkeypatch.setattr(ingest_prices, "TABLE_PATHS", paths)
+    monkeypatch.setattr(transform_silver, "TABLE_PATHS", paths)
+    monkeypatch.setattr(run_state, "market_today", lambda market=None: TODAY)
+    monkeypatch.setattr(ingest_prices, "_now_utc",
+                        lambda: datetime.combine(TODAY, time(16, 0), tzinfo=IN.tz).astimezone(timezone.utc))
+    store.ensure_seeded(env={})
+    return paths["bronze_prices"]
+
+
+def _rows(ticker, closes, adj, dividends=None, splits=None, days=DAYS):
+    n = len(days)
+    return pd.DataFrame({
+        "ticker": ticker, "date": days, "open": closes, "high": closes, "low": closes, "close": closes,
+        "adj_close": adj, "volume": 10.0, "dividends": dividends or [0.0] * n, "stock_splits": splits or [0.0] * n,
+        "close_source": "yfinance", "source": "yfinance", "_run_id": "old", "_ingested_at": "2026-12-08T11:00:00+00:00",
+    })
+
+
+def _store(path, *frames):
+    spark_config.write_delta_table(pd.concat(frames, ignore_index=True), path, mode="overwrite", partition_by=["ticker"])
+
+
+def _load(path, ticker):
+    df = spark_config.read_delta_table(path)
+    return df[df["ticker"] == ticker].sort_values("date").reset_index(drop=True)
+
+
+def _yahoo(monkeypatch, *answers):
+    """yf.download stand-in: ``answers`` in turn, each {ticker: (closes, adj, dividends)} over DAYS."""
+    calls, left = [], list(answers)
+
+    def download(tickers, start=None, end=None, period=None, **kw):
+        calls.append((sorted(tickers), start, end))
+        answer = left.pop(0)
+        columns = {}
+        for ticker, (closes, adj, dividends) in answer.items():
+            columns |= {(ticker, f): closes for f in ("Open", "High", "Low", "Close")}
+            columns |= {(ticker, "Adj Close"): adj, (ticker, "Volume"): [10.0] * len(DAYS),
+                        (ticker, "Dividends"): dividends, (ticker, "Stock Splits"): [0.0] * len(DAYS)}
+        frame = pd.DataFrame(columns, index=pd.DatetimeIndex(DAYS, name="Date"))
+        return frame[(frame.index >= start) & (frame.index < end)] if len(frame) else frame
+
+    monkeypatch.setattr(ingest_prices.yf, "download", download)
+    return calls
+
+
+PAID = [0.0] * 5 + [2.0, 0.0]               # 2 rupees on 8 Dec, after a close of 100
+STALE = [100.0] * 3 + [98.0] * 2 + [100.0] * 2  # only the last days came on the new scale
+RIGHT = [98.0] * 5 + [100.0] * 2
+RETURNS = [0.0] * 4 + [100 / 98 - 1, 0.0]  # with the dividend, the stock did gain on 8 Dec
+
+
+def test_a_dividend_corrects_only_adj_close(bronze, monkeypatch):
+    _store(bronze, _rows("IOC.NS", [100.0] * 7, STALE, PAID), _rows("TCS.NS", [50.0] * 7, [50.0] * 7))
+    before, other = _load(bronze, "IOC.NS"), _load(bronze, "TCS.NS")
+    calls = _yahoo(monkeypatch, {"IOC.NS": ([100.0] * 7, RIGHT, PAID)})
+    assert ingest_prices.refresh_adjusted_closes(["IOC.NS", "TCS.NS"], TODAY) == ["IOC.NS"]
+    assert calls == [(["IOC.NS"], "2026-12-01", "2026-12-10")]
+    after = _load(bronze, "IOC.NS")
+    assert after["adj_close"].tolist() == pytest.approx(RIGHT)
+    pd.testing.assert_frame_equal(after.drop(columns="adj_close"), before.drop(columns="adj_close"))
+    pd.testing.assert_frame_equal(_load(bronze, "TCS.NS"), other)
+    silver = transform_silver.transform_silver_prices()
+    assert silver.loc[silver["ticker"] == "IOC.NS", "daily_return"].dropna().tolist() == pytest.approx(RETURNS)
+
+
+def test_a_daily_run_corrects_the_days_before_its_window(bronze, monkeypatch):
+    _store(bronze, _rows("IOC.NS", [100.0] * 5, [100.0] * 5, days=DAYS[:5]))
+    key = KeyRange(covered_from=date(2016, 12, 9), last_date=date(2026, 12, 7))
+    store.save_state("prices", SourceState(source="prices", keys={"IOC.NS": key}))
+    full = {"IOC.NS": ([100.0] * 7, RIGHT, PAID)}
+    calls = _yahoo(monkeypatch, full, full)
+    ingest_prices.run_ingest_prices(["IOC.NS"])
+    assert [c[1:] for c in calls] == [("2026-12-02", "2026-12-10"), ("2026-12-01", "2026-12-10")]
+    after = _load(bronze, "IOC.NS")
+    assert after["date"].tolist() == DAYS and after["adj_close"].tolist() == pytest.approx(RIGHT)
+    assert store.load_state("prices").keys["IOC.NS"].last_date == TODAY
+
+
+@pytest.mark.parametrize("answer", [
+    {},                                                                         # refused or empty
+    {"IOC.NS": ([100.0] * 7, STALE, PAID)},                                     # Yahoo hasn't rescaled yet
+    {"IOC.NS": ([np.nan] + [100.0] * 6, [np.nan] + RIGHT[1:], PAID)},           # a stored day is missing
+    {"IOC.NS": ([100.0] * 7, [98.0, np.nan] + RIGHT[2:], PAID)},                # no adjusted close for one day
+])
+def test_an_unusable_answer_changes_nothing_and_is_retried(bronze, monkeypatch, caplog, answer):
+    _store(bronze, _rows("IOC.NS", [100.0] * 7, STALE, PAID))
+    before = _load(bronze, "IOC.NS")
+    _yahoo(monkeypatch, answer, {"IOC.NS": ([100.0] * 7, RIGHT, PAID)})
+    assert ingest_prices.refresh_adjusted_closes(["IOC.NS"], TODAY) == []
+    pd.testing.assert_frame_equal(_load(bronze, "IOC.NS"), before)
+    assert any("IOC.NS" in r.message for r in caplog.records if r.levelno == logging.WARNING)
+    assert ingest_prices.refresh_adjusted_closes(["IOC.NS"], TODAY) == ["IOC.NS"]
+    assert _load(bronze, "IOC.NS")["adj_close"].tolist() == pytest.approx(RIGHT)
+
+
+def test_rows_from_before_a_split_keep_their_scale(bronze, monkeypatch):
+    """Bronze keeps closes from before a 2:1 split on the old scale; Silver repairs close and adj_close there."""
+    closes, splits = [200.0, 200.0, 100.0, 100.0, 100.0, 100.0, 100.0], [0.0, 0.0, 2.0] + [0.0] * 4
+    _store(bronze, _rows("IOC.NS", closes, [200.0, 200.0, 100.0, 98.0, 98.0, 100.0, 100.0], PAID, splits))
+    _yahoo(monkeypatch, {"IOC.NS": ([100.0] * 7, RIGHT, PAID)})
+    assert ingest_prices.refresh_adjusted_closes(["IOC.NS"], TODAY) == ["IOC.NS"]
+    after = _load(bronze, "IOC.NS")
+    assert after["close"].tolist() == closes and after["stock_splits"].tolist() == splits
+    assert after["adj_close"].tolist() == pytest.approx([196.0, 196.0] + RIGHT[2:])
+    silver = transform_silver.transform_silver_prices().sort_values("date")
+    assert silver["close"].tolist() == pytest.approx([100.0] * 7)
+    assert silver["adj_close"].tolist() == pytest.approx(RIGHT)
+    assert silver["daily_return"].dropna().tolist() == pytest.approx(RETURNS)
+
+
+def test_days_without_a_close_and_splits_ask_for_nothing(bronze, monkeypatch):
+    gap = [100.0, 100.0, np.nan, 100.0, 100.0, 100.0, 100.0]
+    _store(bronze, _rows("IOC.NS", gap, [98.0, 98.0, np.nan, 98.0, 98.0, 100.0, 100.0], PAID),
+           _rows("TCS.NS", [200.0, 200.0] + [100.0] * 5, [200.0, 200.0] + [100.0] * 5, splits=[0.0, 0.0, 2.0] + [0.0] * 4))
+    assert _yahoo(monkeypatch) == [] and ingest_prices.refresh_adjusted_closes(["IOC.NS", "TCS.NS"], TODAY) == []
+
+
+def test_only_the_stocks_of_the_run_are_corrected(bronze, monkeypatch):
+    _store(bronze, _rows("IOC.NS", [100.0] * 7, STALE, PAID))
+    assert _yahoo(monkeypatch) == [] and ingest_prices.refresh_adjusted_closes(["TCS.NS"], TODAY) == []
