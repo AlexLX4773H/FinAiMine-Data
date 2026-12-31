@@ -45,8 +45,10 @@ RESTATED_SHARE = 0.1  # an earlier value further away than this isn't a restatem
 COMMON_PROFIT_TAG = "NetIncomeLossAvailableToCommonStockholdersBasic"
 
 ALLOWED_FORM_RE = re.compile(r"^10-[KQ]T?(?:/A)?$")
-QUARTER_DAYS = (80, 100)
-NINE_MONTH_DAYS = (260, 285)
+# Retailers and PepsiCo split a year into three quarters of 12 weeks and one of 16 or 17 (Kroger's first, Costco's last).
+# Four months are the changeover to another fiscal year (FedEx, 2025).
+QUARTER_DAYS = (80, 119)
+NINE_MONTH_DAYS = (245, 285)  # the year without its last quarter
 YEAR_DAYS = (350, 380)
 # This many different quarters and nine months inside a year show that a measure is also in the quarterly reports.
 QUARTERLY_FIGURES = 3
@@ -244,10 +246,11 @@ def _usual_profit(whole: Measure, key: Period) -> float:
                if kind == key[0] and abs((end - key[2]).days) <= YEAR_DAYS[1])
 
 
-def _owners_profit(whole: Measure, minorities: Mapping[str, Measure], common: Measure) -> Measure:
+def _owners_profit(whole: Measure, minorities: Mapping[str, Measure], net: Measure, common: Measure) -> Measure:
     """The whole profit less the minorities' share, where it is clear what that share is.
 
-    The profit for common shareholders tells which reading is right: they are equal, or differ by preferred dividends if
+    Net income tells which reading is right if it is one of them. It can also be the common profit (Invesco) or a slip
+    (American Electric Power), so it doesn't count otherwise. Then the profit for common shareholders tells: they are equal, or differ by preferred dividends if
     the general minority tag has the share. Anything else is unknown (only one of two parts).
     """
     readings = [
@@ -265,7 +268,14 @@ def _owners_profit(whole: Measure, minorities: Mapping[str, Measure], common: Me
         # Without a share for this period, the periods around it tell whether the company has minorities at all.
         without = items if all(val <= SAME * abs(profit) for val in shares or around) else None
         general = readings[0].get(key)
-        if key in common:
+        # If the whole profit was revised after the last report with a share, it can now be the owners' (IFF).
+        then = _known_by(items, general[-1].filed) if general else None
+        revised = [items] if then is None or then.val != profit else []
+        possible = [*(r[key] for r in readings if key in r), *revised] if key in net else []
+        named = [reading for reading in possible if abs(reading[-1].val - net[key][-1].val) < 1]
+        if named:
+            match = named[0]
+        elif key in common:
             target = common[key][-1].val
             match = min((r[key] for r in [*readings, whole] if key in r), key=lambda r: abs(r[-1].val - target))
             unknown_but_small = items if all(val <= SMALL_SHARE * abs(profit) for val in around) else None
@@ -286,9 +296,9 @@ def _owners_profit(whole: Measure, minorities: Mapping[str, Measure], common: Me
 
 def _profit_measures(us_gaap: Mapping[str, Any]) -> list[Measure]:
     """What can stand for the profit that belongs to the company's owners, best first."""
-    common = _measure(us_gaap, COMMON_PROFIT_TAG)
+    net, common = _measure(us_gaap, PROFIT_TAG), _measure(us_gaap, COMMON_PROFIT_TAG)
     minorities = {tag: _measure(us_gaap, tag, can_repeat=True) for tag in (MINORITY_TAG, FIXED_MINORITY_TAG, REDEEMABLE_MINORITY_TAG)}
-    return [_measure(us_gaap, PROFIT_TAG), _owners_profit(_measure(us_gaap, PROFIT_WITH_MINORITIES_TAG), minorities, common), common]
+    return [net, _owners_profit(_measure(us_gaap, PROFIT_WITH_MINORITIES_TAG), minorities, net, common), common]
 
 
 # --------------------------------------------------------------------------- the figure of a period
@@ -351,7 +361,7 @@ def _year_less_nine_months(measures: Sequence[Measure], year: Period, nine: Peri
     return None
 
 
-def _by_quarters(measure: Measure, year: Period, given: Period) -> list[tuple[Filed, Filed, bool]]:
+def _by_quarters(measure: Measure, year: Period, given: Period, direct: Sequence[Measure]) -> list[tuple[Filed, Filed, bool]]:
     """The fourth quarter in every report that gives the year and its first three quarters, the newest first.
 
     All of them are of one restatement, so this is the surest source. Each item: the year, the fourth quarter, and whether
@@ -364,10 +374,11 @@ def _by_quarters(measure: Measure, year: Period, given: Period) -> list[tuple[Fi
         quarters = {key[2]: it.val for key, items in measure.items()
                     if key[0] == "quarter" and _inside(key, year) and key[2] < given[1] and (it := in_report(items))}
         if whole.accn and len(quarters) == 3:
-            rest, own = whole.val - sum(quarters.values()), in_report(measure.get(given, ()))
+            rest = whole.val - sum(quarters.values())
+            own = next((it for named in direct if (it := in_report(named.get(given, ())))), None)
             if own is None:
                 out.append((whole, Filed(rest, whole.form, whole.filed, whole.accn), True))
-            elif abs(own.val - rest) <= ADDS_UP * abs(whole.val):
+            elif abs(own.val - rest) <= max(ADDS_UP * abs(whole.val), 2 * MILLION if own.val % MILLION == whole.val % MILLION == 0 else 0):
                 out.append((whole, own, False))
     return out
 
@@ -386,7 +397,7 @@ def _fourth_quarter(measures: Sequence[Measure], year: Period, nine: Period, giv
     """The fourth quarter, of the same measure and the same restatement as the year if possible.
 
     In this order: from a report with all four quarters; the year less the newest nine months, if the three quarters
-    confirm them and a later report repeats the year unchanged; the quarter's own figure if it adds up with the year less nine months;
+    confirm them and a later report repeats the year unchanged, or if a given fourth quarter confirms them; the quarter's own figure if it adds up with the year less nine months;
     that difference. ``others`` are the year's other quarters. If a restatement leaves several possible fourth
     quarters of revenue, the one nearest to them is of the same business. Revenue above all of them together is the year's
     figure in the wrong place.
@@ -399,7 +410,7 @@ def _fourth_quarter(measures: Sequence[Measure], year: Period, nine: Period, giv
         chosen = direct[0] if direct else None
     else:
         whole, part = measures[best][year][-1], measures[best].get(nine)
-        tables = _by_quarters(measures[best], year, given)
+        tables = _by_quarters(measures[best], year, given, [measures[best], *measures[:best]])
         for table_year, quarter, calculated in tables:
             if _same(table_year.val, whole.val):
                 return Figure(quarter.val, quarter, published, derived=calculated)
@@ -411,8 +422,11 @@ def _fourth_quarter(measures: Sequence[Measure], year: Period, nine: Period, giv
             derived is None and confirmed))
         differences = [it for it in (derived, restated if fits else None) if it is not None]
         before = _known_by(measures[best][year], part[-1].filed) if confirmed else None
-        # Revised nine months are usually followed by a revised year, so the year has to be filed again, unchanged.
+        # Revised nine months are usually followed by a revised year, so the year has to be filed again after them, unchanged.
         if before is not None and before.val == whole.val and whole.filed > part[-1].filed:
+            differences = [restated]
+        # If the year was revised as well, both can be for different reasons (AIG, 2022). A given fourth quarter tells.
+        elif fits and part[-1].val != part[0].val and any(_equal(restated.val, given_figure.val) for given_figure in direct):
             differences = [restated]
         own = measures[best][given][-1] if given in measures[best] else None
         if own is not None and any(abs(own.val - it.val) <= ADDS_UP * abs(whole.val) for it in differences):

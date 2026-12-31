@@ -1190,6 +1190,48 @@ def test_revised_nine_months_count_once_a_later_report_repeats_the_year(repeated
     assert _figures(facts)["quarter", "2025-12-31"][1] == fourth
 
 
+@pytest.mark.parametrize("given,fourth", [([], 10), ([(*Q4, 16.0, "10-K", "2027-02-15")], 16)])
+def test_when_year_and_nine_months_were_revised_a_given_fourth_quarter_tells(given, fourth):
+    # Aflac, 2022: the common profit has the new fourth quarter. AIG, 2022: they were revised for different reasons.
+    facts = _facts(NetIncomeLoss=_year(10, 10, 10, 40), **{COMMON: given})
+    _with_entries(facts, "NetIncomeLoss", _dated([("2025-01-01", "2025-09-30", 34.0)], "2026-11-05", "0000000001-26-000900", "10-Q"))
+    _with_entries(facts, "NetIncomeLoss", _dated([(*YEAR[0], 50.0)], "2027-02-15", "0000000001-27-000001"))
+    assert _figures(facts)["quarter", "2025-12-31"][1] == fourth
+
+
+def test_a_given_fourth_quarter_wins_over_a_sum_of_rounded_ones():
+    # Crown Castle, 2019: 860 less 652 is 208, less the rounded quarters 209.
+    million = 1_000_000
+    profits = [(s, e, v * million) for s, e, v in _year(193, 216, 242, 860)]
+    report = _dated([*(p for n, p in enumerate(profits) if n != 3)], "2026-02-15", "0000000001-26-000001")
+    facts = _with_entries(_facts(NetIncomeLoss=[(*Q4, 208.0 * million, "10-K", "2026-02-15")]), "ProfitLoss", report)
+    _with_entries(facts, "ProfitLoss", _dated([profits[3]], "2025-11-01", "0000000001-25-000900", "10-Q"))
+    facts["facts"]["us-gaap"]["NetIncomeLoss"]["units"]["USD"][0]["accn"] = "0000000001-26-000001"
+    assert _figures(facts)["quarter", "2025-12-31"][1] == 208 * million
+
+
+@pytest.mark.parametrize("tags,profit", [
+    # IFF: net income shows that even a small share was taken off.
+    ({"ProfitLoss": -1017, MINORITY: 1}, -1018),
+    # American Electric Power: the whole profit under the name of net income.
+    ({"ProfitLoss": 520.8, MINORITY: -3.7, COMMON: 524.5}, 524.5),
+])
+def test_net_income_of_a_quarter_confirms_a_reading_but_is_not_one(tags, profit):
+    first = ("2025-01-01", "2025-03-31")
+    facts = _facts(NetIncomeLoss=[(*first, -1018.0 if profit < 0 else 520.8)])
+    for tag, value in tags.items():
+        _with_entries(facts, tag, _dated([(*first, float(value)), (*YEAR[0], float(value))], "2026-02-15", "0000000001-26-000001"))
+    assert _figures(facts)["quarter", "2025-03-31"][1] == pytest.approx(profit)
+
+
+def test_a_quarter_can_have_sixteen_weeks_but_not_four_months():
+    # PepsiCo's last quarter is what is left after 36 weeks. Kroger gives its first one itself. FedEx changed its fiscal year.
+    pepsi = _facts(Revenues=[("2024-12-29", "2025-09-06", 60.0), ("2024-12-29", "2025-12-27", 90.0)])
+    assert _figures(pepsi)["quarter", "2025-12-27"][0] == 30
+    assert _figures(_facts(Revenues=[("2025-02-02", "2025-05-24", 45.0)]))["quarter", "2025-05-24"][0] == 45
+    assert _figures(_facts(Revenues=[("2025-06-01", "2025-09-30", 30.0)])) == {}
+
+
 @pytest.mark.parametrize("later,fourth", [(30.0, 10), (28.0, None)])
 def test_later_nine_months_need_the_quarters_to_confirm_them(later, fourth):
     # SharkNinja, 2025: its nine months came a year later, as a comparison.
@@ -1253,7 +1295,9 @@ def test_older_reports_come_from_the_former_number(monkeypatch, tmp_path):
     assert len(calls) == 3
 
 
-@pytest.mark.parametrize("bad", [500, 404, {"cik": 34088, "facts": {}}, {**_facts(Revenues=[(*YEAR[0], 1.0)]), "cik": 1}])
+@pytest.mark.parametrize("bad", [
+    500, 404, {"cik": 34088, "facts": {}}, {"cik": 34088, "facts": {"us-gaap": {"Revenues": {"units": "?"}}}}, {**_facts(Revenues=[(*YEAR[0], 1.0)]), "cik": 1},
+])
 def test_failed_older_reports_are_asked_for_again_the_next_day(monkeypatch, tmp_path, bad):
     new = {"submissions/CIK0002115436": _subs(2115436, ["XOM"]),
            "companyfacts/CIK0002115436": {**_facts(Revenues=[(*YEAR[0], 40.0)]), "cik": 2115436}}

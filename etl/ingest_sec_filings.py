@@ -517,6 +517,10 @@ def run_ingest_sec_filings(
                         parse_results(source or {}, ticker, run_id=rid, ingested_at=ingested_at).to_dict(orient="records")
                         for source in (facts, former)
                     )
+                    if former is not None and not older_rows:
+                        logger.warning("No results in the companyfacts of the former number of CIK %s; skipping %s.", cik, ticker)
+                        no_data.append(ticker)
+                        continue
                     ticker_rows = _with_older_rows(ticker_rows, older_rows)
                     for row in ticker_rows:
                         # A company with a new SEC number lists old quarters under a new, later filing date.

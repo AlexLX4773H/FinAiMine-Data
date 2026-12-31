@@ -438,6 +438,7 @@ US_TABLE_DOCS = {
         "if it adds up with the year, and else it is derived as year minus nine months. A calculated fourth quarter is marked "
         "revision = 'derived'. It uses the figures known on the year's first filing date, unless later reports show that a restatement fits better. "
         "After a restatement (for example a sold division) four quarters can still differ from their year. "
+        "Quarters of 16 or 17 weeks (Costco, Kroger, AutoZone, PepsiCo, Domino's) are included; a changeover of four months to another fiscal year isn't. "
         "Fiscal quarters may end on any weekday (not only calendar month ends). Dual share classes sharing one CIK download once. "
         "EPS, equity, debt, paid-up capital and face value remain null. Re-downloads only after a new 10-K or 10-Q; missing filings retry after 7 days. "
         "After a move to a new holding company with a new SEC number, older results come from the former number (FORMER_CIKS, ExxonMobil); "
