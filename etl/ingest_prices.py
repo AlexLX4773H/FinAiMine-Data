@@ -399,11 +399,10 @@ def _reload_indian_prices(df: pd.DataFrame, today: datetime.date, years: int, ke
         start = history.full_start(ticker, today, years, keys)
         full = fetch_yfinance_prices([ticker], start=start, end=today + datetime.timedelta(days=1))
         full = _within(full, run_state.Window(start, today, (ticker,)), today)
-        if full.empty:
-            continue
-        full = full.dropna(subset=["close"])
         if full.empty or full["date"].max() < history.held_back[ticker]:
             continue
+        # A day without a close must not erase a stored one. Any other keeps its range, which the NSE close needs.
+        full = full[full["close"].notna() | ~full["date"].isin(history.stored[ticker])]
         full = history.screen(full, full_history=True)
         if not full.empty:
             frames.append(full)

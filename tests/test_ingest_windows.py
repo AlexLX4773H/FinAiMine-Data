@@ -166,6 +166,33 @@ def test_indian_failed_reload_waits_for_next_run(indian_history, upserts, monkey
     assert store.load_state("prices").keys["TCS.NS"].last_date == TODAY
 
 
+@pytest.mark.parametrize("event_day_stored", [False, True])
+def test_indian_reload_accepts_days_without_a_close(indian_history, upserts, monkeypatch, event_day_stored):
+    """Yahoo often lacks the last close in the morning. The range is kept, so that the NSE close can fill it in."""
+    unpriced = "2020-01-01"
+    stored = indian_history + ([TODAY.isoformat()] if event_day_stored else [])
+    bronze = pd.DataFrame({"ticker": "TCS.NS", "date": stored, "close": 100.0})
+    monkeypatch.setattr(ingest_prices, "read_delta_table", lambda *a, **kw: bronze.copy())
+
+    def download(tickers, start=None, **kw):
+        days = [TODAY.isoformat()] if start != indian_history[0] else [*indian_history, unpriced, TODAY.isoformat()]
+        frame = pd.DataFrame(80.0, index=pd.to_datetime(days),
+                             columns=pd.MultiIndex.from_product([tickers, ["Low", "High", "Close", "Adj Close"]]))
+        frame.loc[frame.index.isin(pd.to_datetime([unpriced, TODAY])), (tickers[0], ["Close", "Adj Close"])] = np.nan
+        frame.loc[frame.index[-1], (tickers[0], "Dividends")] = 2.0
+        return frame
+
+    monkeypatch.setattr(ingest_prices.yf, "download", download)
+    ingest_prices.run_ingest_prices(["TCS.NS"])
+    rows = upserts[0].set_index("date")
+    assert rows.loc[indian_history, "adj_close"].tolist() == [80.0] * 3
+    assert pd.isna(rows.close[unpriced]) and rows.low[unpriced] == 80.0
+    if event_day_stored:
+        assert TODAY.isoformat() not in rows.index  # the stored close stays
+    else:
+        assert pd.isna(rows.close[TODAY.isoformat()]) and rows.high[TODAY.isoformat()] == 80.0
+
+
 def test_indian_no_event_preserves_missing_close_and_window(cfg, yahoo, upserts, monkeypatch):
     old = KeyRange(covered_from=date(2015, 1, 1), last_date=date(2026, 12, 8))
     store.save_state("prices", SourceState(source="prices", keys={"TCS.NS": old}))
