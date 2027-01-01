@@ -2,7 +2,6 @@
 
 from pathlib import Path
 import random
-import re
 from types import SimpleNamespace
 
 from deltalake import write_deltalake
@@ -27,27 +26,8 @@ from tests.jobrunner.platform_factories import (
     make_warehouse,
     write_table,
 )
+from tests.jobrunner.web_helpers import TEST_PASSWORD, login_client, login_ui_client
 
-TEST_PASSWORD = "test-password-123"
-CSRF_RE = re.compile(r'name="csrf-token" content="([^"]+)"')
-
-
-def _login_client(app, username="admin", password=TEST_PASSWORD) -> TestClient:
-    c = TestClient(app)
-    page = c.get("/login")
-    token = CSRF_RE.search(page.text).group(1)
-    r = c.post("/login", data={"username": username, "password": password, "csrf_token": token}, follow_redirects=False)
-    assert r.status_code == 303
-    return c
-
-
-def _login_ui_client(app, username: str, password: str) -> TestClient:
-    c = TestClient(app)
-    page = c.get("/ui/login")
-    token = CSRF_RE.search(page.text).group(1)
-    r = c.post("/ui/login", data={"username": username, "password": password, "csrf_token": token}, follow_redirects=False)
-    assert r.status_code == 303
-    return c
 
 
 def _make_app(tmp_path: Path, fake_queue, fake_scheduler, fake_sql, wh_root: Path, config_root: Path, *, viewer_predictions=False):
@@ -155,7 +135,7 @@ def test_predictions_api_shapes_auth_and_validation(tmp_path, fake_queue, fake_s
     assert anon.get("/api/predictions/latest").status_code == 401
     assert anon.get("/api/predictions/stocks/RELIANCE").status_code == 401
 
-    viewer = _login_ui_client(app, "val", "val-password-123")
+    viewer = login_ui_client(app, "val", "val-password-123")
     ui_h = {"X-FinAiMine-Session-Scope": "ui"}
     for path in ("/api/predictions/board", "/api/predictions/latest", "/api/predictions/stocks/RELIANCE"):
         r = viewer.get(path, headers=ui_h)
@@ -165,7 +145,7 @@ def test_predictions_api_shapes_auth_and_validation(tmp_path, fake_queue, fake_s
     detail_v = viewer.get("/api/stocks/RELIANCE", headers=ui_h).json()
     assert detail_v["forecasts"] is None
 
-    reader = _login_client(app, "rob", "rob-password-123")
+    reader = login_client(app, "rob", "rob-password-123")
 
     # Board
     rb = reader.get("/api/predictions/board")
@@ -245,7 +225,7 @@ def test_predictions_api_empty_tables(tmp_path, fake_queue, fake_scheduler, fake
     make_config_store(cfg_root)
 
     app = _make_app(tmp_path, fake_queue, fake_scheduler, fake_sql, wh_root, cfg_root, viewer_predictions=True)
-    reader = _login_client(app)
+    reader = login_client(app)
 
     board = reader.get("/api/predictions/board").json()
     assert board["as_of"] is None

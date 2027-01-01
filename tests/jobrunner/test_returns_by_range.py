@@ -21,7 +21,7 @@ from tests.jobrunner.platform_factories import (
     make_warehouse,
     write_table,
 )
-from tests.jobrunner.test_platform_api import TEST_PASSWORD, _login_client
+from tests.jobrunner.web_helpers import TEST_PASSWORD, login_client
 
 
 def _series(pairs: list[tuple[date, float | None]]) -> pd.Series:
@@ -166,7 +166,7 @@ def test_market_map_returns_memoised_and_not_on_stocks_list(tmp_path, fake_queue
         config_store_path=cfg_root,
         start_background=False,
     )
-    client = _login_client(app)
+    client = login_client(app)
 
     calls = 0
     real_build = stock_rows._build_map_returns

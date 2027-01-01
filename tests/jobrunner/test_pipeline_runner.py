@@ -6,7 +6,6 @@ neither, `flock` is left out of the command and a cancel kills the child process
 logic under test is the same.
 """
 
-import dataclasses
 import os
 import sys
 from contextlib import suppress
@@ -17,7 +16,7 @@ from jobrunner import jobs
 from jobrunner.db import StepRow
 from jobrunner.jobs import JobSpec
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("notebooks_dir")]
 
 PY = sys.executable
 FAKE = {
@@ -37,13 +36,6 @@ async def wait_for(check, timeout=30.0):
 
 def done(db, run_id):
     return db.get_run(run_id).status not in ("QUEUED", "RUNNING")
-
-
-@pytest.fixture
-def settings(settings, tmp_path):
-    nb = tmp_path / "nb"
-    nb.mkdir()
-    return dataclasses.replace(settings, notebooks_dir=nb)
 
 
 @pytest.fixture

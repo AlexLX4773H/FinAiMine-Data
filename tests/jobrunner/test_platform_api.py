@@ -42,13 +42,12 @@ from tests.jobrunner.platform_factories import (
     make_warehouse,
     write_table,
 )
+from tests.jobrunner.web_helpers import CSRF_RE, TEST_PASSWORD, login_client, login_ui_client
 
-TEST_PASSWORD = "test-password-123"
 LAN_ORIGIN = "http://192.168.1.50:5173"
 ALT_ORIGIN = "https://ui.example.test"
 TODAY = date(2026, 12, 9)
 JSON_HDR = {"Content-Type": "application/json"}
-CSRF_RE = re.compile(r'name="csrf-token" content="([^"]+)"')
 A, B, C, D = (f"https://news.example/{x}" for x in "abcd")
 
 
@@ -65,24 +64,6 @@ def _string_of_serialised_size(size: int, char: str = "a") -> str:
     value = char * n
     assert len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) == size
     return value
-
-
-def _login_client(app, username="admin", password=TEST_PASSWORD) -> TestClient:
-    c = TestClient(app)
-    page = c.get("/login")
-    token = CSRF_RE.search(page.text).group(1)
-    r = c.post("/login", data={"username": username, "password": password, "csrf_token": token}, follow_redirects=False)
-    assert r.status_code == 303
-    return c
-
-
-def _login_ui_client(app, username: str, password: str) -> TestClient:
-    c = TestClient(app)
-    page = c.get("/ui/login")
-    token = CSRF_RE.search(page.text).group(1)
-    r = c.post("/ui/login", data={"username": username, "password": password, "csrf_token": token}, follow_redirects=False)
-    assert r.status_code == 303
-    return c
 
 
 @pytest.fixture
@@ -138,7 +119,7 @@ def anon_client(platform_app) -> TestClient:
 
 @pytest.fixture
 def api_client(platform_app) -> TestClient:
-    c = _login_client(platform_app)
+    c = login_client(platform_app)
     c.app.dependency_overrides[today_ist] = lambda: TODAY
     return c
 
@@ -247,17 +228,17 @@ def test_api_tokens_are_rejected_on_platform_routes(anon_client, platform_app):
 
 def test_me_returns_local_user_and_role_with_no_store(platform_app):
     alice_rec = platform_app.state.users.create("alice", "reader", "alice-password-1")
-    alice = _login_client(platform_app, "alice", "alice-password-1")
+    alice = login_client(platform_app, "alice", "alice-password-1")
     r = alice.get("/api/me")
     assert r.status_code == 200
     assert r.json() == {"username": "alice", "role": "reader", "predictions": True, "workspace_url": "/", "account_id": alice_rec.account_id, "us_access": False}
     assert r.headers.get("cache-control") == "private, no-store"
 
-    admin = _login_client(platform_app)
+    admin = login_client(platform_app)
     assert admin.get("/api/me").json() == {"username": "admin", "role": "admin", "predictions": True, "workspace_url": "/", "account_id": "env-admin", "us_access": True}
 
     val_rec = platform_app.state.users.create("val", "viewer", "val-password-123")
-    val = _login_ui_client(platform_app, "val", "val-password-123")
+    val = login_ui_client(platform_app, "val", "val-password-123")
     ui_headers = {"X-FinAiMine-Session-Scope": "ui"}
     me_v = val.get("/api/me", headers=ui_headers)
     assert me_v.status_code == 200
@@ -314,8 +295,8 @@ def _assert_reader_has_predictions(client):
 def test_viewer_predictions_stripped_without_mutating_memoised_rows(platform_app):
     platform_app.state.users.create("val", "viewer", "val-password-123")
     platform_app.state.users.create("alice", "reader", "alice-password-1")
-    viewer = _login_ui_client(platform_app, "val", "val-password-123")
-    reader = _login_client(platform_app, "alice", "alice-password-1")
+    viewer = login_ui_client(platform_app, "val", "val-password-123")
+    reader = login_client(platform_app, "alice", "alice-password-1")
     ui_headers = {"X-FinAiMine-Session-Scope": "ui"}
 
     # Viewer first, then reader: memoised rows must remain intact for reader.
@@ -343,7 +324,7 @@ def test_viewer_predictions_setting_true_allows_viewer(
         start_background=False,
     )
     val_rec = app.state.users.create("val", "viewer", "val-password-123")
-    viewer = _login_ui_client(app, "val", "val-password-123")
+    viewer = login_ui_client(app, "val", "val-password-123")
     ui_headers = {"X-FinAiMine-Session-Scope": "ui"}
     assert viewer.get("/ui/whoami").json() == {"user": "val", "role": "viewer", "predictions": True, "us_access": False}
     assert viewer.get("/api/me", headers=ui_headers).json() == {"username": "val", "role": "viewer", "predictions": True, "workspace_url": None, "account_id": val_rec.account_id, "us_access": False}
@@ -469,7 +450,7 @@ def test_state_store_persists_across_app_restart(platform_settings, fake_queue, 
             start_background=False,
         )
 
-    c1 = _login_client(make())
+    c1 = login_client(make())
     put = c1.put(
         _state_url("watchlist"),
         json={"value": ["RELIANCE"], "version": 0},
@@ -479,7 +460,7 @@ def test_state_store_persists_across_app_restart(platform_settings, fake_queue, 
     assert put.headers["cache-control"] == "private, no-store"
 
     # Fresh app instance pointing at the same state_dir reads persisted state.
-    c2 = _login_client(make())
+    c2 = login_client(make())
     got = c2.get(_state_url("watchlist"))
     assert got.status_code == 200
     assert got.json() == {"key": "watchlist", "value": ["RELIANCE"], "version": 1}
@@ -526,7 +507,7 @@ def test_state_contract_edge_cases(api_client, platform_app):
 
     # User isolation
     platform_app.state.users.create("bob", "reader", "bob-password-12")
-    bob = _login_client(platform_app, "bob", "bob-password-12")
+    bob = login_client(platform_app, "bob", "bob-password-12")
     assert bob.get(_state_url("prefs")).json() == {"key": "prefs", "value": None, "version": 0}
 
     # Bad keys
@@ -809,7 +790,7 @@ def test_empty_warehouse_and_symbols_with_ampersand(tmp_path, platform_settings,
         config_store_path=cfg_dir,
         start_background=False,
     )
-    c = _login_client(app)
+    c = login_client(app)
     assert c.get("/api/stocks/M%26M").json()["ticker"] == "M&M.NS"
     assert c.get("/api/market/overview").json()["breadth"] == {
         "up": 1, "down": 0, "unchanged": 0, "missing": 0, "delivery_spikes": 0
@@ -1116,7 +1097,7 @@ def test_overview_indexes_search_and_benchmark_with_three_indexes(
         platform_settings, queue=fake_queue, scheduler=fake_scheduler, db=db,
         sql_engine=fake_sql, warehouse=Warehouse(wh_dir), config_store_path=cfg_dir, start_background=False,
     )
-    client = _login_client(app)
+    client = login_client(app)
 
     overview = client.get("/api/market/overview").json()
     assert overview["as_of"] == "2026-12-09"

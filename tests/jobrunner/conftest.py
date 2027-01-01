@@ -1,19 +1,19 @@
 """Fixtures for the job runner tests."""
 
-import re
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from config import settings as cfg
 from jobrunner.config import Settings
 from jobrunner.db import Db
 from jobrunner.main import create_app
 from jobrunner.runner import RunQueue
 from jobrunner.sql_engine import EngineBusy, QueryResult, check_query
+from tests.jobrunner.web_helpers import CSRF_RE, TEST_PASSWORD
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-TEST_PASSWORD = "test-password-123"
 
 
 @pytest.fixture
@@ -36,6 +36,26 @@ def settings(tmp_path):
         username="admin",
         return_origins=("http://casaos.local:5173",),
     )
+
+
+@pytest.fixture
+def notebooks_dir(settings):
+    """The settings' notebooks folder, made and empty: otherwise only starting the app makes it."""
+    settings.notebooks_dir.mkdir()
+    return settings.notebooks_dir
+
+
+@pytest.fixture
+def isolated_warehouse(monkeypatch, tmp_path):
+    """Every table path points into the test's own folder, where no table exists yet."""
+    monkeypatch.setattr(cfg, "DELTA_WAREHOUSE_PATH", tmp_path / "warehouse")
+    monkeypatch.setattr(cfg, "BACKUP_WAREHOUSE_PATH", tmp_path / "warehouse" / "_backup")
+    monkeypatch.setattr(cfg, "TABLE_PATHS", {
+        key: str(tmp_path / "warehouse" / key) for key in cfg.TABLE_PATHS
+    })
+    monkeypatch.setattr(cfg, "BACKUP_TABLE_PATHS", {
+        key: str(tmp_path / "warehouse" / key) for key in cfg.BACKUP_TABLE_PATHS
+    })
 
 
 @pytest.fixture
@@ -152,12 +172,9 @@ def fake_sql():
     return FakeSqlEngine()
 
 
-_CSRF_RE = re.compile(r'name="csrf-token" content="([^"]+)"')
-
-
 def _login(client, password=TEST_PASSWORD, username="admin"):
     page = client.get("/login")
-    token = _CSRF_RE.search(page.text).group(1)
+    token = CSRF_RE.search(page.text).group(1)
     return client.post("/login", data={"username": username, "password": password, "csrf_token": token},
                        follow_redirects=False)
 
@@ -191,7 +208,7 @@ def client(app):
 def logged_in(client):
     response = _login(client)
     assert response.status_code == 303
-    client.csrf = _CSRF_RE.search(client.get("/").text).group(1)
+    client.csrf = CSRF_RE.search(client.get("/").text).group(1)
     return client
 
 
@@ -207,7 +224,7 @@ def client_as(app, settings):
             app.state.users.create(username, role, password)
         c = TestClient(app)
         assert _login(c, password=password, username=username).status_code == 303
-        c.csrf = _CSRF_RE.search(c.get("/").text).group(1)
+        c.csrf = CSRF_RE.search(c.get("/").text).group(1)
         return c
 
     return make
