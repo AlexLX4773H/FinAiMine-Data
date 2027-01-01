@@ -110,6 +110,9 @@ def test_deltalake_write_never_stores_the_pandas_index(monkeypatch, tmp_path):
     spark_config.write_delta_table(filtered, str(tmp_path / "w"))
     spark_config.upsert_delta_table(filtered, str(tmp_path / "u"), key_cols=["k"])
     spark_config.upsert_delta_table(df[df["v"] < 3.0], str(tmp_path / "u"), key_cols=["k"])
+    # What pandas 2 leaves after such a filter: 0, 1 like the default index, but stored as a column (pandas 3 doesn't).
+    numbered = df.head(2).set_axis(pd.Index([0, 1], dtype="int64"))
+    spark_config.upsert_delta_table(numbered, str(tmp_path / "u"), key_cols=["k"])
     assert _columns(str(tmp_path / "w")) == ["k", "v"]
     assert _columns(str(tmp_path / "u")) == ["k", "v"]
 
