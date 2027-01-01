@@ -35,6 +35,7 @@ from config.market_args import require_market
 from config.settings import TABLE_PATHS, new_run_id
 from config.spark_config import read_delta_table, upsert_delta_table
 from etl import run_state
+from etl.http_common import REDIRECT_CODES
 from etl.ingest_news import us_company_name
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -62,7 +63,6 @@ COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 WIKIPEDIA_PAGE = "https://en.wikipedia.org/wiki/"
 IMAGE_HOSTS = frozenset({"upload.wikimedia.org", "thumb.wikimedia.org"})
 _PLAIN_HTTPS_LINK = re.compile(r"^https://[a-z0-9.-]+/[!-~]*$", re.IGNORECASE)
-_REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 _BLOCKED_HOST_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home.arpa")
 _IMAGE_EXTS = (".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif")
 _LOGO_WORDS = re.compile(r"logo|wordmark|emblem", re.IGNORECASE)
@@ -415,7 +415,7 @@ def _safe_get_stream(url: str) -> Tuple[requests.Response, str]:
         if not is_safe_public_https(current):
             raise UnsafeURL(f"refused non-public or non-HTTPS address: {current}")
         resp = requests.get(current, headers=USER_AGENT, timeout=SITE_TIMEOUT, allow_redirects=False, stream=True)
-        if resp.status_code in _REDIRECT_CODES:
+        if resp.status_code in REDIRECT_CODES:
             location = resp.headers.get("Location")
             resp.close()
             if not location:

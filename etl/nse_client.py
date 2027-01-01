@@ -8,6 +8,8 @@ from urllib.parse import quote, urljoin, urlsplit
 
 from curl_cffi import requests as cffi_requests
 
+from etl.http_common import MISSING_CODES, REDIRECT_CODES, parse_retry_after
+
 logger = logging.getLogger(__name__)
 
 APPROVED_HOSTS = frozenset({
@@ -27,10 +29,7 @@ RESULTS_REFERER = "https://www.nseindia.com/companies-listing/corporate-integrat
 MAX_JSON_BYTES = 5 * 1024 * 1024
 MAX_XML_BYTES = 5 * 1024 * 1024
 MAX_REDIRECTS = 5
-MAX_RETRY_AFTER_S = 30.0
-REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 TRANSIENT_CODES = frozenset({408, 429, 500, 502, 503, 504})
-MISSING_CODES = frozenset({404, 410})
 
 
 class NseError(RuntimeError):
@@ -71,18 +70,6 @@ def validate_nse_url(url: str) -> str:
         if path_lower.startswith(prefix):
             raise NseDisallowedUrl(f"Forbidden NSE endpoint: {parts.path}")
     return raw
-
-
-def _parse_retry_after(header_value: Optional[str]) -> Optional[float]:
-    if not header_value:
-        return None
-    try:
-        seconds = float(header_value.strip())
-    except ValueError:
-        return None
-    if seconds < 0:
-        return None
-    return min(seconds, MAX_RETRY_AFTER_S)
 
 
 class NseClient:
@@ -235,7 +222,7 @@ class NseClient:
                         self._record_success()
                         raise NseMissingDocument(f"HTTP {status} for {target}")
                     if status in TRANSIENT_CODES or status == 403:
-                        retry_after = _parse_retry_after(
+                        retry_after = parse_retry_after(
                             resp.headers.get("Retry-After") or resp.headers.get("retry-after")
                         )
                         raise _RetryableStatus(status, retry_after)

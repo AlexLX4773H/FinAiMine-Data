@@ -6,7 +6,6 @@ MERGE on (ticker, period, source).
 import datetime
 import logging
 import math
-import re
 from typing import Dict, List, Optional, Set, Tuple
 
 import pandas as pd
@@ -18,6 +17,7 @@ from config.market_args import require_market
 from config.settings import FMP_KEY, TABLE_PATHS, equity_tickers, new_run_id
 from config.spark_config import upsert_delta_table
 from etl import run_state, us_profile
+from etl.currency import is_blank_currency, parse_currency_code
 from etl.meta import attach_meta
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -42,10 +42,6 @@ US_MIN_PB_RATIO = 0.02
 FX_WINDOW_DAYS = 365
 # FX trades ~5 days/week (~260 closes/year); 200 covers ~77% of the year and rejects sparse/broken series.
 MIN_FX_DAYS = 200
-_CURRENCY_CODE_RE = re.compile(r"^[A-Z]{3}$")
-# Uppercase minor-unit codes (e.g. GBX = British pence, ZAC = South African cents, ILA = Israeli agorot).
-# Mixed-case codes like "GBp" are already rejected by _CURRENCY_CODE_RE.
-_MINOR_UNIT_CODES = frozenset({"GBX", "ZAC", "ILA"})
 _NUMERIC_COLS = (
     "revenue", "net_income", "eps", "pe_ratio",
     "market_cap", "debt_to_equity", "pb_ratio", "dividend_yield",
@@ -66,24 +62,6 @@ def _warn_currency_once(warned: Set[str], key: str, message: str, *args) -> None
     if key not in warned:
         logger.warning(message, *args)
         warned.add(key)
-
-
-def _is_blank_currency(value) -> bool:
-    if value is None:
-        return True
-    if isinstance(value, float) and math.isnan(value):
-        return True
-    return isinstance(value, str) and not value.strip()
-
-
-def _parse_currency_code(value) -> Optional[str]:
-    """Return an uppercase 3-letter major currency code, or None for missing/odd/minor-unit values."""
-    if not isinstance(value, str):
-        return None
-    code = value.strip()
-    if not _CURRENCY_CODE_RE.match(code) or code in _MINOR_UNIT_CODES:
-        return None
-    return code
 
 
 def _parse_period_date(value) -> Optional[datetime.date]:
@@ -202,8 +180,8 @@ def fetch_fmp_fundamentals(
             net_income = _fnum(item.get("netIncome"))
             eps = _fnum(item.get("eps"))
             raw_ccy = item.get("reportedCurrency")
-            if not _is_blank_currency(raw_ccy) and (revenue is not None or net_income is not None or eps is not None):
-                reported_ccy = _parse_currency_code(raw_ccy)
+            if not is_blank_currency(raw_ccy) and (revenue is not None or net_income is not None or eps is not None):
+                reported_ccy = parse_currency_code(raw_ccy)
                 if reported_ccy is None:
                     _warn_currency_once(
                         warned,
@@ -272,7 +250,7 @@ def _fundamentals_from_info(
     raw_quote_ccy = info.get("currency")
     has_accounts = revenue is not None or net_income is not None
     if has_accounts:
-        if _is_blank_currency(raw_fin_ccy):
+        if is_blank_currency(raw_fin_ccy):
             # yfinance occasionally omits financialCurrency on domestic listings whose quote
             # currency matches TARGET_CURRENCY. Only assume accounts are TARGET_CURRENCY when
             # info["currency"] matches too. A US listing says nothing about it: CCEP trades in dollars and
@@ -288,7 +266,7 @@ def _fundamentals_from_info(
                     ticker, raw_quote_ccy,
                 )
         else:
-            accounts_ccy = _parse_currency_code(raw_fin_ccy)
+            accounts_ccy = parse_currency_code(raw_fin_ccy)
             if accounts_ccy is None:
                 _warn_currency_once(
                     warned,
@@ -317,8 +295,8 @@ def _fundamentals_from_info(
     pb_ratio = _fnum(info.get("priceToBook"))
     pb_cleared = False
     if is_us and pb_ratio is not None:
-        fin_code = _parse_currency_code(raw_fin_ccy) if not _is_blank_currency(raw_fin_ccy) else None
-        quote_code = _parse_currency_code(raw_quote_ccy) if not _is_blank_currency(raw_quote_ccy) else None
+        fin_code = parse_currency_code(raw_fin_ccy) if not is_blank_currency(raw_fin_ccy) else None
+        quote_code = parse_currency_code(raw_quote_ccy) if not is_blank_currency(raw_quote_ccy) else None
         # BRK-B reports A-share book value (pb ~ 0.0011); CCEP reports EUR book value beside USD price.
         if pb_ratio < US_MIN_PB_RATIO or fin_code is None or fin_code != quote_code:
             pb_ratio = None

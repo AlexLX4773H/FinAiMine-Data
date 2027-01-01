@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 import requests
 
 from config import settings
+from etl.http_common import MISSING_CODES, REDIRECT_CODES, parse_retry_after
 
 logger = logging.getLogger(__name__)
 
@@ -17,9 +18,6 @@ USER_AGENT_PREFIX = "FinAiMine"
 MIN_INTERVAL_S = 0.2  # at most 5 requests per second (SEC limit is 10)
 DEFAULT_TIMEOUT_S = 20.0
 MAX_JSON_BYTES = 64 * 1024 * 1024
-MAX_RETRY_AFTER_S = 30.0
-REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
-MISSING_CODES = frozenset({404, 410})
 CIRCUIT_CODES = frozenset({403, 429})
 
 
@@ -61,18 +59,6 @@ def validate_sec_url(url: str) -> str:
     if parts.username or parts.password:
         raise SecDisallowedUrl("Credentials in SEC URL are not allowed")
     return raw
-
-
-def _parse_retry_after(header_value: Optional[str]) -> Optional[float]:
-    if not header_value:
-        return None
-    try:
-        seconds = float(header_value.strip())
-    except ValueError:
-        return None
-    if seconds < 0:
-        return None
-    return min(seconds, MAX_RETRY_AFTER_S)
 
 
 def _clean_email(raw: Optional[str]) -> str:
@@ -166,7 +152,7 @@ class SecClient:
                 last_status = status
                 if attempt < self._max_retries:
                     resp_headers = getattr(resp, "headers", None) or {}
-                    delay = _parse_retry_after(
+                    delay = parse_retry_after(
                         resp_headers.get("Retry-After") or resp_headers.get("retry-after")
                     )
                     if delay is None:
