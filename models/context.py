@@ -378,17 +378,6 @@ def enrich_model_panel(panel: pd.DataFrame, context: ModelContext) -> pd.DataFra
     return enriched
 
 
-def usable_feature_cols(X: np.ndarray) -> list[int]:
-    """Column indices with at least two distinct finite values."""
-    usable: list[int] = []
-    for i in range(X.shape[1]):
-        col = X[:, i]
-        vals = col[np.isfinite(col)]
-        if vals.size >= 2 and np.any(vals != vals[0]):
-            usable.append(i)
-    return usable
-
-
 def feature_matrix(frame: pd.DataFrame, cols: Iterable[str]) -> np.ndarray:
     """Build a float feature matrix aligned to ``cols``, filling absent columns with ``NaN``."""
     arrays: list[np.ndarray] = []

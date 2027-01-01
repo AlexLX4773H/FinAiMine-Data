@@ -5,7 +5,7 @@ import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
 from models.base import Forecaster
-from models.features import FEATURE_COLS
+from models.features import FEATURE_COLS, usable_feature_cols
 
 
 class PooledGBForecaster(Forecaster):
@@ -51,17 +51,6 @@ class PooledGBForecaster(Forecaster):
                 cols.append(np.full(len(frame), np.nan, dtype=float))
         return np.column_stack(cols) if cols else np.empty((len(frame), 0), dtype=float)
 
-    @staticmethod
-    def _usable_cols(X: np.ndarray) -> list[int]:
-        """Columns with at least two distinct finite values (guards sklearn binning on short histories)."""
-        usable: list[int] = []
-        for i in range(X.shape[1]):
-            col = X[:, i]
-            vals = col[np.isfinite(col)]
-            if vals.size >= 2 and np.any(vals != vals[0]):
-                usable.append(i)
-        return usable
-
     def fit(self, train_frame: pd.DataFrame, horizon_sessions: int) -> None:
         if train_frame.empty or "label" not in train_frame.columns:
             raise ValueError("train_frame must be non-empty and contain a 'label' column")
@@ -79,7 +68,7 @@ class PooledGBForecaster(Forecaster):
         self.train_label_median = float(np.median(y_win))
         y_centered = y_win - self.train_label_median
 
-        self.active_cols = self._usable_cols(X)
+        self.active_cols = usable_feature_cols(X)
         if not self.active_cols:
             self.model = None
             self.pred_median = 0.0

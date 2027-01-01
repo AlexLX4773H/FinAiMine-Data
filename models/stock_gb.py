@@ -9,7 +9,8 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from config import settings
 from config.markets import IN
 from models.base import Forecaster, size_weight
-from models.context import SHAREHOLDING_COLS, feature_matrix, usable_feature_cols
+from models.context import SHAREHOLDING_COLS, feature_matrix
+from models.features import usable_feature_cols
 from models.features import FEATURE_COLS
 
 MIN_STOCK_TRAIN_ROWS = 250
