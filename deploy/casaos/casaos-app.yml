@@ -12,6 +12,7 @@
 #   JOBRUNNER_USERNAME    → the first admin's user name (finaimine-jobs only; default "admin")
 #   JOBRUNNER_PASSWORD    → 12+ characters (finaimine-jobs only; the job app refuses to start while it's empty)
 #   JOBRUNNER_SECRET_KEY  → 32+ random characters: python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+#                           Keep a copy. It also encrypts saved portfolios, so reuse it if you move this database
 #   JOBRUNNER_PORTFOLIO_KEY → optional 32+ characters to encrypt portfolios separately (empty = JOBRUNNER_SECRET_KEY; finaimine-jobs only)
 #   JOBRUNNER_RETURN_ORIGINS → where login may send people back to, e.g. http://casaos.local:5173 (finaimine-jobs only)
 # The login settings go in finaimine-jobs only; no other service holds them. finaimine-jobs starts as root

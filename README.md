@@ -399,8 +399,8 @@ Settings live in `deploy/casaos/.env`. After a change, run the start command aga
 | Setting | Meaning |
 |---|---|
 | `JOBRUNNER_USERNAME`, `JOBRUNNER_PASSWORD` | The first admin account. The password needs at least 12 characters |
-| `JOBRUNNER_SECRET_KEY` | Signs login sessions. At least 32 random characters. Changing it signs everyone out |
-| `JOBRUNNER_PORTFOLIO_KEY` | Optional key (32+ characters) that encrypts uploaded portfolios. Leave empty to use `JOBRUNNER_SECRET_KEY`. Set it to the old `JOBRUNNER_SECRET_KEY` before rotating that key so portfolios stay readable |
+| `JOBRUNNER_SECRET_KEY` | At least 32 random characters. Signs login cookies and, while `JOBRUNNER_PORTFOLIO_KEY` is empty, encrypts saved portfolios. Keep a copy, and see [Secret keys](#secret-keys) before you change it or move to another machine |
+| `JOBRUNNER_PORTFOLIO_KEY` | Optional key (32+ characters) that encrypts uploaded portfolios. Leave empty to use `JOBRUNNER_SECRET_KEY` |
 | `SERVER_HOST` | The address other machines use for this server |
 | `JOBRUNNER_RETURN_ORIGINS` | Every address people use to open the dashboard, separated by commas. Sign-in only returns to addresses listed here |
 | `JOBRUNNER_VIEWER_PREDICTIONS` | Whether Viewer accounts may see model predictions in the dashboard (`false` by default) |
@@ -413,15 +413,36 @@ Settings live in `deploy/casaos/.env`. After a change, run the start command aga
 | `JOBRUNNER_DATA_URL` | Optional canonical HTTPS origin of a listed Data DNS host (for example `https://data.example.com`). Controls workspace links on the public dashboard for Contributors and Admins |
 | `FORWARDED_ALLOW_IPS` | IP/CIDR of a trusted reverse proxy allowed to set `X-Forwarded-For` (default `127.0.0.1`). Not needed for tunnel HTTPS detection on listed public hosts, which read a single raw `X-Forwarded-Proto: https` header directly |
 | `ASSISTANT_API_URL` | Where FinAiMine-AI runs |
+| `DELIVERY_SPIKE_RATIO` | A stock's delivery % counts as a spike at this multiple of its 20-session average (`1.5` by default). Use the same value in FinAiMine-AI |
 | `FINAIMINE_WAREHOUSE_DIR` | Delta tables on the host |
 | `FINAIMINE_CONFIG_DIR` | Config files and load history. Give FinAiMine-AI the same folder when it runs on this host |
 | `FINAIMINE_NOTEBOOKS_DIR` | Your notebooks |
 | `FINAIMINE_STATE_DIR` | Accounts, job history and logs. Leave empty to use a Docker volume |
+| `JOBRUNNER_WAREHOUSE_FILES_URL`, `JOBRUNNER_NOTEBOOKS_FILES_URL` | Optional links to your own file manager, shown on the file pages |
 | `NEWSAPI_KEY`, `FMP_KEY` | Optional extra news and fundamentals (India only) |
 | `SEC_CONTACT_EMAIL` | Optional contact email sent only to `sec.gov` hosts for SEC EDGAR requests; never logged. Empty works for the 503 starting US stocks |
 
 > [!WARNING]
 > Only set `JOBRUNNER_CLIENT_IP_HEADER` when a proxy in front of FinAiMine-Data (such as Cloudflare Tunnel) always overwrites that header on every request. Otherwise clients can send a fake header to bypass login rate limiting.
+
+### Secret keys
+
+Only FinAiMine-Data uses `JOBRUNNER_SECRET_KEY` and `JOBRUNNER_PORTFOLIO_KEY`. FinAiMine-AI and FinAiMine-UI never need them. They don't protect passwords, so changing them doesn't affect anyone's password.
+
+| Situation | Which key to use |
+|---|---|
+| Separate installs, each with its own database | A different key on each, so one leaked key doesn't affect the others |
+| Moving or restoring `jobrunner.db` to another machine | The same keys. Copy both lines from the old `.env` |
+
+**Back up the keys.** They are only in `deploy/casaos/.env` (or your private CasaOS copy), which Git ignores. Keep a copy in a password manager, apart from your database backups. Without the right key, saved portfolios can't be recovered.
+
+**To change `JOBRUNNER_SECRET_KEY`:**
+
+1. If `JOBRUNNER_PORTFOLIO_KEY` is empty, set it to the current `JOBRUNNER_SECRET_KEY`. If it already has a value, leave it alone.
+2. Put the new value in `JOBRUNNER_SECRET_KEY`. To make one, run `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+3. Run the start command again. Everyone has to sign in again, and portfolios still open.
+
+If you skip step 1, portfolios stay unavailable until you put the old key back. Nothing is deleted.
 
 ### Running on separate machines
 
@@ -461,7 +482,7 @@ When exposing FinAiMine over the internet with Cloudflare Tunnel, publish **two 
 
 | Public hostname | Tunnel origin | Access policy | What it serves |
 |---|---|---|---|
-| `https://dashboard.example.com` | `http://localhost:5173` (FinAiMine-UI) | Wider dashboard policy (only after confirming exposure and rate-limit settings) | Dashboard SPA, `/ui/*`, `/api/me*`, market/news/funds/tracking APIs and assistant proxy |
+| `https://dashboard.example.com` | `http://localhost:5173` (FinAiMine-UI) | Wider dashboard policy, or none to open it to everyone (only after confirming exposure and rate-limit settings) | Dashboard SPA, `/ui/*`, `/api/me*`, market/news/funds/tracking APIs and assistant proxy |
 | `https://data.example.com` | `http://localhost:8090` (FinAiMine-Data) | Separate **restricted** policy (trusted Contributors and Admins only) | Workspace app for **Contributor and Admin only** (lower roles and bearer tokens below Contributor get `403`) |
 
 > [!WARNING]
@@ -484,6 +505,8 @@ FORWARDED_ALLOW_IPS=127.0.0.1
 JOBRUNNER_SIGNUP_ENABLED=false
 JOBRUNNER_SIGNUP_DAILY_LIMIT=20
 ```
+
+In the Cloudflare dashboard, turn on **Always Use HTTPS** for the domain. Without it, `http://` addresses open unencrypted and the dashboard reports Data as unreachable. The [UI README](https://github.com/AlexLX4773H/FinAiMine-UI#publishing-behind-an-https-tunnel) covers the other Cloudflare settings.
 
 Configure the tunnel to send the fixed matching `Host` header for each hostname, force HTTPS (`X-Forwarded-Proto: https`), overwrite `CF-Connecting-IP`, and deny unmatched hostnames. On public hosts:
 
@@ -514,7 +537,7 @@ docker build -f docker/Dockerfile -t finaimine-data .
 sudo docker compose -f /var/lib/casaos/apps/finaimine-data/docker-compose.yml up -d
 ```
 
-Back up the warehouse, config and state (`jobrunner.db`, `user_state.db`, and AI's `chat.db`) together, with the containers stopped (or using SQLite's backup API). The key that hides usernames in tracking requests lives in `jobrunner.db`, and `state_dir/accounts_delta` is a mirror only — never a replacement for backing up `jobrunner.db`.
+Back up the warehouse, config and state (`jobrunner.db`, `user_state.db`, and AI's `chat.db`) together, with the containers stopped (or using SQLite's backup API). The key that hides usernames in tracking requests lives in `jobrunner.db`, and `state_dir/accounts_delta` is a mirror only — never a replacement for backing up `jobrunner.db`. Keep a copy of `deploy/casaos/.env` too, stored separately: a restored `jobrunner.db` needs its original [secret keys](#secret-keys) to open portfolios.
 
 **Coming from a version without corporate-action ingestion (`actions=True`):** existing `bronze.prices` rows have no split or dividend values until they are downloaded again. Run **Backfill (configured years)** once from **Pipelines** after updating so `silver.prices` can detect and repair any unadjusted split breaks.
 
@@ -632,6 +655,7 @@ fi
 | Jobs wait forever or Spark runs out of memory | Give Docker more memory, or set `FINAIMINE_PROFILE=auto` |
 | The dashboard has no data | Run the full pipeline once |
 | Uploaded holdings aren't matched | Run **Instrument lists (NSE, BSE, AMFI)** once |
+| Portfolios are unavailable after a move, a restore or a key change | The key doesn't match the database. Put the original key back (see [Secret keys](#secret-keys)). The log says `Portfolio key check failed` |
 | The Assistant page says it is unavailable | Start FinAiMine-AI and check `ASSISTANT_API_URL` |
 
 Working on the code? [CLAUDE.md](CLAUDE.md) covers the architecture, tests and conventions.
