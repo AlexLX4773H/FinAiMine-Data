@@ -177,7 +177,7 @@ def test_the_right_has_no_default():
 
 def test_show_leaves_out_rows_that_name_a_us_database(fake_session):
     names = pd.DataFrame({"namespace": ["bronze", "us_bronze", "gold", "us_gold", "silver"]})
-    spark = fake_session(FakeSpark({"SHOW DATABASES": FakeFrame(["namespace"], names)}))
+    fake_session(FakeSpark({"SHOW DATABASES": FakeFrame(["namespace"], names)}))
     out = sql_kernel.run_payload("SHOW DATABASES", 3, "q", False)
     assert out["rows"] == [["bronze"], ["gold"], ["silver"]]
     assert out["truncated"] is False and out["uses_us"] is False  # nothing says that more was there

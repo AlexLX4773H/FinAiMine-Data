@@ -50,8 +50,6 @@ RETIRED_MODELS: tuple[RetiredModelSpec, ...] = (
     ),
 )
 
-RETIRED_MODEL_BY_ID: dict[str, RetiredModelSpec] = {m.id: m for m in RETIRED_MODELS}
-
 
 def add_weekdays(iso_date: str, sessions: int) -> str:
     """Estimate a future trading date by advancing ``sessions`` Mon-Fri weekdays from ``iso_date``."""

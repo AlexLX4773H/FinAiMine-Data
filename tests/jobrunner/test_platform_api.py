@@ -37,11 +37,6 @@ from jobrunner.platform.state_store import KEY_RE, MAX_VALUE_BYTES, StateStore, 
 from jobrunner.platform.universe import Universe, UniverseStock, load_universe, symbol_of
 from jobrunner.platform.warehouse import TABLES, Warehouse
 from tests.jobrunner.platform_factories import (
-    FUNDAMENTALS_SCHEMA,
-    MUTUAL_FUNDS_SCHEMA,
-    NEWS_SCHEMA,
-    PREDICTIONS_SCHEMA,
-    SENTIMENT_AGG_SCHEMA,
     STOCK_FEATURES_SCHEMA,
     make_config_store,
     make_warehouse,

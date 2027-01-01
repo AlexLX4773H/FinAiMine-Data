@@ -112,10 +112,6 @@ class SecClient:
     def user_agent(self) -> str:
         return f"{USER_AGENT_PREFIX} {self._contact_email}" if self._contact_email else USER_AGENT_PREFIX
 
-    @property
-    def circuit_open(self) -> bool:
-        return self._circuit_open
-
     def _redact(self, text: str) -> str:
         if self._contact_email and self._contact_email in text:
             return text.replace(self._contact_email, "[redacted]")

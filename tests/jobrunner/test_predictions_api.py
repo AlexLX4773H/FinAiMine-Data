@@ -1,6 +1,5 @@
 """Tests for /api/predictions/*, StockDetail.forecasts, and model_overview top lists."""
 
-import dataclasses
 from pathlib import Path
 import random
 import re

@@ -1,15 +1,12 @@
 """Tests for stock scores API, StockRow score fields, caching, page data and US access."""
 
-import dataclasses
 import gc
 import weakref
 from types import SimpleNamespace
 
 import pyarrow as pa
-import pytest
-from deltalake import DeltaTable, write_deltalake
+from deltalake import write_deltalake
 
-from config.markets import US
 from jobrunner import page_data
 from jobrunner.platform import scores as scores_mod
 from jobrunner.platform.stock_rows import build_stocks_response

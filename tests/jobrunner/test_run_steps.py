@@ -1,10 +1,7 @@
 """Tests for built-in pipeline job markers, run detail pages, step streaming, runs search and search bars."""
 
 import html
-import re
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 

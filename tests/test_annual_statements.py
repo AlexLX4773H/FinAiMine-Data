@@ -1,7 +1,6 @@
 """Tests for etl.ingest_annual_statements."""
 
 from datetime import date, datetime, timezone
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -9,7 +8,7 @@ import pytest
 
 from config import spark_config, store
 from config.markets import US
-from config.store import KeyRange, SourceState
+from config.store import KeyRange
 from etl import ingest_annual_statements as mod
 from etl import us_profile
 

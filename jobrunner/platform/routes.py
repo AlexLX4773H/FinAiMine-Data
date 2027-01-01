@@ -161,11 +161,6 @@ def get_universe(request: Request, wh: Warehouse = Depends(get_warehouse)) -> Un
     return load_universe(root, wh)
 
 
-def own_origin(request: Request) -> str:
-    """The origin this request was made to (scheme honors X-Forwarded-Proto when trusted by uvicorn)."""
-    return f"{request.url.scheme}://{request.url.netloc}"
-
-
 def origin_allowed(request: Request) -> bool:
     """Delegate to the shared origin check (exact own HTTPS Origin on public hosts, return_origins internally)."""
     return _auth_origin_allowed(request)

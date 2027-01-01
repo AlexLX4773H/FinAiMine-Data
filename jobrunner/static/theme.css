@@ -166,11 +166,6 @@ a.pill:hover { text-decoration: none; color: var(--gold-bright); }
 .table tbody tr:last-child td { border-bottom: 0; }
 .table tbody tr:hover td { background: var(--surface-2); }
 .table.small td, .table.small th { padding: 6px 10px; font-size: 12px; }
-.group-row td {
-  background: var(--bg) !important; color: var(--silver-dim);
-  font-size: 11px; font-variant: small-caps; text-transform: lowercase; letter-spacing: 0.14em;
-  padding: 8px 14px;
-}
 /* folders: Jobs groups, table layers, notebook folders (NEW_PLAN_04) */
 .folder-head td { background: var(--bg) !important; padding: 8px 14px; }
 .folder-toggle, .folder-name {

@@ -24,7 +24,6 @@ from config.resources import format_mib, parse_size_mib
 from config.settings import (
     DELTA_ENGINE,
     DELTA_JARS_BAKED,
-    DELTA_WAREHOUSE_PATH,
     MARKET,
     SPARK_CORES_MAX,
     SPARK_DRIVER_BIND_ADDRESS,

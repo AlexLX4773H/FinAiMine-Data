@@ -12,7 +12,7 @@ import run_pipeline
 from config import spark_config
 from config.markets import IN
 from config.spark_config import read_delta_table, write_delta_table
-from etl import intraday_store, qa, score_predictions
+from etl import qa, score_predictions
 from models import train
 from models.base import Forecaster
 from models.features import FEATURE_COLS, attach_horizon_label, build_feature_panel, market_calendar

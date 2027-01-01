@@ -8,7 +8,6 @@ import time
 import pytest
 
 from config import settings as cfg
-from config.markets import US
 from jobrunner import us_access, wiki
 from jobrunner.db import StepRow
 from jobrunner.us_access import UsRules

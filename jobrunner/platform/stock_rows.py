@@ -567,23 +567,6 @@ def build_stocks_response(
 # ---- detail ----------------------------------------------------------------------------
 
 
-def _fundamentals_out(fundamentals: pd.Series | None) -> Fundamentals | None:
-    if fundamentals is None:
-        return None
-    return Fundamentals(
-        period=_text(fundamentals.get("period")),
-        pe=round_value(_field(fundamentals, "pe_ratio")),
-        pb=round_value(_field(fundamentals, "pb_ratio")),
-        eps=round_value(_field(fundamentals, "eps")),
-        market_cap=round_price(_field(fundamentals, "market_cap")),
-        dividend_yield_pct=round_value(_field(fundamentals, "dividend_yield")),
-        profit_margin_pct=round_value(_field(fundamentals, "profit_margin")),
-        debt_to_equity=round_value(_field(fundamentals, "debt_to_equity")),
-        revenue=round_price(_field(fundamentals, "revenue")),
-        net_income=round_price(_field(fundamentals, "net_income")),
-    )
-
-
 def build_detail(
     wh: Warehouse, uni: Universe, s: Settings, symbol: str, *, include_predictions: bool = True
 ) -> StockDetail | None:

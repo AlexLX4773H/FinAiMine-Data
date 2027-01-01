@@ -2,7 +2,6 @@
 
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import date, datetime, time, timedelta, timezone
-import json
 from pathlib import Path
 import re
 import subprocess

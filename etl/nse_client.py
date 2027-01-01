@@ -20,7 +20,6 @@ APPROVED_HOSTS = frozenset({
 })
 FORBIDDEN_PATH_PREFIXES = ("/api/quote-equity",)
 
-WARMUP_URL = "https://www.nseindia.com/get-quotes/equity?symbol=TCS"
 QUOTE_REFERER = "https://www.nseindia.com/get-quotes/equity?symbol="
 SHAREHOLDING_REFERER = "https://www.nseindia.com/companies-listing/corporate-filings-shareholding-pattern"
 RESULTS_REFERER = "https://www.nseindia.com/companies-listing/corporate-integrated-filing"

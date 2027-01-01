@@ -243,7 +243,6 @@ def attach_horizon_label(
 
     cal_idx = panel["cal_idx"].to_numpy(dtype=int)
     adj = panel["adj_close"].to_numpy(dtype=float)
-    tickers = panel["ticker"].to_numpy()
 
     for ticker, arr_idx in panel.groupby("ticker", sort=False).indices.items():
         series = cal_adj_close.get(ticker)

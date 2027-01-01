@@ -129,10 +129,6 @@ def _status_meta(row, configured: bool, configured_at: Optional[str], universe_a
     }
 
 
-_url = market_url
-_countries_for = countries_for
-
-
 def _pending(c: Country) -> int:
     try:
         return pending_requested_count(c.tracking, c.config_root)

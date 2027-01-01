@@ -95,15 +95,6 @@ def _parse_iso(value: Optional[str]) -> Optional[datetime]:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
-def _own_origin(request: Request) -> str:
-    return f"{request.url.scheme}://{request.url.netloc}"
-
-
-def _allowed_origins(request: Request) -> Tuple[str, ...]:
-    settings = getattr(request.app.state, "settings", None)
-    return tuple(getattr(settings, "return_origins", ()) or ())
-
-
 # ------------------------------------------------------------------ auth and CSRF
 def _require_user(request: Request) -> None:
     """Scoped session-cookie authentication only (no cross-cookie fallback, no API tokens)."""

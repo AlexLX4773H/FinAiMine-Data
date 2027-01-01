@@ -55,10 +55,6 @@ class Settings:
         return "JOBRUNNER_PORTFOLIO_KEY" if self.portfolio_key else "JOBRUNNER_SECRET_KEY"
 
     @property
-    def strict_hosts(self) -> bool:
-        return bool(self.dashboard_hosts or self.data_hosts)
-
-    @property
     def db_path(self) -> Path:
         return self.state_dir / "jobrunner.db"
 

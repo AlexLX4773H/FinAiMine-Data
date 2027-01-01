@@ -14,7 +14,6 @@ from jobrunner.db import (
     PORTFOLIO_META_CLEANUP,
     PORTFOLIO_META_KEY_CHECK,
     Db,
-    StaleAccountError,
     utc_now_iso,
 )
 from jobrunner.portfolio_seal import PortfolioSealer, PortfolioUnreadable

@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.requests import HTTPConnection
 from starlette.routing import Match, Mount
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 HOST_INTERNAL = "internal"
 HOST_DASHBOARD = "dashboard"

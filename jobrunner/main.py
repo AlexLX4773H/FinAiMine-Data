@@ -924,7 +924,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     @app.post("/runs/{run_id}/cancel", dependencies=need("writer", csrf=True))
     async def cancel_run(request: Request, run_id: str, view: str = "jobs", step: str = ""):
         view = await run_in_threadpool(web.view, request)
-        run = run_or_404(view, run_id)
+        run_or_404(view, run_id)
         await queue.cancel(run_id)
         if request.headers.get("HX-Target") == "job-table":
             return job_table(request, view, toast="Stopping…")

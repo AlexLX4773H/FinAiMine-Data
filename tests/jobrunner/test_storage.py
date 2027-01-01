@@ -70,10 +70,9 @@ def test_storage_warehouse_and_notebooks_pages(logged_in, settings, monkeypatch,
         server_host="192.168.1.50",
     )
     from jobrunner.main import create_app
-    from fastapi.testclient import TestClient
 
-    app = create_app(custom, db=logged_in.app.state.users._db if hasattr(logged_in.app.state.users, "_db") else None,
-                     start_background=False)
+    create_app(custom, db=logged_in.app.state.users._db if hasattr(logged_in.app.state.users, "_db") else None,
+               start_background=False)
     # Reuse logged_in's settings replacement via monkeypatch on settings isn't needed if we inspect default page:
     page = logged_in.get("/storage/warehouse?path=bronze").text
     assert 'data-copy="#storage-host-path"' in page

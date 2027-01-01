@@ -1,6 +1,5 @@
 """Tests for the accounts Delta mirror (ruling 2) and reserve_names CLI (ruling 6)."""
 
-import sqlite3
 import time
 
 from pathlib import Path
