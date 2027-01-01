@@ -960,7 +960,9 @@ class Db(TrackingStore):
         latest: Dict[str, RunRow] = {}
         with self._conn() as conn:
             for target in wanted:
-                rows = conn.execute("SELECT * FROM runs WHERE job_id = ? AND parent_run_id IS NULL "
+                # The + keeps SQLite on the job_id index. Older versions (Docker's 3.40) take idx_runs_queued to save
+                # the sort, and then read every run there is to find the few of a rarely run target.
+                rows = conn.execute("SELECT * FROM runs WHERE job_id = ? AND +parent_run_id IS NULL "
                                     "ORDER BY queued_at DESC, id DESC", (target,))
                 row = next(self._visible(rows, hidden) if hidden is not None else rows, None)
                 if row is not None:
