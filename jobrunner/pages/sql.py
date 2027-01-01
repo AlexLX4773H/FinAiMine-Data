@@ -20,11 +20,11 @@ from jobrunner.sql_engine import EngineBusy, QueryResult
 from jobrunner.tables import table_schema
 from jobrunner.workspace_view import WorkspaceView
 from workspace import catalog
+from workspace.catalog import quote_ident
 
 HISTORY_SHOWN = 50
 GONE = "This result is no longer kept. Run the query again."
 NOT_YOURS = "You can only cancel your own queries."
-_PLAIN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 
@@ -48,10 +48,6 @@ def fmt_ms(ms: Optional[int]) -> str:
     return f"{minutes}m {rest:02d}s"
 
 
-def _identifier(name: str) -> str:
-    return name if _PLAIN_NAME.match(name) else "`" + name.replace("`", "``") + "`"
-
-
 def table_tree(tables: Mapping[str, str]) -> list:
     """Layers → tables that exist → columns, for the editor's side panel."""
     layers = {layer: [] for layer in (*catalog.LAYERS, catalog.BACKUP_LAYER, "operations")}
@@ -63,7 +59,7 @@ def table_tree(tables: Mapping[str, str]) -> list:
         if not (Path(path) / "_delta_log").is_dir():
             continue
         try:
-            columns = [{"name": c.name, "insert": _identifier(c.name), "type": c.type} for c in table_schema(path)]
+            columns = [{"name": c.name, "insert": quote_ident(c.name), "type": c.type} for c in table_schema(path)]
         except Exception:
             columns = []
         layers.setdefault(layer, []).append({"name": name.split(".", 1)[1], "sql_name": name, "columns": columns})

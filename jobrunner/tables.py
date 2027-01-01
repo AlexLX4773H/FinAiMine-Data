@@ -1,7 +1,6 @@
 """Delta table freshness and previews, read with deltalake only (no Spark in the web process)."""
 
 import json
-import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +11,7 @@ import pyarrow as pa
 from deltalake import DeltaTable
 
 from workspace import catalog
+from workspace.catalog import quote_ident, sql_string
 
 
 @dataclass
@@ -126,7 +126,6 @@ _SPARK_TYPES = {
     "float": "FLOAT", "double": "DOUBLE", "boolean": "BOOLEAN", "date": "DATE", "timestamp": "TIMESTAMP",
     "timestamp_ntz": "TIMESTAMP_NTZ", "binary": "BINARY",
 }
-_PLAIN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def spark_type(delta_type: Union[str, dict]) -> str:
@@ -138,21 +137,13 @@ def spark_type(delta_type: Union[str, dict]) -> str:
         if kind == "map":
             return f"MAP<{spark_type(delta_type['keyType'])}, {spark_type(delta_type['valueType'])}>"
         if kind == "struct":
-            fields = ", ".join(f"{_column_name(f['name'])}: {spark_type(f['type'])}" for f in delta_type["fields"])
+            fields = ", ".join(f"{quote_ident(f['name'])}: {spark_type(f['type'])}" for f in delta_type["fields"])
             return f"STRUCT<{fields}>"
         return str(kind).upper()
     text = str(delta_type)
     if text.startswith("decimal"):
         return text.upper().replace(" ", "")
     return _SPARK_TYPES.get(text, text.upper())
-
-
-def _column_name(name: str) -> str:
-    return name if _PLAIN_NAME.match(name) else "`" + name.replace("`", "``") + "`"
-
-
-def _sql_string(value: str) -> str:
-    return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def _delta(path: str):
@@ -188,14 +179,14 @@ def create_statement(key: str, path: str) -> str:
     for i, col in enumerate(columns):
         not_null = "" if col.nullable else " NOT NULL"
         comma = "," if i < len(columns) - 1 else ""
-        lines.append(f"  {_column_name(col.name)} {col.type}{not_null}{comma}")
+        lines.append(f"  {quote_ident(col.name)} {col.type}{not_null}{comma}")
     lines += [")", "USING DELTA"]
     if meta.partition_columns:
-        lines.append(f"PARTITIONED BY ({', '.join(_column_name(c) for c in meta.partition_columns)})")
-    lines.append(f"LOCATION {_sql_string(path)}")
+        lines.append(f"PARTITIONED BY ({', '.join(quote_ident(c) for c in meta.partition_columns)})")
+    lines.append(f"LOCATION {sql_string(path)}")
     if meta.description:
-        lines.append(f"COMMENT {_sql_string(meta.description)}")
+        lines.append(f"COMMENT {sql_string(meta.description)}")
     if meta.configuration:
-        props = [f"  {_sql_string(k)} = {_sql_string(v)}" for k, v in sorted(meta.configuration.items())]
+        props = [f"  {sql_string(k)} = {sql_string(v)}" for k, v in sorted(meta.configuration.items())]
         lines += ["TBLPROPERTIES (", ",\n".join(props), ")"]
     return "\n".join(lines) + ";"
