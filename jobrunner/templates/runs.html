@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/search_field.html" import search_control %}
 {% block title %}Runs{% endblock %}
 {% block content %}
 {% set q_part = ('&q=' ~ q|urlencode) if q else '' %}
@@ -8,10 +9,11 @@
     <h1>Runs</h1>
     <span id="runs-status" class="muted small" role="status">{% if active_runs %}⟳ {{ active_runs }} running or waiting{% else %}Nothing is running{% endif %} · updated {{ now|time }} IST</span>
   </div>
-  <form class="filters" method="get" action="/runs">
-    <label>Search
-      <input type="search" name="q" value="{{ q }}" maxlength="200" placeholder="Job, run id or person" autocomplete="off" spellcheck="false">
-    </label>
+  <form class="filters" method="get" action="/runs" data-runs-search-form>
+    <div class="search-field search-field-inline">
+      <label for="search-runs">Search</label>
+      {{ search_control("search-runs", "Job, run id or person", value=q, name="q", input_attrs="data-runs-search-input", clear_attr="data-runs-search-clear", maxlength=200) }}
+    </div>
     <label>Job
       <select name="job">
         <option value="">All jobs</option>
@@ -30,8 +32,8 @@
       </select>
     </label>
     <button class="btn btn-ghost btn-sm">Filter</button>
-    <a class="btn btn-ghost btn-sm" href="{{ here }}" hx-get="{{ here }}" hx-target="#runs-list"
-       hx-select="#runs-list" hx-select-oob="#runs-status" hx-swap="outerHTML">↻ Refresh</a>
+    <a id="runs-refresh" class="btn btn-ghost btn-sm" href="{{ here }}" hx-get="{{ here }}" hx-target="#runs-list"
+       hx-select="#runs-list" hx-select-oob="#runs-status,#runs-refresh" hx-swap="outerHTML">↻ Refresh</a>
   </form>
 </div>
 <div id="runs-list">

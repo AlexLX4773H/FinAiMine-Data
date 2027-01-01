@@ -37,6 +37,7 @@ TABLES: dict[str, str] = {
     "silver_fund_nav_cache": "silver/fund_nav_cache",
     "silver_fx_rates": "silver/fx_rates",
     "bronze_instruments": "bronze/instruments",
+    "operations_stocks": "operations/stocks",
 }
 
 # Older supported Arrow releases lack the option to discard parquet metadata.
@@ -96,6 +97,7 @@ COLUMNS: dict[str, tuple[str, ...]] = {
     ),
     "silver_fund_nav_cache": ("scheme_code", "date", "nav", "source", "fetched_at", "_ingested_at"),
     "silver_fx_rates": ("rate_date", "base", "quote", "rate"),
+    "operations_stocks": ("ticker", "indexes"),
     "bronze_instruments": ("source", "code", "kind", "symbol", "name", "isin", "isin_alt", "_ingested_at"),
 }
 
@@ -107,6 +109,7 @@ class _Cached:
     table: DeltaTable | None
     version: tuple[int, str] | None  # with the table's id, as a table made anew counts from 0 again; None: no table
     checked_at: float
+    path: Path
 
 
 @dataclass(frozen=True)
@@ -269,6 +272,27 @@ class Warehouse:
         if not set(required).issubset(dataset.schema.names):
             return
         projection = [c for c in columns if c in dataset.schema.names]
+        if key == "silver_news":
+            # Hundreds of small ticker partitions otherwise each pay for a pandas
+            # conversion, timestamp parser and validity masks. Preserve scan order.
+            pending = []
+            size = rows = 0
+            scanner = dataset.scanner(columns=projection, batch_size=4096, fragment_scan_options=_STREAM,
+                                      fragment_readahead=1, batch_readahead=1, use_threads=False, **_SCAN_OPTIONS)
+            for batch in scanner.to_batches():
+                if not len(batch):
+                    continue
+                pending.append(batch)
+                rows += len(batch)
+                size += batch.nbytes
+                if rows >= 8192 or size >= 4_000_000:
+                    yield pa.Table.from_batches(pending).to_pandas(split_blocks=True, use_threads=False)
+                    pending.clear()
+                    size = rows = 0
+            if pending:
+                yield pa.Table.from_batches(pending).to_pandas(split_blocks=True, use_threads=False)
+            release_build_memory()
+            return
         for fragment in self._fragments(dataset):
             # Dataset scanners may decode a whole row group ahead of the
             # consumer. Stream each Delta-selected file directly when its
@@ -318,7 +342,7 @@ class Warehouse:
             version = table.version(), str(table.metadata().id)
         if entry is not None and entry.version == version:
             table = entry.table
-        return _Cached(table=table, version=version, checked_at=now)
+        return _Cached(table=table, version=version, checked_at=now, path=path)
 
     def memo(self, name: Hashable, token: Hashable, build: Callable[[], T],
              again: Callable[["Warehouse"], T] | None = None) -> T:
@@ -385,7 +409,8 @@ def _read(
 ) -> pd.DataFrame:
     if entry.table is None:
         return pd.DataFrame()
-    dataset = entry.table.to_pyarrow_dataset()
+    fs = SubTreeFileSystem(entry.path.resolve().as_posix(), LocalFileSystem())
+    dataset = entry.table.to_pyarrow_dataset(filesystem=fs)
     columns = [c for c in (projection or COLUMNS[key]) if c in dataset.schema.names]
     # Bound parquet prefetch while scanning the ticker partitions.
     predicate = field("date").isin(dates) if dates is not None else None
@@ -424,7 +449,7 @@ def _features(scanner: Scanner) -> pd.DataFrame:
         for name, values in arrays.items():
             values[start:end] = batch.column(name).to_numpy(zero_copy_only=False)
         for name, values in text.items():
-            values[start:end] = [pool.setdefault(v, v) for v in batch.column(name).to_pylist()]
+            values[start:end] = [pool.setdefault(v, v) for v in batch.column(name).to_numpy(zero_copy_only=False)]
         if other:
             chunks.append(batch.select(other))
         start = end

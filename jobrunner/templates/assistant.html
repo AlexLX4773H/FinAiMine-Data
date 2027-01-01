@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Assistant{% endblock %}
 {% block head %}
-  <link rel="stylesheet" href="/static/assistant.css">
-  <script src="/static/assistant.js" defer></script>
+  <link rel="stylesheet" href="{{ static_url('assistant.css') }}">
+  <script src="{{ static_url('assistant.js') }}" defer></script>
 {% endblock %}
 {% block content %}
 <header class="page-head workspace-assistant-head">

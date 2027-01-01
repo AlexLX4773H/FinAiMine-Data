@@ -1,8 +1,18 @@
-{# Shared client-side search field. Attach data-filter-list="<group>" to each container it filters. #}
-{% macro search_field(group, label, placeholder, noun, noun_one="") -%}
-<div class="search-field" data-search-for="{{ group }}" data-search-noun="{{ noun }}"{% if noun_one %} data-search-noun-one="{{ noun_one }}"{% endif %}>
+{# Shared search field matching the dashboard's top bar search. Attach data-filter-list="<group>" to each container it filters. #}
+{% macro search_control(input_id, placeholder, value="", name="", input_attrs="", clear_attr="data-search-clear", maxlength=0) -%}
+<div class="search-control">
+  <img class="search-icon" src="{{ static_url('search.svg') }}" alt="" width="16" height="16" aria-hidden="true">
+  <input id="{{ input_id }}" type="search"{% if name %} name="{{ name }}"{% endif %} value="{{ value }}"{% if maxlength %} maxlength="{{ maxlength }}"{% endif %} placeholder="{{ placeholder }}" autocomplete="off" spellcheck="false"{% if input_attrs %} {{ input_attrs|safe }}{% endif %}>
+  <button type="button" class="search-clear" aria-label="Clear search" {{ clear_attr }}{% if not value %} hidden{% endif %}>
+    <img src="{{ static_url('clear.svg') }}" alt="" width="14" height="14" aria-hidden="true">
+  </button>
+</div>
+{%- endmacro %}
+
+{% macro search_field(group, label, placeholder, noun, noun_one="", empty_noun="") -%}
+<div class="search-field" data-search-for="{{ group }}" data-search-noun="{{ noun }}"{% if noun_one %} data-search-noun-one="{{ noun_one }}"{% endif %}{% if empty_noun %} data-search-empty-noun="{{ empty_noun }}"{% endif %}>
   <label class="sr-only" for="search-{{ group }}">{{ label }}</label>
-  <input id="search-{{ group }}" type="search" placeholder="{{ placeholder }}" autocomplete="off" spellcheck="false" data-search-input>
+  {{ search_control("search-" ~ group, placeholder, input_attrs="data-search-input") }}
   <span class="muted small search-count" role="status" aria-live="polite" data-search-count></span>
 </div>
 {%- endmacro %}

@@ -2,8 +2,8 @@
 {% from "partials/search_field.html" import search_field %}
 {% block title %}Tracking requests{% endblock %}
 {% block head %}
-<link rel="stylesheet" href="/static/tracking.css">
-<script src="/static/tracking.js" defer></script>
+<link rel="stylesheet" href="{{ static_url('tracking.css') }}">
+<script src="{{ static_url('tracking.js') }}" defer></script>
 {% endblock %}
 {% block content %}
 <div class="page-head">
@@ -53,7 +53,7 @@
   </div>
 </form>
 {% endif %}
-<div class="card table-scroll">
+<div class="card table-scroll" data-filter-card>
   <table id="tracking-table" class="table tracking-table" data-sortable aria-label="Tracking requests" data-filter-list="tracking">
     <thead>
       <tr>

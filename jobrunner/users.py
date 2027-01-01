@@ -43,16 +43,17 @@ from .ui_session import SCOPE_UI, SCOPE_WORKSPACE
 
 log = logging.getLogger(__name__)
 
-# Lowest first. The DB stores only the first four; the admin is the user set in .env.
-ROLES = ("viewer", "reader", "writer", "contributor", "admin")
-DB_ROLES = ("viewer", "reader", "writer", "contributor")
+# Lowest first. The DB stores all except admin; the admin is the user set in .env.
+ROLES = ("viewer", "reader", "reader_plus", "writer", "contributor", "admin")
+DB_ROLES = ("viewer", "reader", "reader_plus", "writer", "contributor")
 TOKEN_ROLES = ("reader", "writer", "contributor")
-REQUESTABLE_ROLES = ("reader", "writer", "contributor")
+REQUESTABLE_ROLES = DB_ROLES[1:]
 ROLE_LABELS = {
-    "viewer": "Viewer", "reader": "Reader", "writer": "Writer", "contributor": "Contributor", "admin": "Admin",
+    "viewer": "Viewer", "reader": "Reader", "reader_plus": "Reader+",
+    "writer": "Writer", "contributor": "Contributor", "admin": "Admin",
 }
 # Listed one by one, not "writer and above": a role added later sees nothing of the US until it is put here.
-US_ROLES = frozenset({"writer", "contributor", "admin"})
+US_ROLES = frozenset({"reader_plus", "writer", "contributor", "admin"})
 SESSION_MAX_AGE_S = 7 * 24 * 3600
 _VALID_SCOPES = (SCOPE_WORKSPACE, SCOPE_UI)
 
@@ -61,7 +62,7 @@ REASON_MAX_LEN = 500
 _EMAIL_RE = re.compile(r"[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+")
 
 USERNAME_TAKEN_MSG = "That username is taken."
-BAD_ROLE_MSG = "Pick viewer, reader, writer or contributor."
+BAD_ROLE_MSG = "Pick Viewer, Reader, Reader+, Writer or Contributor."
 BAD_TOKEN_ROLE_MSG = "Pick reader, writer or contributor."
 WRONG_CURRENT_MSG = "Your current password is wrong."
 ENV_PASSWORD_MSG = "Your password is set in deploy/casaos/.env."

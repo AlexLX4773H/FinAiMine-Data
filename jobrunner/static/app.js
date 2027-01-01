@@ -97,6 +97,7 @@
   }
 
   // Shared client-side search filter: any [data-search-for="<group>"] filters all [data-filter-list="<group>"].
+  var MIN_QUERY_LEN = 2;
   var filterSnapshots = {};
   var filterActive = {};
 
@@ -226,27 +227,70 @@
     }
   }
 
+  function cardForList(list) {
+    if (list.hasAttribute && list.hasAttribute("data-filter-card")) return list;
+    return list.closest ? list.closest("[data-filter-card]") : null;
+  }
+
+  function addCardCount(entries, card, visibleCount) {
+    if (!card) return;
+    for (var i = 0; i < entries.length; i++) {
+      if (entries[i].card === card) {
+        entries[i].visible += visibleCount;
+        return;
+      }
+    }
+    entries.push({ card: card, visible: visibleCount });
+  }
+
+  function ensureEmptyEl(group, lists, cardEntries) {
+    var existing = document.querySelector('[data-filter-empty-for="' + group + '"]');
+    if (existing) return existing;
+    if (!lists.length) return null;
+    var anchor = cardEntries.length ? cardEntries[0].card : lists[0];
+    if (!anchor || !anchor.parentNode) return null;
+    var p = document.createElement("p");
+    p.className = "muted filter-empty";
+    p.setAttribute("data-filter-empty-for", group);
+    p.hidden = true;
+    anchor.parentNode.insertBefore(p, anchor);
+    return p;
+  }
+
   function applyFilterWidget(widget) {
     var group = widget.getAttribute("data-search-for");
     var input = widget.querySelector("[data-search-input]");
     var countEl = widget.querySelector("[data-search-count]");
+    var clearBtn = widget.querySelector("[data-search-clear]");
     if (!group || !input) return;
+    if (clearBtn) clearBtn.hidden = input.value.length === 0;
     var raw = (input.value || "").trim();
-    var terms = raw ? raw.toLowerCase().split(/\s+/) : [];
+    var isQueryActive = raw.length >= MIN_QUERY_LEN;
+    var terms = isQueryActive ? raw.toLowerCase().split(/\s+/) : [];
     var lists = document.querySelectorAll('[data-filter-list="' + group + '"]');
-    if (!terms.length) {
+    var cardEntries = [];
+    for (var c = 0; c < lists.length; c++) {
+      addCardCount(cardEntries, cardForList(lists[c]), 0);
+    }
+    var emptyEl = ensureEmptyEl(group, lists, cardEntries);
+    if (!isQueryActive) {
       for (var i = 0; i < lists.length; i++) {
         var items = lists[i].querySelectorAll("[data-filter-item]");
         for (var j = 0; j < items.length; j++) setItemVisible(items[j], true);
         var folders = lists[i].querySelectorAll("[data-filter-folder]");
         for (var k = 0; k < folders.length; k++) folders[k].hidden = false;
       }
+      for (var u = 0; u < cardEntries.length; u++) cardEntries[u].card.hidden = false;
       if (filterActive[group]) {
         restoreFolderSnapshot(lists, filterSnapshots[group]);
         filterActive[group] = false;
         delete filterSnapshots[group];
       }
       if (countEl) countEl.textContent = "";
+      if (emptyEl) {
+        emptyEl.hidden = true;
+        emptyEl.textContent = "";
+      }
       document.dispatchEvent(new CustomEvent("filterchange", { detail: { group: group, query: "" } }));
       return;
     }
@@ -258,10 +302,13 @@
     var visible = 0;
     for (var l = 0; l < lists.length; l++) {
       var list = lists[l];
+      var listVisible = 0;
       if (list.matches && list.matches("[data-filter-folder]")) {
         var selfRes = filterFolder(list, terms, "");
         total += selfRes.total;
         visible += selfRes.visible;
+        listVisible += selfRes.visible;
+        addCardCount(cardEntries, cardForList(list), listVisible);
         continue;
       }
       var topFolders = directChildrenByAttr(list, "[data-filter-folder]", null);
@@ -269,23 +316,37 @@
         var res = filterFolder(topFolders[tf], terms, "");
         total += res.total;
         visible += res.visible;
+        listVisible += res.visible;
       }
       var topItems = directChildrenByAttr(list, "[data-filter-item]", null);
       for (var ti = 0; ti < topItems.length; ti++) {
         var row = topItems[ti];
         total++;
-        var ok = wordsMatch(itemSearchText(row), terms);
+        var ok = wordsMatch(itemSearchText(row), terms) || isKept(row);
         setItemVisible(row, ok);
-        if (ok) visible++;
+        if (ok) {
+          visible++;
+          listVisible++;
+        }
       }
+      addCardCount(cardEntries, cardForList(list), listVisible);
     }
+    for (var ce = 0; ce < cardEntries.length; ce++) {
+      cardEntries[ce].card.hidden = cardEntries[ce].visible === 0;
+    }
+    var noun = widget.getAttribute("data-search-noun") || "items";
+    var nounOne = widget.getAttribute("data-search-noun-one") || noun;
     if (countEl) {
+      countEl.textContent = visible + " of " + total + " " + (total === 1 ? nounOne : noun);
+    }
+    if (emptyEl) {
       if (visible === 0) {
-        countEl.textContent = "Nothing matches \u201c" + raw + "\u201d.";
+        var emptyNoun = widget.getAttribute("data-search-empty-noun") || noun;
+        emptyEl.textContent = "No " + emptyNoun + " match \u201c" + raw + "\u201d.";
+        emptyEl.hidden = false;
       } else {
-        var noun = widget.getAttribute("data-search-noun") || "items";
-        var nounOne = widget.getAttribute("data-search-noun-one") || noun;
-        countEl.textContent = visible + " of " + total + " " + (total === 1 ? nounOne : noun);
+        emptyEl.hidden = true;
+        emptyEl.textContent = "";
       }
     }
     document.dispatchEvent(new CustomEvent("filterchange", { detail: { group: group, query: raw } }));
@@ -321,6 +382,7 @@
     for (var i = 0; i < widgets.length; i++) {
       (function (widget) {
         var input = widget.querySelector("[data-search-input]");
+        var clearBtn = widget.querySelector("[data-search-clear]");
         if (!input || input.hasAttribute("data-search-ready")) return;
         input.setAttribute("data-search-ready", "1");
         input.addEventListener("input", function () { applyFilterWidget(widget); });
@@ -331,9 +393,124 @@
             applyFilterWidget(widget);
           }
         });
-        if ((input.value || "").trim()) applyFilterWidget(widget);
+        if (clearBtn) {
+          clearBtn.addEventListener("click", function () {
+            input.value = "";
+            applyFilterWidget(widget);
+            input.focus();
+          });
+          clearBtn.hidden = input.value.length === 0;
+        }
+        if ((input.value || "").trim().length >= MIN_QUERY_LEN) applyFilterWidget(widget);
       })(widgets[i]);
     }
+  }
+
+  // Server-side search on Runs: submits 300 ms after typing stops (from 2 chars, or when cleared), keeping focus and caret.
+  var runsSearchSeq = 0;
+  var runsPendingMeta = null;
+  var runsPendingXhr = null;
+
+  function buildRunsUrl(form, effectiveQuery) {
+    var params = new URLSearchParams();
+    var jobSel = form.querySelector('select[name="job"]');
+    var statusSel = form.querySelector('select[name="status"]');
+    if (jobSel && jobSel.value) params.set("job", jobSel.value);
+    if (statusSel && statusSel.value) params.set("status", statusSel.value);
+    if (effectiveQuery) params.set("q", effectiveQuery);
+    var qs = params.toString();
+    return (form.getAttribute("action") || "/runs") + (qs ? "?" + qs : "");
+  }
+
+  function initRunsSearch() {
+    var form = document.querySelector("[data-runs-search-form]");
+    if (!form) return;
+    var input = form.querySelector("[data-runs-search-input]");
+    var clearBtn = form.querySelector("[data-runs-search-clear]");
+    if (!input || input.hasAttribute("data-runs-search-ready")) return;
+    input.setAttribute("data-runs-search-ready", "1");
+
+    var timer = null;
+    var lastSubmitted = (input.value || "").trim();
+
+    function syncClear() {
+      if (clearBtn) clearBtn.hidden = input.value.length === 0;
+    }
+
+    function submitQuery(effectiveQuery) {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (effectiveQuery === lastSubmitted) return;
+      var url = buildRunsUrl(form, effectiveQuery);
+      var prevQuery = lastSubmitted;
+      lastSubmitted = effectiveQuery;
+      if (!window.htmx) {
+        window.location.assign(url);
+        return;
+      }
+      if (runsPendingXhr) {
+        var stale = runsPendingXhr;
+        runsPendingXhr = null;
+        try { stale.abort(); } catch (e) { /* already finished */ }
+      }
+      var seq = ++runsSearchSeq;
+      runsPendingMeta = {
+        seq: seq,
+        url: url,
+        prevQuery: prevQuery,
+        onFail: function () {
+          if (seq === runsSearchSeq) lastSubmitted = prevQuery;
+        }
+      };
+      window.htmx.ajax("GET", url, {
+        target: "#runs-list",
+        select: "#runs-list",
+        selectOOB: "#runs-status,#runs-refresh",
+        swap: "outerHTML"
+      });
+      runsPendingMeta = null;
+    }
+
+    function schedule() {
+      syncClear();
+      if (timer) clearTimeout(timer);
+      var raw = (input.value || "").trim();
+      var effective = raw.length >= MIN_QUERY_LEN ? raw : "";
+      if (effective === lastSubmitted) return;
+      timer = setTimeout(function () {
+        timer = null;
+        submitQuery(effective);
+      }, 300);
+    }
+
+    function clearNow() {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      input.value = "";
+      syncClear();
+      submitQuery("");
+      input.focus();
+    }
+
+    input.addEventListener("input", schedule);
+    input.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && input.value !== "") {
+        event.preventDefault();
+        clearNow();
+      }
+    });
+    if (clearBtn) clearBtn.addEventListener("click", clearNow);
+    form.addEventListener("submit", function () {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    });
+    syncClear();
   }
 
   var pendingFocusId = null;
@@ -741,6 +918,13 @@
   }, true);
 
   document.body.addEventListener("htmx:beforeRequest", function (event) {
+    var xhr = event.detail && event.detail.xhr;
+    if (xhr && runsPendingMeta) {
+      xhr._runsSearchMeta = runsPendingMeta;
+      runsPendingXhr = xhr;
+      runsPendingMeta = null;
+      return;
+    }
     var btn = event.detail && event.detail.elt;
     if (!btn || !btn.classList || !btn.classList.contains("table-panel-btn")) return;
     var panel = panelForButton(btn);
@@ -749,14 +933,21 @@
     state.seq++;
     abortPendingPanel(state);
     var seq = state.seq;
-    event.detail.xhr._panelId = panel.id;
-    event.detail.xhr._panelBtn = btn;
-    event.detail.xhr._panelReqSeq = seq;
-    state.pending = { btn: btn, seq: seq, xhr: event.detail.xhr };
+    xhr._panelId = panel.id;
+    xhr._panelBtn = btn;
+    xhr._panelReqSeq = seq;
+    state.pending = { btn: btn, seq: seq, xhr: xhr };
   });
 
   document.body.addEventListener("htmx:beforeSwap", function (event) {
     var xhr = event.detail && event.detail.xhr;
+    if (xhr && xhr._runsSearchMeta) {
+      if (xhr._runsSearchMeta.seq !== runsSearchSeq) {
+        event.detail.shouldSwap = false;
+        event.preventDefault();
+      }
+      return;
+    }
     if (!xhr || !xhr._panelId) return;
     var state = getPanelState(xhr._panelId);
     if (xhr._panelReqSeq !== state.seq) {
@@ -767,6 +958,18 @@
 
   document.body.addEventListener("htmx:afterRequest", function (event) {
     var xhr = event.detail && event.detail.xhr;
+    if (xhr && xhr._runsSearchMeta) {
+      var meta = xhr._runsSearchMeta;
+      if (meta.seq === runsSearchSeq) {
+        runsPendingXhr = null;
+        if (event.detail.successful && xhr.status >= 200 && xhr.status < 300 && !event.detail.failed) {
+          window.history.replaceState(null, "", meta.url);
+        } else {
+          meta.onFail();
+        }
+      }
+      return;
+    }
     if (!xhr || !xhr._panelId) return;
     var state = getPanelState(xhr._panelId);
     if (xhr._panelReqSeq !== state.seq) return;
@@ -783,6 +986,7 @@
   initFolders(document);
   initSortables(document);
   initSearchFilters();
+  initRunsSearch();
   syncSqlClearButton();
   var log = document.querySelector("#log[data-stream]");
   if (log) startStream(log);

@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-Role = Literal["viewer", "reader", "writer", "contributor", "admin"]
+Role = Literal["viewer", "reader", "reader_plus", "writer", "contributor", "admin"]
 
 
 class _Contract(BaseModel):
@@ -120,7 +120,7 @@ class Me(_Contract):
 
 
 RequestStatus = Literal["pending", "approved", "rejected", "withdrawn", "cancelled"]
-RequestableRole = Literal["reader", "writer", "contributor"]
+RequestableRole = Literal["reader", "reader_plus", "writer", "contributor"]
 
 
 class AccessRequestOut(_Contract):
@@ -189,6 +189,7 @@ class Movers(_Contract):
 
 class MapEntry(_Contract):
     symbol: str
+    maps: list[str] | None = None
     name: str
     market_cap: float | None
     ret_1d_pct: float | None

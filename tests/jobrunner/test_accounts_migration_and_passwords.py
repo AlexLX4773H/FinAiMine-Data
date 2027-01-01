@@ -14,7 +14,54 @@ from jobrunner import db as db_module
 from jobrunner import passwords
 from jobrunner.auth import LoginRateLimiter, SignupRateLimiter
 from jobrunner.db import MIGRATIONS, SCHEMA, Db, UserRecord
+from jobrunner.portfolio_seal import PortfolioSealer
 from jobrunner.users import Users
+
+
+@pytest.mark.parametrize("foreign_keys_on", [False, True])
+def test_v13_preserves_accounts_requests_and_sealed_portfolios(tmp_path, monkeypatch, foreign_keys_on):
+    db = Db(tmp_path / "v12.db")
+    with monkeypatch.context() as patch:
+        patch.setattr(db_module, "MIGRATIONS", {n: sql for n, sql in MIGRATIONS.items() if n <= 12})
+        db.init()
+
+    def snapshot(conn):
+        return {table: conn.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
+                for table in ("users", "access_requests", "portfolios_sealed", "portfolio_meta", "sqlite_sequence")}
+
+    sealer = PortfolioSealer("s" * 40)
+    with sqlite3.connect(db.path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
+        conn.execute("PRAGMA foreign_keys = ON")
+        for i, role in enumerate(("viewer", "reader", "writer", "contributor"), 1):
+            conn.execute("INSERT INTO users VALUES (?, ?, 'hash', ?, ?, 't1', 't2', 't3', ?, ?, ?)",
+                         (role, role, role == "writer", i, f"{role}@example.com",
+                          "signup" if i == 1 else "admin", f"{i:032x}"))
+            owner = f"user:{i:032x}"
+            mac, sealed = sealer.seal(owner, role, "Sample", [])
+            conn.execute("INSERT INTO portfolios_sealed VALUES (?, ?, ?, 1, 't1', 't2', ?)",
+                         (role, owner, mac, sealed))
+        for status in ("approved", "rejected", "withdrawn", "cancelled", "pending"):
+            conn.execute("INSERT INTO access_requests VALUES (NULL, 'reader', 'reader', 'writer', 'jobs', ?, 't')",
+                         (status,))
+        # Deleting the latest request must not make its id available again.
+        conn.execute("UPDATE sqlite_sequence SET seq=20 WHERE name='access_requests'")
+        before = snapshot(conn)
+        if foreign_keys_on:
+            conn.executescript("BEGIN IMMEDIATE;\n" + MIGRATIONS[13] + "PRAGMA user_version = 13; COMMIT;")
+
+    db.init()
+    with sqlite3.connect(db.path) as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert snapshot(conn) == before
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+        assert {r[1] for r in conn.execute("PRAGMA index_list(access_requests)")} == {
+            "idx_access_requests_pending", "idx_access_requests_user_id"}
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO access_requests VALUES (NULL, 'reader', 'reader', 'reader_plus', '', 'pending', 't')")
+        conn.execute("DELETE FROM users WHERE username='reader'")
+        assert conn.execute("SELECT count(*) FROM access_requests").fetchone()[0] == 0
 
 
 def _legacy_scrypt(password: str, n: int = 16384, r: int = 8, p: int = 1, dklen: int = 64) -> str:
@@ -64,7 +111,7 @@ def test_v6_to_v7_preserves_four_scrypt_users_and_seeds_reservations(tmp_path):
     assert added == 1
 
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 12
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 13
         rows = conn.execute(
             "SELECT username, role, password_hash, disabled, session_epoch, created_at, updated_at, last_login_at, "
             "email, created_via FROM users ORDER BY username"

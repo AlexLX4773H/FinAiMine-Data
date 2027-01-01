@@ -223,6 +223,7 @@ def test_strict_host_classification_and_https_enforcement(tmp_path, fake_queue, 
 def test_surface_isolation_cors_paths_and_data_floor(tmp_path, fake_queue, fake_scheduler, fake_sql):
     app = _public_app(tmp_path, fake_queue, fake_scheduler, fake_sql)
     app.state.users.create("reader1", "reader", "reader-password-1")
+    app.state.users.create("reader_plus1", "reader_plus", "plus-password-1")
     app.state.users.create("writer1", "writer", "writer-password-1")
     app.state.users.create("contrib1", "contributor", "contrib-password-1")
     reader_tok = tokens.create(app.state.db, "bot-r", "reader")
@@ -290,6 +291,13 @@ def test_surface_isolation_cors_paths_and_data_floor(tmp_path, fake_queue, fake_
             rt = await data.get("/api/config", headers={"Authorization": f"Bearer {reader_tok}"})
             assert rt.status_code == 403 and rt.json()["detail"] == "Contributor or admin access is required."
             assert (await data.get("/api/config", headers={"Authorization": f"Bearer {contrib_tok}"})).status_code == 200
+
+            lp = await data.get("/login")
+            plus = await data.post("/login", headers={"Origin": DATA_ORIGIN}, follow_redirects=False,
+                                   data={"username": "reader_plus1", "password": "plus-password-1",
+                                         "csrf_token": _csrf(lp.text)})
+            assert plus.status_code == 403 and "Contributor or admin access is required." in plus.text
+            assert (await data.get("/api/whoami")).status_code == 401
 
             # Lower-role login refused with 403 Contributor or admin access is required, no session issued.
             lp = await data.get("/login")

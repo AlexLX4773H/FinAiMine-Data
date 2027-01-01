@@ -16,7 +16,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Mirror medallion tables into backup.* Delta tables")
     parser.add_argument(
         "--layer",
-        choices=("bronze", "silver", "gold", "all"),
+        choices=("bronze", "silver", "gold", "operations", "all"),
         default="all",
         help="Which medallion layer to back up",
     )

@@ -35,6 +35,8 @@ _LABEL_BY_TEXT: dict[str, Sentiment] = {label: label for label in LABELS}
 DAILY_DAYS = 14
 MOST_COVERED_LIMIT = 5
 DEFAULT_WINDOW_DAYS = 7
+# One packed buffer per version, with room for both countries and both sides of a swap.
+TEXT_BYTES = 32_000_000
 # Times outside this range are treated as unparseable: pandas can't sort them as nanoseconds, and before
 # 1945 India's offset is not +05:30. Real news is far inside it.
 _EARLIEST = pd.Timestamp("1970-01-01", tz="UTC")
@@ -97,7 +99,7 @@ def _article(url: str, when: pd.Timestamp, source: object, headline: object, con
 
 @dataclass(frozen=True)
 class ArticleIndex:
-    """The numbers and codes every news query needs, newest article first. No text is kept in memory.
+    """The numbers and codes every news query needs, newest article first.
 
     ``links`` pairs an article's position with a position in ``symbols``. ``urls`` is a temporary file.
     """
@@ -109,11 +111,16 @@ class ArticleIndex:
     links: np.ndarray
     urls: BinaryIO
     lock: threading.Lock
+    # Worker builds store display fields in the file instead of bare URLs. The newest
+    # records live in a contiguous prefix in RAM. Older pages need only small file reads.
+    recent: bytearray | None = None
 
     def page(self, positions: np.ndarray, symbol_of: dict[str, str]) -> list[Article]:
         """The articles at these positions, with their text, read from the version the index was built from."""
         if not len(positions):
             return []
+        if self.recent is not None:
+            return self._prepared_page(positions)
         urls = []
         with self.lock:
             for row in self.facts[positions]:
@@ -131,6 +138,28 @@ class ArticleIndex:
         first = valid.drop_duplicates("url").set_index("url", drop=False).loc[urls]
         return [_article(*r, tuple(sorted(symbols[r.url]))) for r in first[list(_FIELDS)].itertuples(index=False)]
 
+    def _prepared_page(self, positions: np.ndarray) -> list[Article]:
+        linked = {i: [] for i in positions}
+        for i, symbol in self.links[np.isin(self.links[:, 0], positions)]:
+            linked[i].append(self.symbols[symbol])
+        articles = []
+        for i in positions:
+            row = self.facts[i]
+            offset, length = int(row["offset"]), int(row["length"])
+            if offset < 0:  # negative offsets encode a position in the memory buffer
+                raw = self.recent[~offset:~offset + length]
+            else:
+                with self.lock:
+                    self.urls.seek(offset)
+                    raw = self.urls.read(length)
+            url, source, headline, excerpt, compound = json.loads(raw)
+            when = pd.Timestamp(-int(row["time"]), tz=self.tables.market.tz)
+            label = int(row["label"])
+            articles.append(Article(row["id"].decode(), when, when.isoformat(timespec="seconds"), when.date(),
+                                    source, headline, url, excerpt, tuple(sorted(linked[i])),
+                                    LABELS[label] if label < len(LABELS) else None, compound))
+        return articles
+
 
 def _valid(frame: pd.DataFrame, symbol_of: dict[str, str], market: Market) -> pd.DataFrame:
     """The tracked rows with a URL and a sane time, which is added as ``when``."""
@@ -142,32 +171,42 @@ def _valid(frame: pd.DataFrame, symbol_of: dict[str, str], market: Market) -> pd
     return frame[sane].assign(when=parsed[sane].dt.floor("s").dt.tz_convert(market.tz))
 
 
-def _metadata(tables: Warehouse, symbol_of: dict[str, str], sources: dict[str, int]) -> Iterator[tuple]:
-    """One row per valid table row for the sort, without its text. Fills ``sources`` with a code per source."""
+def _metadata(tables: Warehouse, symbol_of: dict[str, str], sources: dict[str, int],
+              text: BinaryIO | None) -> Iterator[tuple]:
+    """Keep the external sort narrow, even when preparing display text. Fills ``sources`` with a code per source."""
     market = tables.market
     projection = ("ticker", "url", market.news_time_column, "source", "sentiment_label")
+    if text is not None:
+        projection = _columns(market)
     labels = {label: i for i, label in enumerate(LABELS)}
     ranks = {t: i for i, t in enumerate(sorted(symbol_of))}
     for frame in tables.batches(NEWS_SOURCE, projection, required=_columns(market)):
         valid = _valid(frame, symbol_of, market)
         for r in valid.itertuples(index=False):
             source = _text(r.source)
+            offset = length = 0
+            if text is not None:
+                raw = json.dumps((r.url, source, " ".join(html.unescape(_text(r.headline)).split()),
+                                  snippet(_text(r.content)), round_value(r.sentiment_compound)),
+                                 ensure_ascii=False, separators=(",", ":")).encode()
+                offset, length = text.tell(), text.write(raw)
             yield (r.url, ranks[r.ticker], r.when.value, r.when.date().toordinal(),
-                   sources.setdefault(source, len(sources)), labels.get(_label(r.sentiment_label), 3))
+                   sources.setdefault(source, len(sources)), labels.get(_label(r.sentiment_label), 3), offset, length)
 
 
-def _build_articles(tables: Warehouse, symbol_of: dict[str, str]) -> ArticleIndex:
+def _build_articles(tables: Warehouse, symbol_of: dict[str, str], prepare: bool) -> ArticleIndex:
     # External sort groups exact URLs across fragments. Only the URL lookup file
     # survives the build, closed automatically with the last reference to this version.
     symbols = tuple(sorted(set(symbol_of.values())))
     by_rank = [symbols.index(symbol_of[t]) for t in sorted(symbol_of)]
     sources = {}
-    urls = tempfile.TemporaryFile()
+    urls = tempfile.TemporaryFile(buffering=256 * 1024)
     dtype = [("time", "i8"), ("id", "S40"), ("day", "i4"), ("source", "i4"),
              ("label", "u1"), ("offset", "i8"), ("length", "i8")]
     with closing(sqlite3.connect("")) as db:
-        db.execute("CREATE TABLE articles(url, ticker, time, day, source, label)")
-        db.executemany("INSERT INTO articles VALUES(?,?,?,?,?,?)", _metadata(tables, symbol_of, sources))
+        db.execute("CREATE TABLE articles(url, ticker, time, day, source, label, offset, length)")
+        db.executemany("INSERT INTO articles VALUES(?,?,?,?,?,?,?,?)",
+                       _metadata(tables, symbol_of, sources, urls if prepare else None))
         n = db.execute("SELECT count(*) FROM articles").fetchone()[0]
         links = np.empty((n, 2), dtype=np.int32)
         rows = db.execute("SELECT * FROM articles ORDER BY url, ticker, rowid")
@@ -182,9 +221,10 @@ def _build_articles(tables: Warehouse, symbol_of: dict[str, str]) -> ArticleInde
                     links[used] = i, symbol
                     used += 1
                 raw = url.encode()
-                offset = urls.tell()
-                urls.write(raw)
-                yield (-first[2], hashlib.sha1(raw).hexdigest(), *first[3:], offset, len(raw))
+                offset, length = first[6:]
+                if not prepare:
+                    offset, length = urls.tell(), urls.write(raw)
+                yield (-first[2], hashlib.sha1(raw).hexdigest(), *first[3:6], offset, length)
 
         used = 0
         facts = np.fromiter(grouped(), dtype=dtype)
@@ -193,17 +233,32 @@ def _build_articles(tables: Warehouse, symbol_of: dict[str, str]) -> ArticleInde
     inverse[order] = np.arange(len(order))
     links = links[:used]
     links[:, 0] = inverse[links[:, 0]]
-    return ArticleIndex(tables, symbols, sources, facts[order], links, urls, threading.Lock())
+    facts = facts[order]
+    recent = None
+    if prepare:
+        recent = bytearray()
+        # Choose by time, read in file order so a cold start does not seek
+        # randomly for every article. The complement distinguishes RAM offsets.
+        ends = np.cumsum(facts["length"])
+        newest = facts[:ends.searchsorted(TEXT_BYTES, side="right")]
+        for pos in np.argsort(newest["offset"]):
+            row = newest[pos]
+            offset = int(row["offset"])
+            if urls.tell() != offset:
+                urls.seek(offset)
+            row["offset"] = ~len(recent)
+            recent.extend(urls.read(int(row["length"])))
+    return ArticleIndex(tables, symbols, sources, facts, links, urls, threading.Lock(), recent)
 
 
-def load_articles(wh: Warehouse, uni: Universe) -> ArticleIndex:
+def load_articles(wh: Warehouse, uni: Universe, *, prepare: bool = False) -> ArticleIndex:
     symbol_of = {stock.ticker: stock.symbol for stock in uni.stocks}
     keys = (NEWS_SOURCE,)
     tables = wh.pin(keys)
     token = tables.versions(keys), tuple(sorted(symbol_of.items()))
 
     def build():
-        articles = _build_articles(tables, symbol_of)
+        articles = _build_articles(tables, symbol_of, prepare)
         release_build_memory()
         return articles
 

@@ -25,8 +25,8 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-from config.markets import IN
-from jobrunner import tokens
+from config.markets import IN, US
+from jobrunner import page_data, tokens
 from jobrunner.config import Settings, load_settings
 from jobrunner.db import Db
 from jobrunner.main import create_app
@@ -573,11 +573,22 @@ def test_state_contract_edge_cases(api_client, platform_app):
 # ---- market overview, stocks, history, index -------------------------------------------
 
 
+def test_market_membership(api_client, wh_root):
+    write_deltalake(str(wh_root / TABLES["operations_stocks"]), pa.table({
+        "ticker": ["RELIANCE.NS", "TCS.NS", "INFY.NS"], "indexes": [["nifty50"], [], None],
+    }))
+    rows = api_client.get("/api/market/overview").json()["map"]
+    assert {row["symbol"]: row["maps"] for row in rows} == {
+        "RELIANCE": ["nifty50"], "TCS": [], "INFY": None, "HDFCBANK": None,
+    }
+
+
 def test_market_overview_contract(api_client):
     body = api_client.get("/api/market/overview").json()
     assert set(body) == {"as_of", "source", "nifty", "breadth", "movers", "map", "sentiment", "model"}
     assert body["as_of"] == "2026-12-09"
     assert body["source"] == stock_rows.STOCK_SOURCE
+    assert all(row["maps"] is None for row in body["map"])
     assert body["breadth"] == {"up": 1, "down": 0, "unchanged": 1, "missing": 2, "delivery_spikes": 1}
     assert body["nifty"]["close"] == 20100.0
     assert body["nifty"]["change"] == 100.0
@@ -901,6 +912,11 @@ def test_news_random_page_walks(tmp_path, monkeypatch):
     write_deltalake(path, pa.Table.from_pylist(rows), partition_by=["ticker"])  # as the ETL writes it
     wh = Warehouse(tmp_path)
     articles = _reference_articles(wh.table("silver_news"), {t: t for t in "ABC"})
+    prepared = Warehouse(tmp_path)
+    monkeypatch.setattr(news, "TEXT_BYTES", 250)
+    index = news.load_articles(prepared, uni, prepare=True)
+    assert 0 < len(index.recent) <= 250
+    assert min(index.facts["offset"]) < 0 <= max(index.facts["offset"])
     reads = []
     original = Warehouse.rows
 
@@ -919,6 +935,7 @@ def test_news_random_page_walks(tmp_path, monkeypatch):
             reads.clear()
             expected = _reference_news(articles, **params)
             assert news.query_news(wh, uni, **params) == expected
+            assert news.query_news(prepared, uni, **params).model_dump_json() == expected.model_dump_json()
             tickers = sorted({s for a in expected.items for s in a.symbols})  # only their folders are opened
             assert reads == ([[("ticker", "in", tickers), ("url", "in", [a.url for a in expected.items])]] if tickers else [])
             pages += 1
@@ -950,3 +967,105 @@ def test_news_page_uses_the_index_version(tmp_path, monkeypatch):
     assert news.query_news(wh, uni, **params).items[0].headline == "old"
     monkeypatch.setattr(Warehouse, "rows", original)
     assert news.query_news(wh, uni, **params).items[0].headline == "new"
+
+
+def test_page_wait_is_country_specific_and_does_not_block_me(api_client, monkeypatch):
+    state = api_client.app.state
+    worker = state.page_data_worker
+    blocked, resume = threading.Event(), threading.Event()
+    original = page_data.prepare
+
+    def prepare(wh, *args, **kwargs):
+        if wh.market != IN:
+            blocked.set()
+            assert resume.wait(10)
+        original(wh, *args, **kwargs)
+
+    monkeypatch.setattr(page_data, "prepare", prepare)
+    monkeypatch.setattr(page_data, "WAIT_S", 0.01)
+    worker.start()
+    try:
+        assert blocked.wait(10)
+        for url in ("/api/news?market=us", "/api/index/sp500/history"):
+            response = api_client.get(url)
+            assert response.status_code == 503
+            assert response.headers["retry-after"] == "5"
+            assert response.json() == {"detail": "United States data is loading.", "code": "data_loading"}
+        assert not state.us_warehouse._memos
+        for url in ("/api/me", "/api/news", "/api/stocks"):
+            assert api_client.get(url).status_code == 200
+    finally:
+        resume.set()
+        worker.stop()
+
+
+def test_prepared_news_walk_never_reopens_delta(api_client, monkeypatch):
+    state = api_client.app.state
+    expected = api_client.get("/api/news?limit=1").json()
+    state.warehouse = Warehouse(state.warehouse.root)
+    worker = state.page_data_worker
+    worker.start()
+    try:
+        worker.ready[IN].result(timeout=10)
+        monkeypatch.setattr(Warehouse, "rows", lambda *a: pytest.fail("page read Delta"))
+        assert api_client.get("/api/news?limit=1").json() == expected
+        assert expected["next_cursor"]
+        assert api_client.get("/api/news", params={"cursor": expected["next_cursor"]}).json()["items"]
+    finally:
+        worker.stop()
+
+
+def test_india_only_pages_wait_after_the_market_check(api_client, monkeypatch):
+    worker = api_client.app.state.page_data_worker
+    blocked, resume = threading.Event(), threading.Event()
+
+    def prepare(*args, **kwargs):
+        blocked.set()
+        assert resume.wait(10)
+
+    monkeypatch.setattr(page_data, "prepare", prepare)
+    monkeypatch.setattr(page_data, "WAIT_S", 0.01)
+    worker.start()
+    try:
+        assert blocked.wait(10)
+        assert api_client.get("/api/funds?market=us").status_code == 404
+        for url in ("/api/funds", "/api/index/nifty50/history", "/api/funds/calculator/search?q=ab"):
+            r = api_client.get(url)
+            assert r.status_code == 503
+            assert r.json() == {"detail": "India data is loading.", "code": "data_loading"}
+    finally:
+        resume.set()
+        worker.stop()
+
+
+def test_prepared_us_news_matches_delta_through_a_swap(tmp_path, monkeypatch):
+    uni = Universe([UniverseStock(t, t, t) for t in ("A", "B")], [])
+    path = tmp_path / (US.db_prefix + TABLES["silver_news"])
+    data = pa.table(dict(ticker=["B", "A", "A", "B"], headline=["ignored", "first &amp; only", "second", "third"],
+                         source=["other", "paper", "wire", "paper"], url=["u", "u", "v", "w"],
+                         published_at_local=["2026-11-03", "2026-11-01T01:05:00-05:00",
+                                             "2026-11-01T01:05:00-04:00", "2026-10-31"],
+                         content=["x", "word " * 100, None, "<i>good</i>"],
+                         sentiment_label=["neutral", "bullish", "bearish", None],
+                         sentiment_compound=[0.1, 0.3712345, -0.7, None]))
+    write_deltalake(path, data, partition_by=["ticker"])
+    cold = Warehouse(tmp_path, US)
+    prepared = Warehouse(tmp_path, US)
+    monkeypatch.setattr(news, "TEXT_BYTES", 10)  # force the file-backed path
+    old = news.load_articles(prepared, uni, prepare=True)
+    for filters in ({}, {"symbols": ["B"]}, {"source": "paper"}, {"sentiment": "bearish"},
+                    {"start": date(2026, 11, 1), "end": date(2026, 11, 1)}):
+        params = dict(symbols=[], sentiment=None, source=None, start=None, end=None,
+                      cursor=None, limit=1, today=date(2026, 11, 3))
+        params.update(filters)
+        while True:
+            expected = news.query_news(cold, uni, **params)
+            assert news.query_news(prepared, uni, **params).model_dump_json() == expected.model_dump_json()
+            if not expected.next_cursor:
+                break
+            params["cursor"] = expected.next_cursor
+    write_deltalake(path, data.slice(2), mode="overwrite", partition_by=["ticker"])
+    successor = prepared.successor()
+    assert len(news.load_articles(successor, uni, prepare=True).facts) == 2
+    assert news.load_articles(prepared, uni) is old
+    assert old.page(old.facts["time"].argsort()[:1], {})[0].headline == "first & only"

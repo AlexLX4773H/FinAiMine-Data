@@ -40,7 +40,7 @@ class _FakeSpark:
 
 
 def test_medallion_ddls_cover_every_table_in_table_paths():
-    covered = [s.key for layer in ("bronze", "silver", "gold") for s in medallion_ddls(layer)]
+    covered = [s.key for layer in ("bronze", "silver", "gold", "operations") for s in medallion_ddls(layer)]
     assert len(covered) == len(set(covered)) == len(TABLE_PATHS)
     assert set(covered) == set(TABLE_PATHS)
     assert set(BACKUP_TABLE_PATHS) == {f"backup_{k}" for k in TABLE_PATHS}
@@ -156,12 +156,15 @@ def test_recreate_backup_restore_isolation(load_settings, monkeypatch, country, 
                           ("gold", create_gold_tables)):
         created = create(backup_before=True, restore_after=True)
         assert created == [prefix + key.replace("_", ".", 1) for key in cfg.TABLE_PATHS if key.startswith(layer + "_")]
+    backup_medallion_tables("operations")
+    restore_medallion_tables("operations")
     sql = "\n".join(spark.calls)
+    assert "tracking_requests" not in sql
     assert set(re.findall(r"CREATE DATABASE IF NOT EXISTS (\w+)", sql)) == {
-        prefix + layer for layer in ("bronze", "silver", "gold", "backup")
+        prefix + layer for layer in ("bronze", "silver", "gold", "operations", "backup")
     }
     databases = re.findall(r"(?:TABLE |EXISTS |FROM |OVERWRITE )(\w+)\.", sql)
-    assert set(databases) == {prefix + layer for layer in ("bronze", "silver", "gold", "backup")}
+    assert set(databases) == {prefix + layer for layer in ("bronze", "silver", "gold", "operations", "backup")}
     for key in cfg.TABLE_PATHS:
         name = prefix + key.replace("_", ".", 1)
         backup = prefix + "backup." + key

@@ -200,3 +200,12 @@ def test_streamed_batches_restore_partition_columns_and_row_order(tmp_path):
     expected = wh.table(key)
     actual = pd.concat(wh.batches(key, ("ticker", "missing", "url")), ignore_index=True)
     assert actual.to_dict("records") == expected.to_dict("records")
+
+
+def test_news_combines_small_partitions_in_scan_order(tmp_path):
+    data = pa.table({"ticker": ["A", "B", "C", "A"], "url": ["1", "2", "3", "4"]})
+    write_deltalake(tmp_path / TABLES["silver_news"], data, partition_by=["ticker"])
+    wh = Warehouse(tmp_path)
+    batches = list(wh.batches("silver_news", ("ticker", "url")))
+    assert len(batches) == 1
+    assert batches[0].to_dict("records") == wh.table("silver_news").to_dict("records")

@@ -197,6 +197,10 @@ def build_market_overview(
     ranked = ranked_by_news(news_counts(days, t, uni))
     by_symbol = {r.symbol: r for r in rows}
     returns_by_ticker = map_returns_for(wh, t, [r.ticker for r in rows])
+    maps = wh.derived(
+        ("operations_stocks",), "map_membership",
+        lambda stocks: {row.ticker: list(row.indexes) for row in stocks.itertuples() if row.indexes is not None},
+    )
     return MarketOverview(
         as_of=t.as_of,
         source=stock_source(include_predictions),
@@ -210,6 +214,7 @@ def build_market_overview(
         ),
         map=[
             MapEntry(
+                maps=maps.get(r.ticker),
                 symbol=r.symbol,
                 name=r.name,
                 market_cap=r.market_cap,

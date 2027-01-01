@@ -10,6 +10,7 @@
   {{ search_field("pipelines", "Search pipelines", "Pipeline or step name", "pipelines", "pipeline") }}
 </div>
 {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
+<section data-filter-card>
 <div class="section-head">
   <h2 class="section-title">Your pipelines</h2>
   {% if can('contributor') %}<a class="btn btn-primary btn-sm" href="/pipelines/new">+ New pipeline</a>{% endif %}
@@ -46,6 +47,8 @@
   </table>
   </div>
 </div>
+</section>
+<section data-filter-card>
 <h2 class="section-title">Built-in</h2>
 <div class="card">
   <div class="table-scroll">
@@ -54,4 +57,5 @@
   </table>
   </div>
 </div>
+</section>
 {% endblock %}

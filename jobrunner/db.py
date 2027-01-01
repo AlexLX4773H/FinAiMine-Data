@@ -334,8 +334,54 @@ UPDATE query_history SET uses_us = 1 WHERE names_us(sql) OR names_us(error);
 CREATE INDEX idx_runs_queued ON runs(parent_run_id, queued_at DESC, id DESC);
 """
 
+# v13: detach requests before dropping users so ON DELETE CASCADE cannot erase the history.
+# Preserve the AUTOINCREMENT high-water mark even if the newest request's account was deleted.
+_V13 = """
+CREATE TEMP TABLE requests_v12 AS SELECT * FROM access_requests;
+CREATE TEMP TABLE request_sequence AS SELECT * FROM sqlite_sequence WHERE name = 'access_requests';
+DROP TABLE access_requests;
+CREATE TABLE users_v13 (
+  username      TEXT PRIMARY KEY,
+  role          TEXT NOT NULL CHECK (role IN ('viewer','reader','reader_plus','writer','contributor')),
+  password_hash TEXT NOT NULL,
+  disabled      INTEGER NOT NULL DEFAULT 0,
+  session_epoch INTEGER NOT NULL,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  last_login_at TEXT,
+  email         TEXT,
+  created_via   TEXT NOT NULL DEFAULT 'admin' CHECK (created_via IN ('admin','signup')),
+  account_id    TEXT NOT NULL UNIQUE
+);
+INSERT INTO users_v13 SELECT * FROM users;
+DROP TABLE users;
+ALTER TABLE users_v13 RENAME TO users;
+CREATE TABLE access_requests (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  username       TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+  from_role      TEXT NOT NULL CHECK (from_role IN ('viewer','reader','reader_plus','writer','contributor')),
+  requested_role TEXT NOT NULL CHECK (requested_role IN ('reader','reader_plus','writer','contributor')),
+  reason         TEXT NOT NULL DEFAULT '',
+  status         TEXT NOT NULL CHECK (status IN ('pending','approved','rejected','withdrawn','cancelled')),
+  created_at     TEXT NOT NULL,
+  CHECK (
+    (from_role = 'viewer' AND requested_role IN ('reader','reader_plus','writer','contributor'))
+    OR (from_role = 'reader' AND requested_role IN ('reader_plus','writer','contributor'))
+    OR (from_role = 'reader_plus' AND requested_role IN ('writer','contributor'))
+    OR (from_role = 'writer' AND requested_role = 'contributor')
+  )
+);
+CREATE UNIQUE INDEX idx_access_requests_pending ON access_requests(username) WHERE status = 'pending';
+CREATE INDEX idx_access_requests_user_id ON access_requests(username, id DESC);
+INSERT INTO access_requests SELECT * FROM requests_v12;
+DELETE FROM sqlite_sequence WHERE name = 'access_requests';
+INSERT INTO sqlite_sequence (name, seq) SELECT name, seq FROM request_sequence;
+DROP TABLE request_sequence;
+DROP TABLE requests_v12;
+"""
+
 MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8, 9: _V9,
-              10: _V10, 11: _V11, 12: _V12}
+              10: _V10, 11: _V11, 12: _V12, 13: _V13}
 SCHEMA_VERSION = max(MIGRATIONS)
 QUERY_HISTORY_KEEP = 500
 
@@ -345,7 +391,7 @@ _RUN_FIELDS = ("job_id", "params", "status", "trigger", "queued_at", "started_at
 _SCHEDULE_FIELDS = ("name", "job_id", "cron", "params", "enabled", "last_due_at")
 _USER_FIELDS = ("role", "password_hash", "disabled", "session_epoch", "updated_at", "last_login_at", "email")
 _COLUMNS = {"params": "params_json", "trigger": '"trigger"', "spec": "spec_json"}
-_ROLE_RANK = {"viewer": 0, "reader": 1, "writer": 2, "contributor": 3}
+_ROLE_RANK = {"viewer": 0, "reader": 1, "reader_plus": 2, "writer": 3, "contributor": 4}
 
 
 class UsernameTakenError(Exception):
@@ -440,7 +486,7 @@ class QueryRow:
 @dataclass
 class UserRecord:
     username: str
-    role: str  # viewer, reader, writer or contributor; the admin is the .env user and has no row
+    role: str  # viewer, reader, reader_plus, writer or contributor; the admin is the .env user and has no row
     password_hash: str
     disabled: bool
     session_epoch: int  # changing it ends every session of this user
@@ -1381,7 +1427,7 @@ class Db(TrackingStore):
             if user is None:
                 raise StaleAccountError()
             from_role = user["role"]
-            if requested_role not in ("reader", "writer", "contributor"):
+            if requested_role not in ("reader", "reader_plus", "writer", "contributor"):
                 raise InvalidRoleRequestError()
             if _ROLE_RANK[requested_role] <= _ROLE_RANK[from_role]:
                 raise InvalidRoleRequestError()
@@ -1434,7 +1480,7 @@ class Db(TrackingStore):
             ).fetchone()
             if user is None or user["disabled"] or user["role"] != req["from_role"] or not user["email"]:
                 raise StaleRequestError()
-            if req["requested_role"] not in ("reader", "writer", "contributor"):
+            if req["requested_role"] not in ("reader", "reader_plus", "writer", "contributor"):
                 raise StaleRequestError()
             if _ROLE_RANK[req["requested_role"]] <= _ROLE_RANK[user["role"]]:
                 raise StaleRequestError()

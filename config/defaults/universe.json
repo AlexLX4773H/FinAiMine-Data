@@ -64,6 +64,11 @@
       "name": "Britannia Industries"
     },
     {
+      "ticker": "BSE.NS",
+      "enabled": true,
+      "name": "BSE"
+    },
+    {
       "ticker": "CIPLA.NS",
       "enabled": true,
       "name": "Cipla"
@@ -84,6 +89,11 @@
       "logo_url": "https://thumb.wikimedia.org/wikipedia/en/thumb/d/d1/Eicher_Logo.svg/250px-Eicher_Logo.svg.png",
       "enabled": true,
       "name": "Eicher Motors"
+    },
+    {
+      "ticker": "ETERNAL.NS",
+      "enabled": true,
+      "name": "Eternal"
     },
     {
       "ticker": "GRASIM.NS",
@@ -126,6 +136,11 @@
       "name": "ICICI Bank"
     },
     {
+      "ticker": "INDIGO.NS",
+      "enabled": true,
+      "name": "InterGlobe Aviation"
+    },
+    {
       "ticker": "INDUSINDBK.NS",
       "logo_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/40/IndusInd_Bank_SVG_Logo.svg/250px-IndusInd_Bank_SVG_Logo.svg.png",
       "enabled": true,
@@ -140,6 +155,11 @@
       "ticker": "ITC.NS",
       "enabled": true,
       "name": "ITC"
+    },
+    {
+      "ticker": "JIOFIN.NS",
+      "enabled": true,
+      "name": "Jio Financial Services"
     },
     {
       "ticker": "JSWSTEEL.NS",
@@ -167,6 +187,11 @@
       "ticker": "MARUTI.NS",
       "enabled": true,
       "name": "Maruti Suzuki"
+    },
+    {
+      "ticker": "MAXHEALTH.NS",
+      "enabled": true,
+      "name": "Max Healthcare Institute"
     },
     {
       "ticker": "NESTLEIND.NS",

@@ -6,10 +6,10 @@
   <meta name="csrf-token" content="{{ csrf }}">
   <meta name="htmx-config" content='{"includeIndicatorStyles": false}'>
   <title>{% block title %}Jobs{% endblock %} · FinAiMine</title>
-  <link rel="icon" href="/static/logo.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/theme.css?v=compact-users">
-  <script src="/static/htmx.min.js" defer></script>
-  <script src="/static/app.js" defer></script>
+  <link rel="icon" href="{{ static_url('logo.svg') }}" type="image/svg+xml">
+  <link rel="stylesheet" href="{{ static_url('theme.css') }}">
+  <script src="{{ static_url('htmx.min.js') }}" defer></script>
+  <script src="{{ static_url('app.js') }}" defer></script>
   {% block head %}{% endblock %}
 </head>
 <body{% if logged_in %} data-workspace-user="{{ user.name }}"{% endif %} hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'>

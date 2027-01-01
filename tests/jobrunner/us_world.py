@@ -170,7 +170,7 @@ def world(tmp_path, monkeypatch, fake_queue, fake_scheduler, fake_sql):
                      intraday_live=live["IN"], us_intraday_live=live["US"])
     app.dependency_overrides[today_ist] = lambda: date(2026, 12, 9)
     app.dependency_overrides[today_new_york] = lambda: date(2026, 12, 8)
-    for role in ("viewer", "reader", "writer", "contributor"):
+    for role in ("viewer", "reader", "reader_plus", "writer", "contributor"):
         app.state.users.create(f"{role}1", role, PASSWORD)
     clients = {}
 

@@ -305,6 +305,29 @@ def test_profile_email_password_and_guards(tmp_path, fake_queue, fake_scheduler,
     assert res.status_code == 403 and res.json()["detail"] == "The admin account is managed outside the dashboard."
 
 
+@pytest.mark.parametrize("initial, higher", [("viewer", "writer"), ("reader", "contributor")])
+def test_reader_plus_request_and_promotion(tmp_path, fake_queue, fake_scheduler, fake_sql, initial, higher):
+    app = _make_app(tmp_path, fake_queue, fake_scheduler, fake_sql)
+    app.state.users.create("sample", initial, "sample-password-1")
+    client = TestClient(app)
+    assert _login_ui(client, "sample", "sample-password-1").status_code == 303
+    headers = {**JSON_WRITE_HDR, EXPECTED_USER_HEADER: "sample"}
+    assert client.put("/api/me/email", json={"email": "sample@example.com"}, headers=headers).status_code == 200
+
+    def request(role):
+        return client.post("/api/me/access-requests", json={"requested_role": role}, headers=headers)
+
+    assert request("reader_plus").status_code == 200
+    profile = client.get("/api/me/profile", headers=headers).json()
+    assert profile["access_request"]["requested_role"] == "reader_plus"
+    app.state.users.approve_access_request(profile["access_request"]["id"])
+    me = client.get("/api/me", headers=UI_HDR).json()
+    assert (me["role"], me["predictions"], me["us_access"]) == ("reader_plus", True, True)
+    assert client.get("/api/me/profile", headers=headers).json()["role"] == "reader_plus"
+    assert request("reader").status_code == request("reader_plus").status_code == 400
+    assert request(higher).status_code == 200
+
+
 def test_access_requests_lifecycle_admin_approval_and_escaping(tmp_path, fake_queue, fake_scheduler, fake_sql):
     app = _make_app(tmp_path, fake_queue, fake_scheduler, fake_sql)
     app.state.users.create("alice", "viewer", "alice-password-1")

@@ -152,7 +152,7 @@ def test_inspect_notices_a_changed_file(tmp_path):
 def test_job_rows_show_notebook_icon(logged_in):
     page = logged_in.get("/").text
     assert 'href="/jobs/ingest_prices/notebook"' in page and 'title="Open as notebook"' in page
-    assert 'src="/static/notebook.svg"' in page
+    assert 'src="/static/notebook.svg?v=' in page
     assert 'href="/jobs/pipeline_daily/notebook"' in logged_in.get("/pipelines").text
     assert 'href="/jobs/qa_checks/notebook"' in logged_in.get("/partials/jobs").text
 

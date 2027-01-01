@@ -113,11 +113,11 @@ def test_explicit_root_still_validates_market(tmp_path):
 
 
 def test_sources_and_state(monkeypatch):
-    assert store.state_sources(IN)[8:10] == ("logos", "fx_rates")
+    assert store.state_sources(IN)[9:11] == ("logos", "fx_rates")
     store.save_state("prices", store.SourceState(source="prices"))
     monkeypatch.setattr(settings, "MARKET_PROFILE", US)
     assert store.state_sources() == ("prices", "intraday", "news", "fundamentals", "sec_filings",
-                                     "instruments", "logos", "fx_rates", "transform_silver",
+                                     "instruments", "stocks", "logos", "fx_rates", "transform_silver",
                                      "transform_gold", "train", "qa")
     assert store.windowed_sources() == ("prices", "intraday")
     assert not store.has_state("prices")

@@ -7,7 +7,7 @@
     <h1>{{ title }}</h1>
     <p class="muted">{{ subtitle }}</p>
   </div>
-  {{ search_field("storage", "Search this folder", "Name or type in this folder", "items", "item") }}
+  {% if mode == 'notebooks' %}{{ search_field("storage", "Search this folder", "Name or type in this folder", "items", "item") }}{% endif %}
 </div>
 
 <section class="card pad storage-paths">
@@ -46,7 +46,7 @@
   </div>
 </section>
 
-<div class="card">
+<div class="card"{% if mode == 'notebooks' %} data-filter-card{% endif %}>
   <div class="storage-bar">
     <nav class="breadcrumbs mono" aria-label="Breadcrumb">
       {% for b in listing.breadcrumbs %}
@@ -61,11 +61,11 @@
     <span class="muted small">{{ listing.folder_count }} folder{{ '' if listing.folder_count == 1 else 's' }} · {{ listing.file_count }} file{{ '' if listing.file_count == 1 else 's' }} ({{ total_size_text }})</span>
   </div>
   <div class="table-scroll">
-  <table class="table" data-sortable data-filter-list="storage">
+  <table class="table" data-sortable{% if mode == 'notebooks' %} data-filter-list="storage"{% endif %}>
     <thead><tr><th>Name</th><th>Type</th><th class="num">Size</th><th>Modified</th><th class="actions-col" data-nosort>Actions</th></tr></thead>
     <tbody>
     {% for e in listing.entries %}
-      <tr data-filter-item data-filter-text="{{ e.name }} {{ e.kind }} {{ e.size_text }}">
+      <tr{% if mode == 'notebooks' %} data-filter-item data-filter-text="{{ e.name }} {{ e.kind }} {{ e.size_text }}"{% endif %}>
         <td class="mono" data-sort="{{ ('0:' if e.is_dir else '1:') ~ e.name.lower() }}">
           {% if e.is_dir %}
             <a href="{{ base_href }}?path={{ e.rel|urlencode }}">{{ e.name }}/</a>

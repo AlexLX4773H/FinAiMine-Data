@@ -7,6 +7,7 @@ Never imports pyspark: jobs run as child processes (jobrunner.runner), and the T
 reads Delta through deltalake only.
 """
 
+import hashlib
 import html
 import importlib.metadata
 import json
@@ -66,7 +67,7 @@ from jobrunner.ui_session import (
     derive_ui_secret_key,
     ui_session,
 )
-from jobrunner.page_data import PageDataWorker
+from jobrunner.page_data import DataLoading, PageDataWorker
 from jobrunner.pages import Web, assistant, tracking, wiki
 from jobrunner import pipelines as pl
 from jobrunner.pages import catalog as catalog_pages
@@ -95,6 +96,28 @@ from jobrunner.workspace_view import WorkspaceView
 logger = logging.getLogger(__name__)
 
 HERE = Path(__file__).resolve().parent
+_STATIC_DIR = HERE / "static"
+_STATIC_HASH_CACHE: dict[str, tuple[int, int, str]] = {}
+
+
+def static_url(name: str) -> str:
+    """Return /static/<name>?v=<sha256-12>, cached until mtime or size changes."""
+    rel = name.lstrip("/")
+    static_root = _STATIC_DIR.resolve()
+    path = (static_root / rel).resolve()
+    if static_root not in path.parents:
+        raise ValueError(f"Invalid static asset path: {name!r}")
+    st = path.stat()
+    sig = (st.st_mtime_ns, st.st_size)
+    cached = _STATIC_HASH_CACHE.get(rel)
+    if cached is None or cached[:2] != sig:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+        _STATIC_HASH_CACHE[rel] = (sig[0], sig[1], digest)
+    else:
+        digest = cached[2]
+    return f"/static/{rel}?v={digest}"
+
+
 IST = ZoneInfo("Asia/Kolkata")
 PAGE_SIZE = 50
 LOG_TAIL_LINES = 500
@@ -342,6 +365,7 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     templates.env.filters.update(time=fmt_time, when=fmt_when, duration=fmt_duration, duration_s=duration_seconds,
                                  logclass=log_class, size=fmt_size)
     templates.env.globals.update(status_label=status_label, nav=nav_sections(settings),
+                                 static_url=static_url,
                                  job_notebook=lambda spec: inspect_job(spec, settings.repo_dir),
                                  links={"master": settings.link_master, "history": settings.link_history,
                                         "live": settings.link_live},
@@ -362,13 +386,19 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     app.state.state_store = state_store if state_store is not None else StateStore(settings.user_state_db_path)
     app.state.config_store_path = Path(config_store_path) if config_store_path is not None else None
     app.state.intraday_live = live_service
-    # The US beside India's (see jobrunner.country). Nothing here opens a table; the first US request does.
+    # The US beside India's (see jobrunner.country). The page worker opens the tables on startup.
     app.state.us_warehouse = (
         us_warehouse if us_warehouse is not None else Warehouse(app.state.warehouse.root, market=US))
     app.state.us_config_store_path = (
         app.state.config_store_path / US.config_subdir if app.state.config_store_path is not None else None)
     app.state.us_intraday_live = us_live_service
-    page_data_worker = PageDataWorker(app.state, settings)
+    page_data_worker = app.state.page_data_worker = PageDataWorker(app.state, settings)
+
+    @app.exception_handler(DataLoading)
+    async def data_loading(request: Request, exc: DataLoading):
+        return JSONResponse({"detail": str(exc), "code": "data_loading"}, status_code=503,
+                            headers={"Retry-After": "5"})
+
     need = make_need(users, lambda raw: tokens.resolve(db, raw))
     ui_need = make_ui_need(users)
 

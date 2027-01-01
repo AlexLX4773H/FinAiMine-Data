@@ -68,6 +68,11 @@ def test_wiki_has_explicit_flow_and_uses_live_schema(client_as):
     assert {entry["key"] for entry in entries.values() if entry["kind"] == "table"} == set(workspace_paths())
     assert {entry["key"] for entry in _payload(client_as("reader")).values() if entry["kind"] == "table"} == {
         key for key in workspace_paths() if not key.startswith("us_")}
+    for prefix in ("", "us_"):
+        stocks = entries[f"table:{prefix}operations_stocks"]
+        assert "config/indexes.py" in stocks["details"]
+        assert f"job:{prefix}update_stock_list" in _ids(stocks, "Written by")
+        assert f"job:{prefix}backup_operations_tables" in _ids(stocks, "Read by")
     features = entries["table:gold_stock_features"]
     assert features["schema_status"] == "Live Delta schema"
     assert [(c["name"], c["type"]) for c in features["columns"]] == [("custom_beta", "DOUBLE")]

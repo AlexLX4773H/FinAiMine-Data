@@ -5,7 +5,8 @@ from fastapi.responses import JSONResponse
 
 from jobrunner.auth import check_expected_user, make_platform_need
 from jobrunner.pages import Web
-from jobrunner.wiki import KINDS, render_model_page, wiki_href
+from jobrunner.wiki import KINDS, render_model_page, render_wiki_markdown, wiki_href
+from jobrunner.wiki_roles import ROLES_ENTRY, roles_markdown
 
 
 COUNTRIES = {"in": "India", "us": "United States"}
@@ -31,6 +32,9 @@ def register(app: FastAPI, web: Web) -> None:
         if selected is None and results:
             selected = results[0]
         body_html = render_model_page(selected["key"]) if selected and selected["kind"] == "model" else None
+        if selected and selected["id"] == ROLES_ENTRY:
+            body_html = render_wiki_markdown(roles_markdown(web.settings))
+            selected = dict(selected, details="")  # the same in sentences, for the search and the Assistant
         groups = [
             (label, [dict(item, href=wiki_href(item["id"], q=q, kind=kind, country=country)) for item in results if item["kind"] == key])
             for key, label in KINDS.items()

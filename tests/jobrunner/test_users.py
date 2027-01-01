@@ -34,11 +34,11 @@ def test_verify_password_is_false_for_a_malformed_hash(stored):
 
 
 def test_roles_are_ordered_lowest_first():
-    assert ROLES == ("viewer", "reader", "writer", "contributor", "admin")
-    assert DB_ROLES == ("viewer", "reader", "writer", "contributor")
+    assert ROLES == ("viewer", "reader", "reader_plus", "writer", "contributor", "admin")
+    assert DB_ROLES == ("viewer", "reader", "reader_plus", "writer", "contributor")
     assert TOKEN_ROLES == ("reader", "writer", "contributor")
     assert ROLE_LABELS == {
-        "viewer": "Viewer", "reader": "Reader", "writer": "Writer", "contributor": "Contributor", "admin": "Admin",
+        "viewer": "Viewer", "reader": "Reader", "reader_plus": "Reader+", "writer": "Writer", "contributor": "Contributor", "admin": "Admin",
     }
 
 
@@ -53,7 +53,7 @@ def test_can_compares_role_rank():
 def test_sees_predictions_depends_on_role_and_setting(settings):
     off = dataclasses.replace(settings, viewer_predictions=False)
     on = dataclasses.replace(settings, viewer_predictions=True)
-    for role in ("reader", "writer", "contributor", "admin"):
+    for role in ("reader", "reader_plus", "writer", "contributor", "admin"):
         u = CurrentUser(role, role, role == "admin", ENV_ADMIN_ACCOUNT_ID if role == "admin" else f"id-{role}")
         assert sees_predictions(u, off) is True
         assert sees_predictions(u, on) is True
@@ -108,7 +108,7 @@ def test_wrong_password_does_not_set_last_login(users, db):
 
 
 @pytest.mark.parametrize("name, role, pw, message", [
-    ("bob", "admin", "pw-bob-1234567", "Pick viewer, reader, writer or contributor."),
+    ("bob", "admin", "pw-bob-1234567", "Pick Viewer, Reader, Reader+, Writer or Contributor."),
     ("admin", "reader", "pw-admin-123456", "That username is taken."),
     ("bo", "reader", "pw-bob-1234567", "Usernames are 3–32 characters"),
     ("bob", "reader", "short", "Passwords are 12 to 256 characters."),
@@ -207,7 +207,7 @@ def test_role_change_applies_to_live_session(users):
 
 def test_set_role_refuses_admin_and_unknown_users(users):
     users.create("bob", "reader", PW)
-    with pytest.raises(ValueError, match="Pick viewer, reader, writer or contributor."):
+    with pytest.raises(ValueError, match=re.escape("Pick Viewer, Reader, Reader+, Writer or Contributor.")):
         users.set_role("bob", "admin")
     with pytest.raises(ValueError, match="No such user."):
         users.set_role("ghost", "reader")

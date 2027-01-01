@@ -12,13 +12,14 @@
     <h1>Users</h1>
     <p class="muted">Role changes apply on the person's next click. Times are India time (IST).</p>
   </div>
-  {{ search_field("users", "Search users and access requests", "Username, email or role", "people", "person") }}
+  {{ search_field("users", "Search users and access requests", "Username, email or role", "people", "person", empty_noun="users") }}
 </div>
 {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
 {% if jupyter %}
 <div class="notice" role="status">{{ jupyter }} may still have JupyterLab open. To cut them off now, restart JupyterLab: docker compose restart finaimine-workspace (CasaOS: stop and start the app).</div>
 {% endif %}
 {% if pending_requests %}
+<section data-filter-card>
 <h2 class="section-title" id="access-requests">Pending access requests</h2>
 <div class="notice" role="status">Emails are unverified. Verify the person's identity independently before approving higher access — especially Contributor, which allows running code as a trusted operator.</div>
 <div class="card">
@@ -51,8 +52,9 @@
   </table>
   </div>
 </div>
+</section>
 {% endif %}
-<div class="card">
+<div class="card" data-filter-card>
   <div class="table-scroll" tabindex="0" role="region" aria-label="Users table">
   <table class="table users-table" data-sortable data-filter-list="users">
     <thead><tr><th>Username</th><th>Email</th><th>Role</th><th>Source</th><th>Status</th><th>Created</th><th>Last login</th><th class="actions-col" data-nosort>Actions</th></tr></thead>
@@ -119,7 +121,7 @@
     <button class="btn btn-primary btn-sm">Add user</button>
   </form>
   <p class="muted small">Usernames are 3–32 characters: a–z, 0–9, dot, underscore, hyphen. Passwords are 12 to 256 characters.</p>
-  <p class="muted small">Viewer uses the dashboard only (no workspace, JupyterLab or API tokens; predictions follow JOBRUNNER_VIEWER_PREDICTIONS). Reader views the workspace and runs read-only SQL, Writer also runs and cancels jobs, Contributor also edits config, schedules, pipelines and notebooks and opens JupyterLab.</p>
+  <p class="muted small">Viewer uses the dashboard only (no workspace, JupyterLab or API tokens; predictions follow JOBRUNNER_VIEWER_PREDICTIONS). Reader views Indian data in the workspace and runs read-only SQL. Reader+ also sees US data. Writer also runs and cancels jobs, Contributor also edits config, schedules, pipelines and notebooks and opens JupyterLab.</p>
 </details>
 
 <h2 class="section-title" id="api-tokens">API tokens</h2>

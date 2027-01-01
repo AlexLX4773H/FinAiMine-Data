@@ -121,10 +121,11 @@ def us_country(request: Request, us_today: date = Depends(today_new_york)) -> Co
     return Country(US, request, us_today)
 
 
-def india_only(request: Request) -> None:
+async def india_only(request: Request) -> None:
     """For routes about things only India has (mutual funds): the US has no such page, whoever asks."""
     if _asked_market(request) != IN:
         raise HTTPException(404, "Not Found")
+    await request.app.state.page_data_worker.wait(IN)
 
 
 def market_url(path: str, market: Market, **query: Any) -> str:

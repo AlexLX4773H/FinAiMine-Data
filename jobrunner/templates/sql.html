@@ -1,5 +1,4 @@
 {% extends "base.html" %}
-{% from "partials/search_field.html" import search_field %}
 {% block title %}SQL editor{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -8,10 +7,9 @@
     <p class="muted">Spark SQL over the bronze, silver, gold, backup and operations tables. Read-only: SELECT, WITH, SHOW, DESCRIBE,
       EXPLAIN and VALUES. To change data, use a notebook.</p>
   </div>
-  {{ search_field("sql-tree", "Search SQL tables and columns", "Layer, table or column", "items", "item") }}
 </div>
 <div class="sql-layout">
-  <aside class="card sql-tree" aria-label="Tables" data-filter-list="sql-tree">
+  <aside class="card sql-tree" aria-label="Tables">
     {% include "partials/sql_tree.html" %}
   </aside>
   <section class="sql-main">

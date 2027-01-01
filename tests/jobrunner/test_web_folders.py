@@ -34,7 +34,7 @@ def test_job_groups_render_as_closed_folders(logged_in):
 def test_folder_summary_counts_running_and_failed(logged_in, db, settings):
     _last_run(db, settings, "r1", "ingest_prices", "RUNNING")
     _last_run(db, settings, "r2", "ingest_news", "FAILED")
-    assert "10 jobs · ⟳ 1 running · ✗ 1 failed" in logged_in.get("/").text
+    assert "11 jobs · ⟳ 1 running · ✗ 1 failed" in logged_in.get("/").text
 
 
 def test_jobs_partial_renders_whole_table_for_polling(logged_in):
@@ -50,7 +50,7 @@ def test_run_from_pipelines_page_returns_pipeline_table(logged_in):
 
 def test_tables_page_groups_tables_by_layer(logged_in):
     page = logged_in.get("/tables").text
-    for layer, count in (("bronze", 11), ("silver", 10), ("gold", 7), ("backup", 28)):
+    for layer, count in (("bronze", 11), ("silver", 10), ("gold", 7), ("backup", 29)):
         assert f'data-folder="tables:{layer}"' in page and f"{count} tables" in page
 
 

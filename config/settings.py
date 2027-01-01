@@ -140,6 +140,7 @@ _TABLE_KEYS = (
     "gold_prediction_outcomes",
     "gold_prediction_backtests",
     "gold_portfolio_summary",
+    "operations_stocks",
 )
 _INDIA_ONLY = {"bronze_bhavcopy", "bronze_mutual_funds", "silver_mutual_funds", "silver_fund_nav_cache"}
 

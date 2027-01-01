@@ -12,6 +12,7 @@ from config.markets import US
 from jobrunner import us_access, wiki
 from jobrunner.db import StepRow
 from jobrunner.us_access import UsRules
+from jobrunner.wiki_roles import ROLES_ENTRY, US_LINE
 from tests.jobrunner.us_world import spaced
 from workspace.catalog import workspace_paths
 
@@ -74,9 +75,9 @@ def test_all_us_tables_sources_jobs_and_models_have_real_entries(client_as):
     entries, _ = _payload(client_as("writer"))
     by_id = _by_id(entries)
 
-    # All 25 active US tables + their 24 backup mirrors
+    # All 26 active US tables + their 25 backup mirrors
     us_active = _all_us_table_keys()
-    assert len(us_active) == 25
+    assert len(us_active) == 26
     for key in us_active:
         entry = by_id[f"table:{key}"]
         assert entry["market"] == "us", key
@@ -89,7 +90,7 @@ def test_all_us_tables_sources_jobs_and_models_have_real_entries(client_as):
         assert "Configured Delta table" not in entry["text"], entry["id"]
 
     # US sources
-    for sid in ("source:us_yahoo_finance", "source:us_sec_edgar", "source:us_nasdaq_lists",
+    for sid in ("source:us_sp500", "source:us_yahoo_finance", "source:us_sec_edgar", "source:us_nasdaq_lists",
                 "source:us_news_feeds", "source:us_wikimedia", "source:us_company_websites"):
         assert sid in by_id, sid
         assert by_id[sid]["market"] == "us"
@@ -166,7 +167,10 @@ def test_indian_and_shared_entries_name_nothing_of_the_us(client_as):
     named = re.compile(r"(?<![a-z0-9])us_|\^GSPC|S&P 500|SEC EDGAR|New York|(?-i:\bUS\b(?! dollar))", re.IGNORECASE)
     for entry in entries:
         if entry["market"] != "us":
-            found = named.search(spaced(json.dumps(entry)))
+            text = json.dumps(entry)
+            if entry["id"] == ROLES_ENTRY:
+                text = text.replace(US_LINE, "")  # the one line that names what Reader+ adds
+            found = named.search(spaced(text))
             assert found is None, f"{entry['id']} names {found[0]!r}"
 
 

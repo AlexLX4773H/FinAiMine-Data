@@ -198,10 +198,11 @@ def test_a_build_from_before_a_restart_does_not_replace_newer_data(world, monkey
     building, go_on = threading.Event(), threading.Event()
     prepare = page_data.prepare
 
-    def stuck(*args):
-        building.set()
-        assert go_on.wait(20)
-        prepare(*args)
+    def stuck(*args, **kwargs):
+        if not kwargs.get("first"):
+            building.set()
+            assert go_on.wait(20)
+        prepare(*args, **kwargs)
 
     monkeypatch.setattr(page_data, "prepare", stuck)
     worker = PageDataWorker(world.state, SETTINGS, check_s=0.01)
@@ -246,3 +247,107 @@ def test_the_hold_outlives_the_longest_pause(world, monkeypatch):
     world.worker.check = lambda stop: None
     world.worker._run(Stop())
     assert waits == [60.0, page_data.HOLD_S / 2]
+
+
+def test_start_prepares_both_countries_without_visitors(world, monkeypatch):
+    order = []
+    original = page_data.prepare
+
+    def prepare(wh, *args, **kwargs):
+        order.append(wh.market.id)
+        original(wh, *args, **kwargs)
+
+    monkeypatch.setattr(page_data, "prepare", prepare)
+    world.worker.start()
+    try:
+        world.worker.ready[US].result(timeout=10)
+        assert order == ["IN", "US"]
+        for wh in (world.state.warehouse, world.state.us_warehouse):
+            for name in ("stock_views", "sector_pes", "map_returns", "articles", "predictions_snapshot",
+                         "shareholding_by_ticker"):
+                assert wh.remembers(name)
+        before = dict(world.state.warehouse._memos)
+        open_pages(world)
+        assert all(world.state.warehouse._memos[name] is memo for name, memo in before.items())
+    finally:
+        world.worker.stop()
+
+
+def test_first_failure_releases_pages_and_continues(world, monkeypatch, caplog):
+    original = page_data.prepare
+
+    def prepare(wh, *args, **kwargs):
+        if wh.market != US:
+            raise RuntimeError("first load failed")
+        original(wh, *args, **kwargs)
+
+    monkeypatch.setattr(page_data, "prepare", prepare)
+    world.worker.start()
+    try:
+        world.worker.ready[US].result(timeout=10)
+        assert "first load failed" in caplog.text
+        assert world.state.us_warehouse.remembers("articles")
+        assert open_pages(world)[0] == "2026-12-09"
+        next_day(world)
+        world.clock.now += 61
+        assert open_pages(world)[0] == "2026-12-10"
+    finally:
+        world.worker.stop()
+
+
+def test_job_during_first_load_is_published_on_next_check(world, monkeypatch):
+    original = page_data.build_market_overview
+    first = world.state.warehouse
+
+    def job(wh, *args):
+        if wh is first:
+            next_day(world)
+            world.clock.now += 61
+        return original(wh, *args)
+
+    monkeypatch.setattr(page_data, "build_market_overview", job)
+    world.worker.start()
+    try:
+        world.worker.ready[US].result(timeout=10)
+        assert open_pages(world) == ("2026-12-09", "2026-12-09")
+        world.worker.check()
+        assert open_pages(world) == ("2026-12-10", "2026-12-10")
+        assert load_snapshot(first).as_of == "2026-12-09"
+    finally:
+        world.worker.stop()
+
+
+def test_stop_during_first_build_wakes_both_countries(world, monkeypatch):
+    building, resume = threading.Event(), threading.Event()
+
+    def blocked(*args, **kwargs):
+        building.set()
+        assert resume.wait(10)
+
+    monkeypatch.setattr(page_data, "prepare", blocked)
+    world.worker.start()
+    thread = world.worker._thread
+    try:
+        assert building.wait(5)
+        world.worker.stop()
+        assert all(future.done() and not future.result() for future in world.worker.ready.values())
+    finally:
+        resume.set()
+        thread.join(timeout=5)
+    assert not thread.is_alive()
+
+
+def test_stop_during_adoption_prevents_a_late_swap(world, monkeypatch):
+    open_pages(world)
+    next_day(world)
+    before = world.state.warehouse
+    stop = threading.Event()
+    adopt = Warehouse.adopt
+
+    def stopping(after, previous):
+        adopt(after, previous)
+        stop.set()
+
+    monkeypatch.setattr(Warehouse, "adopt", stopping)
+    world.worker.check(stop)
+    assert world.state.warehouse is before

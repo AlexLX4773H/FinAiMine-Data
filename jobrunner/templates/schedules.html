@@ -35,7 +35,7 @@
 <datalist id="cron-presets">
   {% for value, label in presets %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
 </datalist>
-<div class="card">
+<div class="card" data-filter-card>
   <div class="table-scroll">
   <table class="table" data-sortable data-filter-list="schedules">
     <thead><tr><th>Name</th><th>Job</th><th>Cron</th><th>Next run</th><th>State</th><th class="actions-col" data-nosort>Actions</th></tr></thead>

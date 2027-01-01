@@ -238,7 +238,7 @@ class FakeWhoami(web.RequestHandler):
     def get(self):
         FakeWhoami.seen.append(self.request.headers.get("Cookie"))
         role = self.get_cookie("finaimine_session", "")
-        if role not in ("admin", "contributor", "writer", "reader", "viewer"):
+        if role not in ("admin", "contributor", "writer", "reader_plus", "reader", "viewer"):
             self.set_status(401)
             self.finish({"detail": "login required"})
             return
@@ -284,6 +284,7 @@ def test_login_handler_is_the_redirect():
     ("nobody", LOGIN_URL),
     ("viewer", FORBIDDEN_URL),
     ("reader", FORBIDDEN_URL),
+    ("reader_plus", FORBIDDEN_URL),
     ("writer", FORBIDDEN_URL),
     ("contributor", "/"),
     ("admin", "/"),

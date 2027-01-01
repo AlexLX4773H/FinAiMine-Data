@@ -84,6 +84,13 @@ def _market_specs(specs: Sequence[TableDDL]) -> Tuple[TableDDL, ...]:
 
 def medallion_ddls(layer: str) -> Tuple[TableDDL, ...]:
     """Load definitions lazily because each create module imports TableDDL."""
+    if layer == "operations":
+        return (TableDDL(catalog.STOCKS_KEY, (
+            ("ticker", "STRING"), ("symbol", "STRING"), ("name", "STRING"), ("kind", "STRING"),
+            ("isin", "STRING"), ("exchange", "STRING"), ("sector", "STRING"), ("industry", "STRING"),
+            ("enabled", "BOOLEAN"), ("indexes", "ARRAY<STRING>"), ("indexes_checked_at", "STRING"),
+            ("updated_at", "STRING"), ("_run_id", "STRING"),
+        )),)
     if layer not in catalog.LAYERS:
         raise ValueError(f"Unknown medallion layer: {layer!r}")
     module = import_module(f"etl.create_{layer}_tables")
@@ -105,10 +112,10 @@ def _sql_name(key: str) -> str:
 
 def _layers_for(layer: str) -> Tuple[str, ...]:
     if layer == "all":
-        return catalog.LAYERS
-    if layer in catalog.LAYERS:
+        return catalog.BACKUP_LAYERS
+    if layer in catalog.BACKUP_LAYERS:
         return (layer,)
-    raise ValueError(f"layer must be one of bronze, silver, gold, all (got {layer!r})")
+    raise ValueError(f"layer must be one of bronze, silver, gold, operations, all (got {layer!r})")
 
 
 def _has_delta_log(path: str) -> bool:

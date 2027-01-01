@@ -49,7 +49,7 @@
   <a class="btn btn-ghost btn-sm" href="{{ jupyter_url }}/lab" target="_blank" rel="noopener">JupyterLab ↗</a>
   {% endif %}
 </div>
-<div class="card nb-tree" data-filter-list="notebooks">
+<div class="card nb-tree" data-filter-list="notebooks" data-filter-card>
   {% if tree.folders or tree.notebooks %}
     {{ folder_tree(tree) }}
   {% else %}

@@ -19,6 +19,7 @@ from jobrunner.db import Db, StepRow
 from jobrunner.jobs import JOBS
 from jobrunner.pages import assistant
 from jobrunner.users import US_ACCESS_DENIED_MSG
+from jobrunner.wiki_roles import US_LINE
 from tests.jobrunner.test_web_roles import declared_roles
 from tests.jobrunner.us_world import (
     NOTEBOOKS,
@@ -40,6 +41,7 @@ class Hides:
     pages: tuple[str, ...] = ()
     items: tuple[tuple[str, str], ...] = ()
     allowed: tuple[str, ...] = ()  # words a Reader may still see here; see EXCEPTIONS
+    allowed_text: str = ""  # one exact sentence a Reader may see here; the same words elsewhere still count
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,8 @@ def _tables(part: str) -> Hides:
     return Hides(pages=(f"/tables/bronze_instruments/{part}",), items=(
         (f"/tables/us_gold_stock_features/{part}", f"/tables/gold_nothing/{part}"),
         (f"/tables/us_backup_bronze_prices/{part}", f"/tables/gold_nothing/{part}"),
+        (f"/tables/us_operations_stocks/{part}", f"/tables/gold_nothing/{part}"),
+        (f"/tables/us_backup_operations_stocks/{part}", f"/tables/gold_nothing/{part}"),
         (f"/tables/us_operations_tracking_requests/{part}", f"/tables/gold_nothing/{part}")))
 
 
@@ -161,7 +165,7 @@ DECISIONS: dict[tuple[str, str], Hides | ByMarket | Nothing] = {
     # Wiki
     ("GET", "/wiki"): Hides(("/wiki", "/wiki?country=us", "/wiki?q=prices", "/wiki?kind=table",
                              "/wiki?entry=guide:us-warehouse", "/wiki?entry=table:us_gold_stock_features&country=us")),
-    ("GET", "/api/wiki"): Hides(("/api/wiki",)),
+    ("GET", "/api/wiki"): Hides(("/api/wiki",), allowed_text=US_LINE),  # the table of roles names what Reader+ adds
     # The country comes from ?market= through jobrunner.country
     ("GET", "/config"): ByMarket("/config"),
     ("GET", "/config/{name}/history/{version}"): ByMarket("/config/universe/history/1"),
@@ -255,9 +259,10 @@ def busy(workspace):
     return workspace
 
 
-def test_every_reader_route_hides_us(busy):
-    """Every list a Reader gets, plain and as an HTMX answer. The same look at a Writer's answers must find the US."""
-    reader, writer = workspace_login(busy, "reader1"), workspace_login(busy, "writer1")
+@pytest.mark.parametrize("us_user", ["reader_plus1", "writer1"])
+def test_every_reader_route_hides_us(busy, us_user):
+    """Every list a Reader gets, plain and as an HTMX answer. Reader+ and Writer must find US data."""
+    reader, allowed = workspace_login(busy, "reader1"), workspace_login(busy, us_user)
     us_runs = {getattr(busy.ids, name) for name in (*US_RUNS, "running", "waiting")}
 
     def found_in(answer, url) -> set[str]:
@@ -267,24 +272,28 @@ def test_every_reader_route_hides_us(busy):
     for (method, path), decision in DECISIONS.items():
         if not isinstance(decision, Hides) or not decision.pages:
             continue
-        found_by_writer = set()
+        found_by_allowed = set()
         for url in (fill(busy, url) for url in decision.pages):
             for headers in ({}, {"HX-Request": "true"}):
                 answer = ask(reader, method, url, **headers)
+                if decision.allowed_text:
+                    answer = SimpleNamespace(text=answer.text.replace(decision.allowed_text, ""),
+                                             headers=answer.headers, status_code=answer.status_code)
                 found = found_in(answer, url) - set(decision.allowed)
                 if answer.status_code != 200 or found:
                     problems.append((url, answer.status_code, sorted(found)))
-            found_by_writer |= found_in(ask(writer, method, url), url)
+            found_by_allowed |= found_in(ask(allowed, method, url), url)
         for url, _ in decision.items:
-            answer = ask(writer, method, fill(busy, url))
-            found_by_writer |= found_in(answer, fill(busy, url)) | ({"it opens"} if answer.status_code == 200 else set())
-        if not found_by_writer:
-            problems.append((path, "a Writer sees nothing of the US here either, so this proves nothing"))
+            answer = ask(allowed, method, fill(busy, url))
+            found_by_allowed |= found_in(answer, fill(busy, url)) | ({"it opens"} if answer.status_code == 200 else set())
+        if not found_by_allowed:
+            problems.append((path, f"{us_user} sees nothing of the US here either, so this proves nothing"))
     assert not problems, "\n".join(map(str, problems))
 
 
-def test_a_link_to_a_us_item_answers_like_one_to_nothing(busy):
-    reader, writer = workspace_login(busy, "reader1"), workspace_login(busy, "writer1")
+@pytest.mark.parametrize("us_user", ["reader_plus1", "writer1"])
+def test_a_link_to_a_us_item_answers_like_one_to_nothing(busy, us_user):
+    reader, allowed = workspace_login(busy, "reader1"), workspace_login(busy, us_user)
     busy.ids.usrunning = "usrunning"
     problems = []
     for (method, path), decision in DECISIONS.items():
@@ -299,9 +308,9 @@ def test_a_link_to_a_us_item_answers_like_one_to_nothing(busy):
                 if got.status_code != 404 or nothing.status_code != 404 or not same or kept[0] != kept[1]:
                     problems.append((us_url, got.status_code, got.text[:120], nothing.status_code, nothing.text[:120]))
             if "/../" not in us_url and "/sql/cancel" not in us_url and "/usrunning" not in us_url:
-                answer = ask(writer, method, us_url)
+                answer = ask(allowed, method, us_url)
                 if answer.status_code not in (200, 404) or (answer.status_code == 404 and "can't be read" not in answer.text):
-                    problems.append((us_url, "Writer", answer.status_code, answer.text[:120]))
+                    problems.append((us_url, us_user, answer.status_code, answer.text[:120]))
     assert not problems, "\n".join(map(str, problems))
 
 
@@ -316,6 +325,25 @@ def test_a_route_with_a_country_refuses_a_reader_the_us(workspace):
         refused = ask(reader, key[0], url + ("&" if "?" in url else "?") + "market=us",
                       **{"X-FinAiMine-Session-Scope": "workspace"})
         assert (refused.status_code, refused.json()) == (403, {"detail": US_ACCESS_DENIED_MSG}), key
+
+
+def test_reader_plus_country_gets_match_reader_in_india_and_writer_in_us(workspace):
+    plus = workspace_login(workspace, "reader_plus1")
+    headers = {"X-FinAiMine-Session-Scope": "workspace"}
+    for market, username in (("in", "reader1"), ("us", "writer1")):
+        reference = workspace_login(workspace, username)
+        for (method, path), decision in DECISIONS.items():
+            if method != "GET" or not isinstance(decision, ByMarket):
+                continue
+            url = decision.page + ("&" if "?" in decision.page else "?") + "market=" + market
+            expected = ask(reference, method, url, **headers)
+            actual = ask(plus, method, url, **headers)
+            assert actual.status_code == expected.status_code != 403, (market, path)
+            if path == "/api/tracking/requests":
+                # Requests belong to each account. Writer's AAPL request must stay private.
+                assert actual.json() == []
+            elif path.startswith("/api/") and expected.status_code == 200:
+                assert actual.json() == expected.json(), (market, path)
 
 
 def test_open_requests_count_india_only(workspace):
@@ -370,8 +398,9 @@ def test_the_assistant_is_asked_with_the_readers_own_session(workspace, monkeypa
 
 
 # ------------------------------------------------------------------ lists that must not give away what they left out
-def test_a_reader_finds_every_indian_item(workspace):
-    reader, writer = workspace_login(workspace, "reader1"), workspace_login(workspace, "writer1")
+@pytest.mark.parametrize("username", ["reader1", "reader_plus1"])
+def test_a_reader_finds_every_indian_item(workspace, username):
+    reader, writer = workspace_login(workspace, username), workspace_login(workspace, "writer1")
     jobs = html.unescape(reader.get("/").text)
     assert all(spec.title in jobs for spec in JOBS.values() if spec.market == "IN" and not spec.is_pipeline)
     runs = reader.get("/runs").text
@@ -746,6 +775,7 @@ def test_a_write_that_waited_for_its_form_checks_the_account_again(workspace, mo
 
 # ------------------------------------------------------------------ SQL, in the web process
 @pytest.mark.parametrize("sql", [
+    "SELECT * FROM us_operations.stocks", "SELECT * FROM us_backup.operations_stocks",
     "SELECT * FROM us_gold.prices", "select * from `us_gold`.`prices`", "SELECT * FROM US_GOLD.prices",
     "SHOW TABLES IN us_gold", "DESCRIBE HISTORY us_gold.prices", r"SELECT '\u0075s_gold'", r"SELECT '\165s_gold'",
 ])

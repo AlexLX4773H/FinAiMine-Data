@@ -128,7 +128,16 @@ def get_settings(request: Request) -> Settings:
     return request.app.state.settings
 
 
-def get_warehouse(request: Request) -> Warehouse:
+async def _page_country(c: Country = Depends(country)) -> None:
+    await c.request.app.state.page_data_worker.wait(c.market)
+
+
+async def _page_us(c: Country = Depends(us_country)) -> None:
+    await c.request.app.state.page_data_worker.wait(c.market)
+
+
+async def get_warehouse(request: Request) -> Warehouse:
+    await request.app.state.page_data_worker.wait(IN)
     return request.app.state.warehouse
 
 
@@ -136,11 +145,11 @@ def get_state_store(request: Request) -> StateStore:
     return request.app.state.state_store
 
 
-def get_universe(request: Request) -> Universe:
+def get_universe(request: Request, wh: Warehouse = Depends(get_warehouse)) -> Universe:
     root = request.app.state.config_store_path
     if root is None:
         root = config_store.root(market=IN)
-    return load_universe(root, get_warehouse(request))
+    return load_universe(root, wh)
 
 
 def own_origin(request: Request) -> str:
@@ -195,8 +204,8 @@ def register(app: FastAPI, web: Web) -> None:
     platform_need = make_platform_need(web.users)
     signed_in = platform_need("viewer")
     json_write = [*platform_need("viewer"), Depends(require_json_write)]
-    of_country = [*platform_need("viewer"), Depends(country)]
-    of_us = [*platform_need("viewer"), Depends(us_country)]
+    of_country = [*platform_need("viewer"), Depends(_page_country)]
+    of_us = [*platform_need("viewer"), Depends(_page_us)]
     of_india = [*platform_need("viewer"), Depends(india_only)]
 
     # ------------------------------------------------------------ /api/me and saved UI state

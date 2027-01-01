@@ -154,7 +154,9 @@ def spark_schema_for(df: pd.DataFrame):
 
     fields = []
     for name, dtype in df.dtypes.items():
-        if ptypes.is_bool_dtype(dtype):
+        if dtype == pd.ArrowDtype(pa.list_(pa.string())):
+            spark_type = T.ArrayType(T.StringType())
+        elif ptypes.is_bool_dtype(dtype):
             spark_type = T.BooleanType()
         elif ptypes.is_float_dtype(dtype):
             spark_type = T.DoubleType()
@@ -183,7 +185,11 @@ def to_spark_df(spark, df: pd.DataFrame):
     out = df.copy()
     out.columns = [str(c) for c in out.columns]
     for field in schema.fields:
-        if isinstance(field.dataType, T.StringType):
+        if isinstance(field.dataType, T.ArrayType):
+            out[field.name] = pd.Series(
+                [None if v is pd.NA else list(v) for v in out[field.name]], index=out.index, dtype=object,
+            )
+        elif isinstance(field.dataType, T.StringType):
             out[field.name] = pd.Series(
                 [None if _is_null(v) else str(v) for v in out[field.name]],
                 index=out.index,
@@ -299,9 +305,10 @@ def write_delta_table(
     table_path: str,
     mode: str = "overwrite",
     partition_by: Optional[list] = None,
+    *, allow_empty: bool = False,
 ):
     """Write a DataFrame to Delta. overwrite replaces the schema too (like Spark's overwriteSchema)."""
-    if df is None or df.empty:
+    if df is None or (df.empty and not allow_empty):
         logger.warning("Skipping write to %s (empty frame).", table_path)
         return
     df = _plain_frame(df)

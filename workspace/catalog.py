@@ -14,6 +14,8 @@ from config.markets import IN, MARKETS, US, Market
 LAYERS: Tuple[str, ...] = ("bronze", "silver", "gold")
 BACKUP_LAYER = "backup"
 TRACKING_KEY = "operations_tracking_requests"
+STOCKS_KEY = "operations_stocks"
+BACKUP_LAYERS = (*LAYERS, "operations")
 # A word that starts with us_: every database, table and job of the US has such a name. The one rule for it, also for
 # SQL (jobrunner/sql_engine.py) and notebooks (jobrunner/us_access.py). `previous_close` and `status_us` don't match.
 US_NAME = re.compile(rf"(?<![a-z0-9]){US.db_prefix}", re.IGNORECASE)
@@ -53,14 +55,14 @@ def layer_of(key: str) -> str:
     """'bronze_prices' -> 'bronze'; 'backup_bronze_prices' -> 'backup'. ValueError for anything else."""
     prefix = market_of(key).db_prefix
     key = key.removeprefix(prefix)
-    if key == TRACKING_KEY:
+    if key in (TRACKING_KEY, STOCKS_KEY):
         return prefix + "operations"
     layer, _, rest = key.partition("_")
     if layer in LAYERS and rest:
         return prefix + layer
     if layer == BACKUP_LAYER and rest:
         sub_layer, _, sub_rest = rest.partition("_")
-        if sub_layer in LAYERS and sub_rest:
+        if rest == STOCKS_KEY or (sub_layer in LAYERS and sub_rest):
             return prefix + BACKUP_LAYER
     raise ValueError(f"not a bronze/silver/gold/backup table key: {key!r}")
 
@@ -94,7 +96,7 @@ def register_tables(spark, table_paths: Optional[Mapping[str, str]] = None) -> L
         layers_to_create.extend(prefix + layer for layer in LAYERS)
         if any(k.startswith(prefix + BACKUP_LAYER + "_") for k in keys):
             layers_to_create.append(prefix + BACKUP_LAYER)
-        if prefix + TRACKING_KEY in keys:
+        if any(prefix + key in keys for key in (TRACKING_KEY, STOCKS_KEY)):
             layers_to_create.append(prefix + "operations")
     for layer in layers_to_create:
         if layer not in done:

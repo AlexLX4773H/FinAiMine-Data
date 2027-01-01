@@ -47,6 +47,7 @@ INDIA = [
     ("ingest_nse_filings", "Ingest", "NSE filings (shareholding, results, profile)", "python -m etl.ingest_nse_filings", (), 30),
     ("ingest_mutual_funds", "Ingest", "Mutual fund NAVs (mftool)", "python -m etl.ingest_mutual_funds", (), 15),
     ("ingest_instruments", "Ingest", "Instrument lists (NSE, BSE, AMFI)", "python -m etl.ingest_instruments", (), 15),
+    ("update_stock_list", "Ingest", "Update stock list", "python -m etl.update_stock_list", (), 5),
     ("ingest_logos", "Ingest", "Company logos (Wikidata, Wikipedia, websites)", "python -m etl.ingest_logos", (), 15),
     ("transform_silver", "Transform", "Build Silver tables", "python -m etl.transform_silver", (), 30),
     ("transform_gold", "Transform", "Build Gold tables", "python -m etl.transform_gold", (), 30),
@@ -64,12 +65,14 @@ INDIA = [
     ("backup_bronze_tables", "Backup", "Backup Bronze tables", "python -m etl.backup_tables --layer bronze", (), 30),
     ("backup_silver_tables", "Backup", "Backup Silver tables", "python -m etl.backup_tables --layer silver", (), 30),
     ("backup_gold_tables", "Backup", "Backup Gold tables", "python -m etl.backup_tables --layer gold", (), 30),
+    ("backup_operations_tables", "Backup", "Back up stock list", "python -m etl.backup_tables --layer operations", (), 30),
     ("restore_bronze_tables", "Backup", "Restore Bronze tables", "python -m etl.restore_tables --layer bronze", (), 30),
     ("restore_silver_tables", "Backup", "Restore Silver tables", "python -m etl.restore_tables --layer silver", (), 30),
     ("restore_gold_tables", "Backup", "Restore Gold tables", "python -m etl.restore_tables --layer gold", (), 30),
+    ("restore_operations_tables", "Backup", "Restore stock list", "python -m etl.restore_tables --layer operations", (), 30),
 ]
 INDIA_DOWNLOADS = ["ingest_prices", "ingest_intraday", "ingest_bhavcopy", "ingest_news", "ingest_fundamentals",
-                   "ingest_nse_filings", "ingest_mutual_funds", "ingest_instruments", "ingest_logos"]
+                   "ingest_nse_filings", "ingest_mutual_funds", "ingest_instruments", "update_stock_list", "ingest_logos"]
 US_JOBS = [spec for spec in JOBS.values() if spec.market == "US"]
 
 
@@ -306,7 +309,7 @@ US_FUNCTIONS = {
     "run_ingest_prices": "us_ingest_prices", "run_ingest_intraday": "us_ingest_intraday",
     "run_ingest_news": "us_ingest_news", "run_ingest_fundamentals": "us_ingest_fundamentals",
     "run_ingest_sec_filings": "us_ingest_sec_filings", "run_ingest_instruments": "us_ingest_instruments",
-    "run_ingest_logos": "us_ingest_logos", "run_ingest_fx_rates": "us_ingest_fx_rates",
+    "run_update_stock_list": "us_update_stock_list", "run_ingest_logos": "us_ingest_logos", "run_ingest_fx_rates": "us_ingest_fx_rates",
     "run_silver_pipeline": "us_transform_silver", "run_gold_pipeline": "us_transform_gold",
     "run_score_predictions": "us_score_predictions", "train_and_predict_all": "us_train_models", "run_qa": "us_qa_checks",
 }

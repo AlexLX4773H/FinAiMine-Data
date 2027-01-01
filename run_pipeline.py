@@ -35,6 +35,7 @@ from etl.qa import run_qa
 from etl.score_predictions import run_score_predictions
 from etl.transform_gold import run_gold_pipeline
 from etl.transform_silver import run_silver_pipeline
+from etl.update_stock_list import run_update_stock_list
 from etl.us_profile import ProfileError
 from models.train import TrainingReport, train_and_predict_all, train_and_predict_with_report
 
@@ -97,6 +98,7 @@ def _us_bronze(names: List[str], tickers: Optional[List[str]], rid: str, skip_ne
             logger.warning("Company profiles failed; continuing pipeline.", exc_info=True)
     _optional("us_ingest_sec_filings", "SEC filings ingest", run_ingest_sec_filings, tickers=tickers, run_id=rid)
     _optional("us_ingest_instruments", "Instrument lists", run_ingest_instruments, run_id=rid)
+    _optional("us_update_stock_list", "US stock list", run_update_stock_list, run_id=rid)
     _optional("us_ingest_logos", "Company logos", run_ingest_logos, tickers=tickers, run_id=rid)
     _optional("us_ingest_fx_rates", "Exchange rates", run_ingest_fx_rates, run_id=rid, backfill=backfill)
 
@@ -117,6 +119,7 @@ def _india_bronze(names: List[str], rid: str, skip_news: bool, period: Optional[
         run_ingest_mutual_funds(run_id=rid, backfill=backfill)
     with _job_marker("ingest_instruments"):
         run_ingest_instruments(run_id=rid)
+    _optional("update_stock_list", "Stock list", run_update_stock_list, run_id=rid)
     with _job_marker("ingest_logos"):
         run_ingest_logos(run_id=rid)
     _optional("ingest_fx_rates", "Exchange rates", run_ingest_fx_rates, run_id=rid, backfill=backfill)

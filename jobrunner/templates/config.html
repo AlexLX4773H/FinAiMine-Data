@@ -29,7 +29,7 @@
 {% endif %}
 {% if notice %}<div class="notice" role="status">{{ notice }}{% if queued_run %} <a href="/runs/{{ queued_run }}">Open the run</a>{% endif %}</div>{% endif %}
 {% if tab in ('universe', 'ingestion', 'scoring') %}{% include "partials/config_editor.html" %}
-{% elif tab == 'state' %}{% include "partials/config_state.html" %}
+{% elif tab == 'state' %}<p class="muted filter-empty" data-filter-empty-for="config-state" hidden></p>{% include "partials/config_state.html" %}
 {% else %}{% include "partials/config_history.html" %}{% endif %}
 </div>
 {% endblock %}

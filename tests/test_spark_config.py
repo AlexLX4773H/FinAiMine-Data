@@ -1,9 +1,21 @@
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 from config import spark_config
 from config.spark_config import spark_schema_for
+
+
+def test_spark_string_arrays_keep_unknown_and_empty_separate():
+    class Spark:
+        def createDataFrame(self, data, schema):
+            assert schema["indexes"].dataType.simpleString() == "array<string>"
+            return data.indexes.tolist()
+
+    values = [None, [], ["first", "second"]]
+    frame = pd.DataFrame({"indexes": pd.Series(values, dtype=pd.ArrowDtype(pa.list_(pa.string())))})
+    assert spark_config.to_spark_df(Spark(), frame) == values
 
 
 def test_schema_maps_dtypes():

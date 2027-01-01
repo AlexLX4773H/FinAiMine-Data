@@ -323,10 +323,10 @@ def _market(market: Market | None) -> Market:
 
 def state_sources(market: Market | None = None) -> tuple[str, ...]:
     if _market(market) == US:
-        return ("prices", "intraday", "news", "fundamentals", "sec_filings", "instruments", "logos",
+        return ("prices", "intraday", "news", "fundamentals", "sec_filings", "instruments", "stocks", "logos",
                 "fx_rates", "transform_silver", "transform_gold", "train", "qa")
     return ("prices", "intraday", "bhavcopy", "mutual_funds", "news", "fundamentals", "nse_filings",
-            "instruments", "logos", "fx_rates", "transform_silver", "transform_gold", "train", "qa")
+            "instruments", "stocks", "logos", "fx_rates", "transform_silver", "transform_gold", "train", "qa")
 
 
 def windowed_sources(market: Market | None = None) -> tuple[str, ...]:

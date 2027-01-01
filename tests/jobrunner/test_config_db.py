@@ -261,7 +261,7 @@ def test_v5_database_migrates_to_v6_preserving_users_and_api_token_rules(tmp_pat
     db = Db(path)
     db.init()
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 12
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db_module.SCHEMA_VERSION == 13
         actual_users = conn.execute(
             "SELECT username, role, password_hash, disabled, session_epoch, created_at, updated_at, last_login_at "
             "FROM users ORDER BY username"
@@ -283,7 +283,7 @@ def test_v5_database_migrates_to_v6_preserving_users_and_api_token_rules(tmp_pat
     assert db.get_user("v_user").role == "viewer"
     db.init()  # running init twice is harmless
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
         assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 4
 
 
@@ -295,6 +295,8 @@ def test_api_token_table_rules(db):
         db.insert_token("other", "admin", "c" * 64, "2026-12-09T00:00:00+00:00")  # never admin
     with pytest.raises(sqlite3.IntegrityError):
         db.insert_token("other_v", "viewer", "d" * 64, "2026-12-09T00:00:00+00:00")  # never viewer
+    with pytest.raises(sqlite3.IntegrityError):
+        db.insert_token("other_plus", "reader_plus", "e" * 64, "2026-12-09T00:00:00+00:00")
     row = db.get_token_by_hash("a" * 64)
     assert (row.name, row.role, row.revoked, row.last_used_at) == ("finaimine-ai", "reader", False, None)
     assert db.revoke_token("finaimine-ai") is True and db.get_token_by_hash("a" * 64).revoked is True

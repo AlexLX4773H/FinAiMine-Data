@@ -16,10 +16,10 @@
     <div class="job-title">{% if view == 'pipelines' %}<a href="/pipelines/builtin/{{ spec.id }}" title="See its steps">{{ spec.title }}</a>{% else %}{{ spec.title }}{% endif %}
       {%- if nbi.convertible %}
       <a class="job-nb-link" href="/jobs/{{ spec.id }}/notebook" title="Open as notebook"
-         aria-label="Open {{ spec.title }} as a notebook"><img src="/static/notebook.svg" alt="" width="16" height="16"></a>
+         aria-label="Open {{ spec.title }} as a notebook"><img src="{{ static_url('notebook.svg') }}" alt="" width="16" height="16"></a>
       {%- else %}
       <a class="job-nb-link job-nb-script" href="/jobs/{{ spec.id }}/notebook" title="Script only — view source"
-         aria-label="View the source of {{ spec.title }} (script only)"><img src="/static/script.svg" alt="" width="16" height="16"></a>
+         aria-label="View the source of {{ spec.title }} (script only)"><img src="{{ static_url('script.svg') }}" alt="" width="16" height="16"></a>
       {%- endif %}
     </div>
     <div class="muted small">{{ spec.description }}</div>

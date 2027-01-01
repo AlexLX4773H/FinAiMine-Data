@@ -55,6 +55,14 @@ Found logos are checked again after 30 days. Stocks without a logo are checked o
 - Browsers load logos directly from Wikimedia and company websites, so those servers can see a visitor's IP address.
 - Logos are trademarks of their companies, and some on Wikipedia are not freely licensed. Check that before you publish the dashboard to other people.
 
+### Stock lists and index maps
+
+**Update stock list** and **US update stock list** run after the instrument lists in the daily pipelines. They replace `operations.stocks` and `us_operations.stocks` with one row per configured stock or ETF, including its enabled flag. Removing a stock from the configuration removes its row on the next run. The stock list backup and restore jobs cover these rows only. Tracking requests stay separate.
+
+The jobs check the [Nifty 50 CSV](https://www.niftyindices.com/IndexConstituent/ind_nifty50list.csv) and [Wikipedia's S&P 500 list](https://en.wikipedia.org/wiki/List_of_S%26P_500_companies) when a country's saved list is missing or over seven days old. A failed check keeps the last good list. The log names members missing from the enabled stocks. On an existing installation, enable `BSE.NS`, `ETERNAL.NS`, `INDIGO.NS`, `JIOFIN.NS` and `MAXHEALTH.NS` in the Indian universe through the Config API if missing. New defaults do not overwrite existing lists.
+
+The market overview returns each stock's `indexes` as `maps`. A list such as `["nifty50"]` or `["sp500"]` identifies its maps, `[]` means no match, and `null` means membership is unknown. To add an index from an existing source, add one entry to `config/indexes.py` and run the stock list job.
+
 ### Finding ISINs
 
 `bronze.instruments` holds the ISIN of every listed NSE/BSE stock, ETF and AMFI mutual fund. `bronze.bhavcopy` does not store ISINs.
@@ -125,7 +133,7 @@ Some choices worth knowing:
 
 FinAiMine-Data also supports S&P 500 stocks in completely separate databases (`us_bronze`, `us_silver`, `us_gold`, `us_operations`, `us_backup`), config files (`config_store/us/`), run state, jobs (`us_*`), pipelines and schedules. No table, setting or run state is shared with India; accounts, the rule that one job runs at a time, and the pace of requests to Yahoo are.
 
-- **Who can see it:** only **Writer**, **Contributor** and **Admin** accounts. Viewers and Readers see only India. That rule is fixed in code with no setting to change it.
+- **Who can see it:** only **Reader+**, **Writer**, **Contributor** and **Admin** accounts. Viewers and Readers see only India. That rule is fixed in code with no setting to change it.
 - **What is collected and from where (all free, no paid API key):**
   - Daily prices, splits, dividends and 5-minute intraday bars from Yahoo Finance (`yfinance`; session 09:30–16:00 `America/New_York`, final after 16:15 `America/New_York`).
   - Fundamentals, company profiles and dated ownership snapshots (insiders % and institutions %) from Yahoo Finance.
@@ -145,7 +153,7 @@ This is a research tool, not financial advice.
 
 | Page | What it is for |
 |---|---|
-| **Jobs, Runs, Schedules** | Run ingestion, transforms, training, backups and maintenance by hand or on a timetable, with live logs. A scheduled run missed while the computer was off or asleep starts by itself a few minutes after it is back: once per schedule, oldest first. On Runs, search by job, run id, trigger or person, and click **Refresh** beside the filters to update both the list and the running status beside the title |
+| **Jobs, Runs, Schedules** | Run ingestion, transforms, training, backups and maintenance by hand or on a timetable, with live logs. A scheduled run missed while the computer was off or asleep starts by itself a few minutes after it is back: once per schedule, oldest first. List pages (Users, Schedules, Jobs, Pipelines, Tracking requests, Tables, Notebooks, Notebook files, and Config > run state — not Warehouse files or SQL editor) share a right-aligned search bar that filters from 2 characters, hides non-matching cards/groups, opens matching folders (restoring them when cleared), and clears with Escape or ×. On Runs, search by job, run id, trigger or person (updates automatically after you stop typing, from 2 characters or when cleared), and click **Refresh** beside the filters to update both the list and the running status beside the title |
 | **Pipelines** | Chain jobs and notebooks into one run. Click a pipeline to see the jobs it runs, in order. Opening a pipeline run (built-in or your own) starts on its jobs table showing each job's status and duration; click a started job to view or follow its own log |
 | **Tables, SQL editor** | Browse table schemas, previews, history and CREATE statements (each button toggles open and closed), see how much disk space each table and each layer takes, run read-only SQL, and clear query history (all for the admin, own queries for others) |
 | **Notebooks** | JupyterLab with Spark ready to use |
@@ -161,16 +169,19 @@ Each role includes everything the one before it can do:
 |---|---|
 | **Viewer** | Use the dashboard, save preferences and watchlists, search and request tracking, and use the dashboard assistant (no workspace, JupyterLab or API tokens; predictions off by default) |
 | **Reader** | View every page except Users, run read-only SQL and see predictions, for Indian stocks only: tables, jobs, runs, notebooks and wiki entries about US stocks stay hidden |
+| **Reader+** | Same permissions as Reader, with US data and predictions as well as India |
 | **Writer** | Run and cancel jobs, pipelines and notebooks |
 | **Contributor** | Edit config, schedules, pipelines and notebooks, open JupyterLab and review tracking requests (trusted role — can read and change container state files such as `jobrunner.db` and `accounts_delta`, for example an account's password hash, though it lacks the portfolio key) |
 | **Admin** | Manage users, access requests and API tokens |
 
 ## Accounts and sign-up
 
+The Data wiki page "User roles: who can see and do what" compares all roles in detail.
+
 ### Account types
 
 - **Admin** comes only from `JOBRUNNER_USERNAME` / `JOBRUNNER_PASSWORD` in `deploy/casaos/.env` and is never stored in SQLite or the Delta mirror.
-- **Database accounts** (`viewer`, `reader`, `writer`, `contributor`) are stored in SQLite (`state_dir/jobrunner.db`) and managed on the **Users** page. Every **Viewer** (whether created by the admin or self-registered) keeps the dashboard assistant; predictions follow `JOBRUNNER_VIEWER_PREDICTIONS`.
+- **Database accounts** (`viewer`, `reader`, `reader_plus`, `writer`, `contributor`) are stored in SQLite (`state_dir/jobrunner.db`) and managed on the **Users** page. Every **Viewer** (whether created by the admin or self-registered) keeps the dashboard assistant; predictions follow `JOBRUNNER_VIEWER_PREDICTIONS`.
 - Passwords use Argon2id (`m=65536 KiB`, `t=3`, `p=1`). Existing scrypt hashes keep working and upgrade automatically on the next successful login.
 - **Contributor** is a trusted role: notebooks and jobs can read and change `/data/state`, including `jobrunner.db` (for example, an account's password hash) and `accounts_delta`. Portfolios are encrypted with a key only `finaimine-jobs` holds, so Contributors can't read them directly, though they can still tamper with state files. Grant Contributor only to people you trust as admin.
 
@@ -194,13 +205,14 @@ docker compose -f deploy/casaos/docker-compose.yml exec -u app finaimine-jobs \
 Signed-in users can request a higher role from the dashboard profile page (`/profile`):
 
 - Email is required before submitting a request and is **unverified** (no verification email or password recovery is sent).
+- Viewers and Readers can request Reader+. Reader+ accounts can request Writer or Contributor.
 - Only one pending request is allowed per user, and users must withdraw a pending request before changing their email.
 - On **Users**, the admin sees pending requests (plus a 30-second pending count badge) and approves the exact requested role or rejects it. Verify the person's identity independently before approving higher access, especially Contributor.
 - Changing a user's role manually or disabling the account cancels any pending request.
 
 ### Where accounts are stored
 
-- **Authority:** `state_dir/jobrunner.db` (SQLite, schema v12) holds accounts (including permanent `account_id`, excluded from the Delta mirror), `session_epoch`, `last_login_at`, `signup_daily_counts`, `reserved_usernames`, `access_requests`, encrypted portfolios and their metadata (`portfolio_meta`), runs, schedules, pipelines, tokens and query history.
+- **Authority:** `state_dir/jobrunner.db` (SQLite, schema v13) holds accounts (including permanent `account_id`, excluded from the Delta mirror), `session_epoch`, `last_login_at`, `signup_daily_counts`, `reserved_usernames`, `access_requests`, encrypted portfolios and their metadata (`portfolio_meta`), runs, schedules, pipelines, tokens and query history.
 - **Delta mirror:** `state_dir/accounts_delta` is a separate operational Delta table maintained off the event loop by `finaimine-jobs`. It stores `username`, `email`, `role`, `password_hash` (Argon2id/scrypt hash string, never a plaintext password), `disabled`, `created_via`, `created_at`, and `updated_at` — **not** `session_epoch`, `last_login_at`, or access requests. Change Data Feed is never enabled on it. It is outside the warehouse, `TABLE_PATHS`, Spark catalog, Tables, Storage, wiki and AI mounts.
 - A plain login updates only `last_login_at` in SQLite and causes no Delta commit unless it upgrades a legacy scrypt hash.
 - **Not a backup substitute:** `accounts_delta` is a mirror only, with no restore command. Always back up `jobrunner.db` (and `user_state.db`, AI state, warehouse and config) consistently. Vacuum runs daily with a 168-hour minimum retention, so old Parquet files and backups can retain removed usernames past vacuum.
@@ -506,7 +518,7 @@ Back up the warehouse, config and state (`jobrunner.db`, `user_state.db`, and AI
 
 **Coming from schema v8 (plain-text portfolios):** update **FinAiMine-Data and FinAiMine-UI together** because `/api/me` now includes `account_id` and portfolio routes require the `X-FinAiMine-Expected-Account` header. On first start, `finaimine-jobs` assigns each account a permanent `account_id`, encrypts existing portfolios with `JOBRUNNER_PORTFOLIO_KEY` (or `JOBRUNNER_SECRET_KEY`), removes the old plain-text tables, and records a cleanup-pending flag until `VACUUM` and WAL truncation are verified (portfolio routes return 503 until cleanup finishes; the rest of the app still starts). Backups taken before this version may still hold plain-text portfolios. If you change the key later without keeping the old value in `JOBRUNNER_PORTFOLIO_KEY`, the key check fails and every portfolio route (writes included) returns 503 without deleting or modifying anything until you restore the key. If there are no stored portfolios, a new key replaces the check value automatically. Recreated same-name accounts start empty (both portfolios and tracking requests).
 
-**Coming from a version without US stocks (schema v10 or older):** update **FinAiMine-Data, FinAiMine-AI and FinAiMine-UI together**. Stop the containers and back up the warehouse, the config folder, `jobrunner.db`, `user_state.db` and AI's `chat.db` first: the first start changes both databases, and older images refuse the new `jobrunner.db`. Your Indian tables, config, schedules and pipelines stay as they are. New are the `us/` folder in the config folder and the US jobs and pipelines, with three schedules that are **switched off**; the `us_*` tables come with the first US load. Only the Writer, Contributor and Admin roles see any of it. For that load, see [US stocks](#us-stocks).
+**Coming from a version without US stocks (schema v10 or older):** update **FinAiMine-Data, FinAiMine-AI and FinAiMine-UI together**. Stop the containers and back up the warehouse, the config folder, `jobrunner.db`, `user_state.db` and AI's `chat.db` first: the first start changes both databases, and older images refuse the new `jobrunner.db`. Your Indian tables, config, schedules and pipelines stay as they are. New are the `us/` folder in the config folder and the US jobs and pipelines, with three schedules that are **switched off**; the `us_*` tables come with the first US load. Only Reader+, Writer, Contributor and Admin accounts see US data. For that load, see [US stocks](#us-stocks).
 
 For a rollback from schema v7 or newer, stop all writes and close public ingress first, restore matching pre-upgrade backups (AI's `chat.db` included) and images together, delete stale `-wal`/`-shm` sidecars from the restore target, and archive `state_dir/accounts_delta` so it rebuilds cleanly from the restored SQLite database. Older images skip newer versions and cannot verify Argon2id hashes, so never just downgrade `PRAGMA user_version`.
 

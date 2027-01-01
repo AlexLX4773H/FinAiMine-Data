@@ -21,7 +21,8 @@ from jobrunner.jobs import US_PREFIX, available_jobs, pipeline_steps
 from jobrunner.nbrender import markdown_html
 from jobrunner.tables import Column, table_schema
 from jobrunner.us_access import UsRules, job_side
-from workspace.catalog import LAYERS, layer_of, market_of, sql_name
+from jobrunner.wiki_roles import ROLES_ENTRY, ROLES_SUMMARY, ROLES_TITLE, roles_text
+from workspace.catalog import BACKUP_LAYERS, LAYERS, layer_of, market_of, sql_name
 
 KINDS = {
     "guide": "Guide", "model": "Prediction models", "table": "Tables", "source": "Sources",
@@ -123,7 +124,18 @@ _FENCE_LINE = re.compile(r"^\s*(`{3,}|~{3,})")
 _TABLE_BLOCK = re.compile(r"<table\b[^>]*>.*?</table>", re.S)
 
 # Each row documents the grain, processing, inputs and primary producer of a table.
+_STOCK_DETAILS = (
+    "Each run replaces the rows from universe.json, including disabled stocks. The dashboard reads map membership "
+    "from indexes. An empty list means no match and null means no list has loaded. Each list is checked again after "
+    "seven days. Download errors and implausible counts leave its previous list in use. To add an index, add an "
+    "Index entry in config/indexes.py with its ID, label, country, source, URL and minimum and maximum counts. "
+)
 TABLE_DOCS = {
+    "operations_stocks": (
+        "Tracked Indian stocks and their index memberships",
+        _STOCK_DETAILS + "Use IN and nifty for an NSE index constituent CSV. Nifty 50 uses nifty50.",
+        ("source:nifty_lists", "table:bronze_instruments", "table:silver_company_profile"), "update_stock_list",
+    ),
     "bronze_prices": (
         "Daily OHLCV and corporate actions per ticker and session",
         "Loads unadjusted bars, adjusted close, dividends and splits. Today's daily price is stored only after 15:45 IST. The ingestion can fill missing Nifty 50 closes from the official NSE index archive. "
@@ -318,6 +330,7 @@ TABLE_DOCS = {
 }
 
 SOURCES = {
+    "nifty_lists": ("Nifty index members", "NSE Indices publishes the Nifty 50 symbols in ind_nifty50list.csv at niftyindices.com."),
     "yahoo_finance": ("Yahoo Finance", "Yfinance supplies daily prices and corporate actions, news and fallback fundamentals."),
     "nse_index": ("NSE index close archive", "Official NSE index closes supply missing Nifty 50 sessions."),
     "nse_bhavcopy": ("NSE Bhavcopy", "Official NSE daily files supply trade totals and delivery statistics."),
@@ -366,6 +379,11 @@ GETTING_STARTED = (
 )
 
 US_TABLE_DOCS = {
+    "us_operations_stocks": (
+        "Tracked US stocks and their index memberships",
+        _STOCK_DETAILS + "Use US and wikipedia for a constituents table. The S&P 500 uses sp500.",
+        ("source:us_sp500", "table:us_bronze_instruments", "table:us_silver_company_profile"), "us_update_stock_list",
+    ),
     "us_bronze_prices": (
         "Daily OHLCV and corporate actions per US ticker and session",
         "Loads unadjusted bars, adjusted close, dividends, splits and close_source (yfinance when close is present, null otherwise) "
@@ -570,6 +588,7 @@ US_TABLE_DOCS = {
 }
 
 US_SOURCES = {
+    "us_sp500": ("S&P 500 members", "Wikipedia's List of S&P 500 companies supplies the symbols. Class shares such as BRK.B are stored as BRK-B."),
     "us_yahoo_finance": (
         "Yahoo Finance (US)",
         "Free, unofficial source via yfinance for daily prices, splits and dividends, 5-minute intraday bars, news, fundamentals, "
@@ -629,7 +648,7 @@ US_API_READERS = {
 _US_GUIDE_DETAILS = (
     "US stocks live in separate databases (us_bronze, us_silver, us_gold, us_operations, us_backup), separate config files "
     "(us/universe.json, us/ingestion.json, us/scoring.json), separate run state (us/state/) and history (us/.history/), and separate "
-    "us_* jobs, pipelines and schedules. Only Writer, Contributor and Admin accounts may see US data; Viewers and Readers see only India. "
+    "us_* jobs, pipelines and schedules. Only Reader+, Writer, Contributor and Admin accounts may see US data; Viewers and Readers see only India. "
     "That rule is fixed in code with no setting to change it. In this workspace it covers tables, SQL, storage folders, jobs, "
     "pipelines, runs and their logs, schedules, notebooks and the wiki: a Reader gets the same answer as for something that "
     "doesn't exist. A pipeline, notebook or run counts as US as soon as one part of it does. "
@@ -779,9 +798,9 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         "New installs fetch 10 years of daily stock and fund history (backfill_years in ingestion.json). "
         "ISINs for every NSE/BSE stock, ETF and AMFI fund live in bronze.instruments. "
         "On the Runs page, Refresh sits beside the filters and updates both the list and the status next to the title. "
-        "Runs can be searched across job/pipeline/notebook titles, target ids, run ids, triggers and who started them (including a pipeline's name when it ran). "
+        "Runs can be searched across job/pipeline/notebook titles, target ids, run ids, triggers and who started them (including a pipeline's name when it ran), updating automatically 300 ms after typing stops (from 2 characters, or when cleared). "
         "Opening a pipeline run (built-in or your own) starts on its jobs table showing which job is running; clicking a started job opens its own log section. "
-        "List pages (Jobs, Pipelines, Schedules, Users, Tracking requests, Notebooks, Notebook files, Warehouse files, Tables, SQL table list, and Config run state) share a browser search bar in the page head; Escape clears it. "
+        "List pages (Jobs, Pipelines, Schedules, Users, Tracking requests, Notebooks, Notebook files, Tables, and Config run state — not Warehouse files or the SQL editor) share a right-aligned search bar in the page head that filters from 2 characters, hides non-matching groups/cards, opens matching folders (restoring them when cleared), and clears with Escape or the × button. "
         "On the SQL editor, Clear History removes everyone's saved queries for the admin and only your own queries for other accounts. "
         "On the Tables page, Preview, Schema, History and CREATE toggle open and closed. "
         "Uploaded user portfolios are not warehouse tables: they are stored encrypted in the workspace SQLite database using a key only the web app holds "
@@ -813,6 +832,7 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
     add("guide:us-warehouse", "US stocks: warehouse and data flow",
         "Free US feeds enter us_bronze. us_silver cleans and scores the data. us_gold builds features, sentiment, a snapshot and return models.",
         _US_GUIDE_DETAILS, market="us")
+    add(ROLES_ENTRY, ROLES_TITLE, ROLES_SUMMARY, roles_text(settings), market="both")
     for slug, title, summary in US_MODEL_PAGES:
         add(_id("model", slug), title, summary, "", market="us")
     for idx, (slug, _, _) in enumerate(US_MODEL_PAGES):
@@ -836,7 +856,7 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         link("guide:us-warehouse", "External sources", _id("source", key))
 
     paths = workspace_paths()
-    specs = {spec.key: spec for layer in LAYERS for spec in medallion_ddls(layer)}
+    specs = {spec.key: spec for layer in BACKUP_LAYERS for spec in medallion_ddls(layer)}
     for key, path in paths.items():
         entry_id = _id("table", key)
         is_us_table = market_of(key) == US
@@ -868,7 +888,7 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
             summary = "US tracking requests from the dashboard, one row per account and Yahoo Finance symbol."
             details = ("Data validates symbols via yfinance. Stored in its own Delta table with the same accounts, secret and SQLite write lock "
                        "as India's tracking table. When an account is deleted, its US rows are re-keyed to random IDs too. "
-                       "Only Writer, Contributor and Admin accounts may see or review US requests; a contributor or admin enables, rejects or holds "
+                       "Only Reader+, Writer, Contributor and Admin accounts may see US requests; a contributor or admin enables, rejects or holds "
                        "them on Tracking requests (?market=us), updating us/universe.json for future US runs. "
                        "US pipelines do not populate or reset this table.")
             link(entry_id, "Sources", "source:us_yahoo_finance")
@@ -922,11 +942,12 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         else:
             link("guide:warehouse", layer.title() + " tables", entry_id)
 
-    for layer in LAYERS:
+    for layer in BACKUP_LAYERS:
         active = [key for key in cfg.TABLE_PATHS if layer_of(key) == layer]
         backups = [f"backup_{key}" for key in active]
         create = _id("job", f"create_{layer}_tables")
-        access(create, [*active, *backups], [*active, *backups])
+        if layer in LAYERS:
+            access(create, [*active, *backups], [*active, *backups])
         access(_id("job", f"backup_{layer}_tables"), active, backups)
         access(_id("job", f"restore_{layer}_tables"), backups, active)
     tables = bootstrap_tables(IN)
@@ -945,10 +966,11 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
                 link(source, "Ingestion jobs", _id("job", producer))
 
     us_tables_all = [US_PREFIX + k for k in cfg.table_paths_for(US)]
-    for layer in LAYERS:
+    for layer in BACKUP_LAYERS:
         us_active = [key for key in us_tables_all if layer_of(key) == f"us_{layer}"]
         us_backups = [f"us_backup_{key.removeprefix(US_PREFIX)}" for key in us_active]
-        access(_id("job", f"us_create_{layer}_tables"), [*us_active, *us_backups], [*us_active, *us_backups])
+        if layer in LAYERS:
+            access(_id("job", f"us_create_{layer}_tables"), [*us_active, *us_backups], [*us_active, *us_backups])
         access(_id("job", f"us_backup_{layer}_tables"), us_active, us_backups)
         access(_id("job", f"us_restore_{layer}_tables"), us_backups, us_active)
     us_boot = bootstrap_tables(US)

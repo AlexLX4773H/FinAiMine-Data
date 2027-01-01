@@ -75,6 +75,9 @@ _INDIA_JOBS = (
             "Every listed stock, ETF and mutual fund with its ISIN into bronze/instruments. Uploaded holdings are "
             "matched against it.",
             ("python", "-m", "etl.ingest_instruments"), (), 15),
+    JobSpec("update_stock_list", "Ingest", "Update stock list",
+            "Refresh tracked stocks and check Nifty 50 membership when the last list is over seven days old.",
+            ("python", "-m", "etl.update_stock_list"), (), 5),
     JobSpec("ingest_logos", "Ingest", "Company logos (Wikidata, Wikipedia, websites)",
             "A link to each tracked company's logo into silver/company_logos. Looks a stock up again after 30 days, "
             "or on every run if it has no logo yet.",
@@ -130,6 +133,8 @@ _INDIA_JOBS = (
     JobSpec("backup_gold_tables", "Backup", "Backup Gold tables",
             "Mirror all Gold tables into backup.gold_* Delta tables.",
             ("python", "-m", "etl.backup_tables", "--layer", "gold"), (), 30),
+    JobSpec("backup_operations_tables", "Backup", "Back up stock list", "Save a copy of the stock list.",
+            ("python", "-m", "etl.backup_tables", "--layer", "operations"), (), 30),
     JobSpec("restore_bronze_tables", "Backup", "Restore Bronze tables",
             "Restore rows from backup.bronze_* back into Bronze tables (column-aligned).",
             ("python", "-m", "etl.restore_tables", "--layer", "bronze"), (), 30),
@@ -139,6 +144,8 @@ _INDIA_JOBS = (
     JobSpec("restore_gold_tables", "Backup", "Restore Gold tables",
             "Restore rows from backup.gold_* back into Gold tables (column-aligned).",
             ("python", "-m", "etl.restore_tables", "--layer", "gold"), (), 30),
+    JobSpec("restore_operations_tables", "Backup", "Restore stock list", "Restore the stock list from its backup.",
+            ("python", "-m", "etl.restore_tables", "--layer", "operations"), (), 30),
 )
 
 # The US twin of each Indian job: title, description, minutes (about 500 stocks instead of about 70). Jobs that
@@ -170,6 +177,11 @@ _US_TWINS: Dict[str, Tuple[str, str, float]] = {
         "US fundamentals, profiles and ownership (yfinance)",
         "Revenue, net income, EPS, P/E and more into us_bronze/fundamentals. The same answers fill the company "
         "profiles and ownership, so each stock is asked for once.", 60),
+    "update_stock_list": (
+        "US update stock list",
+        "Refresh tracked US stocks and check S&P 500 membership when the last list is over seven days old.", 5),
+    "backup_operations_tables": ("US back up stock list", "Save a copy of the US stock list.", 30),
+    "restore_operations_tables": ("US restore stock list", "Restore the US stock list from its backup.", 30),
     "ingest_instruments": (
         "US instrument lists (Nasdaq, NYSE)",
         "Every stock and ETF listed on the US exchanges into us_bronze/instruments, from Nasdaq's symbol lists.", 15),
@@ -255,12 +267,12 @@ JOBS: Dict[str, JobSpec] = {spec.id: spec for spec in (*_INDIA_JOBS, *_us_jobs()
 # tests/test_ingest_windows.py runs run_pipeline.py against this list, so the two can't drift apart.
 _PIPELINE_STEPS = ("ingest_prices", "ingest_intraday", "ingest_bhavcopy", "ingest_news", "ingest_fundamentals",
                     "ingest_nse_filings", "ingest_mutual_funds",
-                    "ingest_instruments", "ingest_logos", "ingest_fx_rates", "transform_silver", "transform_gold",
+                    "ingest_instruments", "update_stock_list", "ingest_logos", "ingest_fx_rates", "transform_silver", "transform_gold",
                     "score_predictions", "train_models", "qa_checks")
 # The same for the US (tests/jobrunner/test_us_jobs.py). us_ingest_profile isn't a step: the fundamentals step
 # stores the profiles from the same Yahoo answers, and a second step would ask for every stock again.
 _US_PIPELINE_STEPS = ("us_ingest_prices", "us_ingest_intraday", "us_ingest_news", "us_ingest_fundamentals",
-                      "us_ingest_sec_filings", "us_ingest_instruments", "us_ingest_logos", "us_ingest_fx_rates",
+                      "us_ingest_sec_filings", "us_ingest_instruments", "us_update_stock_list", "us_ingest_logos", "us_ingest_fx_rates",
                       "us_transform_silver", "us_transform_gold", "us_score_predictions", "us_train_models",
                       "us_qa_checks")
 

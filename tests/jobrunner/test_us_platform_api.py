@@ -66,21 +66,21 @@ def _is_private(r) -> bool:
 
 # ------------------------------------------------------------------ the rule
 def test_only_listed_roles_see_the_us():
-    allowed = {role for role in ("viewer", "reader", "writer", "contributor", "admin", "owner", "", "Writer")
+    allowed = {role for role in ("viewer", "reader", "reader_plus", "writer", "contributor", "admin", "owner", "", "Writer")
                if sees_us(CurrentUser("x", role, False, "id"))}
-    assert allowed == {"writer", "contributor", "admin"}
+    assert allowed == {"reader_plus", "writer", "contributor", "admin"}
     assert US_ACCESS_DENIED_MSG == DENIED
 
 
 def test_session_answers_say_who_sees_the_us(world):
-    for role, sees in (("viewer", False), ("reader", False), ("writer", True), ("contributor", True), ("admin", True)):
+    for role, sees in (("viewer", False), ("reader", False), ("reader_plus", True), ("writer", True), ("contributor", True), ("admin", True)):
         c = world.client(role)
         assert c.get("/api/me").json()["us_access"] is sees
         assert c.get("/ui/whoami").json()["us_access"] is sees
 
 
 @pytest.mark.parametrize("public", [False, True], ids=["internal", "public"])
-def test_below_writer_every_us_route_is_refused(world, public, monkeypatch):
+def test_viewer_and_reader_every_us_route_is_refused(world, public, monkeypatch):
     opened = []
     real = Warehouse._entry
     monkeypatch.setattr(Warehouse, "_entry", lambda self, key: opened.append(self.market.id) or real(self, key))
@@ -94,8 +94,9 @@ def test_below_writer_every_us_route_is_refused(world, public, monkeypatch):
 
 
 @pytest.mark.parametrize("public", [False, True], ids=["internal", "public"])
-def test_writer_gets_only_us_data(world, public):
-    c = world.client("writer", public)
+@pytest.mark.parametrize("role", ["reader_plus", "writer"])
+def test_us_roles_get_only_us_data(world, public, role):
+    c = world.client(role, public)
     for path, text in US_PATHS:
         r = c.get(path)
         assert r.status_code == 200 and text in r.text, f"{path}: {r.status_code} {r.text[:300]}"
@@ -121,8 +122,8 @@ def test_any_other_market_is_422_for_everyone(world, query):
 
 def test_a_role_without_a_name_gets_nothing(world, monkeypatch):
     c = world.client("writer")
-    monkeypatch.setattr("jobrunner.auth.ROLES", ("viewer", "reader", "writer", "contributor", "admin", "guest"))
-    monkeypatch.setattr("jobrunner.users.ROLES", ("viewer", "reader", "writer", "contributor", "admin", "guest"))
+    monkeypatch.setattr("jobrunner.auth.ROLES", ("viewer", "reader", "reader_plus", "writer", "contributor", "admin", "guest"))
+    monkeypatch.setattr("jobrunner.users.ROLES", ("viewer", "reader", "reader_plus", "writer", "contributor", "admin", "guest"))
     real = world.app.state.users._resolve
     monkeypatch.setattr(world.app.state.users, "_resolve",
                         lambda *a, **k: dataclasses.replace(real(*a, **k), role="guest"))

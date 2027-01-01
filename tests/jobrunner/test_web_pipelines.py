@@ -166,14 +166,14 @@ def test_builtin_pipeline_page_lists_its_jobs_in_order(logged_in):
     daily = logged_in.get("/pipelines/builtin/pipeline_daily").text
     order = _positions(daily, ["Prices (yfinance)", "Intraday prices (5-minute)", "Bhavcopy + delivery % (NSE)", "News (RSS + yfinance)",
                                "Fundamentals (yfinance)", "NSE filings (shareholding, results, profile)",
-                               "Mutual fund NAVs (mftool)", "Instrument lists (NSE, BSE, AMFI)",
+                               "Mutual fund NAVs (mftool)", "Instrument lists (NSE, BSE, AMFI)", "Update stock list",
                                "Company logos (Wikidata, Wikipedia, websites)", "Exchange rate USD/INR", "Build Silver tables",
                                "Build Gold tables", "Score past predictions", "Data quality checks"])
     assert order == sorted(order)
-    assert "14 steps, in this order" in daily and "Train models" not in daily
+    assert "15 steps, in this order" in daily and "Train models" not in daily
     train = logged_in.get("/pipelines/builtin/pipeline_train").text
     order = _positions(train, ["Build Gold tables", "Train models + predictions", "Data quality checks"])
-    assert "15 steps, in this order" in train and order == sorted(order)
+    assert "16 steps, in this order" in train and order == sorted(order)
     models = logged_in.get("/pipelines/builtin/pipeline_models").text
     order = _positions(models, ["Score past predictions", "Train models + predictions", "Data quality checks"])
     assert "3 steps, in this order" in models and order == sorted(order)

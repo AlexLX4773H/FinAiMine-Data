@@ -10,6 +10,7 @@ from jobrunner import notebooks as nbs
 from jobrunner.auth import WRONG_LOGIN_MSG
 from jobrunner.db import RunRow, StepRow
 from jobrunner.ui_session import UI_SESSION_COOKIE
+from jobrunner.users import CurrentUser, sees_us
 
 @pytest.fixture
 def settings(settings, tmp_path):
@@ -180,6 +181,24 @@ def _sample_path(path):
     for key, value in values.items():
         path = path.replace(key, value)
     return path
+
+
+def test_reader_plus_route_permissions(app, client_as):
+    reader, plus, writer = [CurrentUser(role, role, False, role) for role in (R, "reader_plus", W)]
+    client = client_as("reader_plus")
+    assert client.get("/api/whoami").json() == {"user": "reader_plus1", "role": "reader_plus", "us_access": True}
+    for (method, path), required in declared_roles(app).items():
+        if required is None:
+            assert (method, path) in PUBLIC
+            continue
+        assert plus.can(required) == reader.can(required), path
+        if method == "GET":
+            assert (plus.can(required) and sees_us(plus)) == (writer.can(required) and sees_us(writer)), path
+        if not reader.can(required):
+            for market in ("in", "us"):
+                response = client.request(method, _sample_path(path), params={"market": market},
+                                          headers={"X-CSRF-Token": client.csrf}, follow_redirects=False)
+                assert response.status_code == 403, (method, path, market, response.text[:100])
 
 
 def test_viewer_gets_403_on_every_non_viewer_route(app, client_as):

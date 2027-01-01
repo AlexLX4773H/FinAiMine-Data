@@ -44,6 +44,15 @@ def _step_specs(*ids: str):
     return [JOBS[i] for i in ids]
 
 
+@pytest.mark.parametrize("prefix", ["", "us_"])
+def test_stock_list_step(prefix):
+    job = prefix + "update_stock_list"
+    steps = pipeline_steps(prefix + "pipeline_daily")
+    lines = [_log_line("13:30:00", "INFO", f">>> JOB {job}"),
+             _log_line("13:30:01", "INFO", f"<<< JOB {job} done")]
+    assert parse_run_steps(lines, steps, "SUCCEEDED").by_id(job).status == "SUCCEEDED"
+
+
 def test_parse_run_steps_all_states_and_skip_news():
     specs = _step_specs("us_ingest_prices", "us_ingest_intraday", "us_ingest_news", "us_ingest_fundamentals", "us_qa_checks")
     lines = [
@@ -199,14 +208,14 @@ def test_builtin_pipeline_run_pages_and_step_views(logged_in, db, settings):
     # Finished step of an active run: full lines, no streaming.
     done_step = logged_in.get("/runs/run_us_live?step=us_ingest_prices").text
     assert "← US full pipeline (incremental)" in done_step
-    assert "Job 1 of 12" in done_step
+    assert "Job 1 of 13" in done_step
     assert "Full log" in done_step
     assert "prices ok" in done_step
     assert "data-stream=" not in done_step
 
     # Running step of an active run: streams its own log and refreshes its own header.
     live_step = logged_in.get("/runs/run_us_live?step=us_ingest_news").text
-    assert "Job 3 of 12" in live_step
+    assert "Job 3 of 13" in live_step
     assert 'data-stream="/runs/run_us_live/stream?step=us_ingest_news"' in live_step
     assert 'data-header="/runs/run_us_live/partials/header?step=us_ingest_news"' in live_step
 
@@ -355,9 +364,7 @@ def test_every_client_search_page_has_search_field(logged_in, db, settings):
         ("/tracking-requests", "tracking"),
         ("/notebooks", "notebooks"),
         ("/storage/notebooks", "storage"),
-        ("/storage/warehouse", "storage"),
         ("/tables", "tables"),
-        ("/sql", "sql-tree"),
         ("/config?tab=state", "config-state"),
     ]
     for url, group in pages:
@@ -366,12 +373,17 @@ def test_every_client_search_page_has_search_field(logged_in, db, settings):
         assert f'id="search-{group}" type="search"' in body, url
         assert f'data-filter-list="{group}"' in body, url
 
+    # Warehouse files and SQL editor no longer have a search bar.
+    for url in ("/storage/warehouse", "/sql"):
+        body = logged_in.get(url).text
+        assert "data-search-for=" not in body, url
+        assert "data-filter-list=" not in body, url
+
     # Users search must not cover the API tokens table.
     users_html = logged_in.get("/users").text
     assert users_html.count('data-filter-list="users"') >= 1
     api_idx = users_html.index('id="api-tokens"')
     assert 'data-filter-list="users"' not in users_html[api_idx:]
 
-    # Storage search placeholders mention the open folder.
-    for url in ("/storage/notebooks", "/storage/warehouse"):
-        assert "in this folder" in logged_in.get(url).text
+    # Notebook files search placeholder mentions the open folder.
+    assert "in this folder" in logged_in.get("/storage/notebooks").text
