@@ -1,14 +1,11 @@
 """Tests for US stocks in the Wiki: market tagging, link isolation, content rules, scanner and filter."""
 
-import dataclasses
 import json
 import re
 import time
 
 import pytest
 
-from config import settings as cfg
-from config.markets import US
 from jobrunner import us_access, wiki
 from jobrunner.db import StepRow
 from jobrunner.us_access import UsRules
@@ -24,23 +21,7 @@ FX_ALLOWED_WORDS = re.compile(r"\b(?:INR|rupees?)\b", re.IGNORECASE)
 _WIKI_ENTRY_LINK = re.compile(r"/wiki\?entry=([a-z]+:[A-Za-z0-9_.:/-]+)")
 
 
-@pytest.fixture
-def settings(settings, tmp_path):
-    root = tmp_path / "notebooks"
-    root.mkdir()
-    return dataclasses.replace(settings, notebooks_dir=root)
-
-
-@pytest.fixture(autouse=True)
-def isolated_warehouse(monkeypatch, tmp_path):
-    monkeypatch.setattr(cfg, "DELTA_WAREHOUSE_PATH", tmp_path / "warehouse")
-    monkeypatch.setattr(cfg, "BACKUP_WAREHOUSE_PATH", tmp_path / "warehouse" / "_backup")
-    monkeypatch.setattr(cfg, "TABLE_PATHS", {
-        key: str(tmp_path / "warehouse" / key) for key in cfg.TABLE_PATHS
-    })
-    monkeypatch.setattr(cfg, "BACKUP_TABLE_PATHS", {
-        key: str(tmp_path / "warehouse" / key) for key in cfg.BACKUP_TABLE_PATHS
-    })
+pytestmark = pytest.mark.usefixtures("isolated_warehouse", "notebooks_dir")
 
 
 def _payload(client):

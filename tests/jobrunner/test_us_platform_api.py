@@ -12,7 +12,6 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 from deltalake import DeltaTable, write_deltalake
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from config import store
@@ -29,6 +28,7 @@ from jobrunner.platform.universe import as_stored
 from jobrunner.platform.warehouse import TABLES, Warehouse
 from jobrunner.users import US_ACCESS_DENIED_MSG, CurrentUser, sees_us
 from tests.jobrunner.us_world import LAST, login, PASSWORD, results_rows, workspace_login, world, WRITE
+from tests.jobrunner.web_helpers import api_routes
 
 DENIED = "US stocks are not available to this account."
 INDIAN = ("RELIANCE", "TCS", "INFY", "HDFCBANK", "^NSEI", ".NS")
@@ -159,15 +159,6 @@ def test_funds_are_not_found_for_the_us(world):
 
 
 # ------------------------------------------------------------------ every registered route
-def _api_routes(routes):
-    for route in routes:
-        inner = getattr(route, "original_router", None)
-        if inner is not None:
-            yield from _api_routes(inner.routes)
-        elif isinstance(route, APIRoute) and route.path.startswith("/api/"):
-            yield route
-
-
 def _depends_on(dependant, call) -> bool:
     return any(d.call is call or _depends_on(d, call) for d in dependant.dependencies)
 
@@ -187,7 +178,9 @@ def test_no_api_route_gives_a_reader_anything_of_the_us(world):
     c = world.client("reader")
     workspace = workspace_login(world, "reader1")
     seen = set()
-    for route in _api_routes(world.app.routes):
+    for route in api_routes(world.app.routes):
+        if not route.path.startswith("/api/"):
+            continue
         path = route.path
         for key, value in SAMPLE.items():
             path = path.replace(key, value)

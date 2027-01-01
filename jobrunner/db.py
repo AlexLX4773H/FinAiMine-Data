@@ -20,7 +20,6 @@ logger = logging.getLogger(__name__)
 ENV_ADMIN_ACCOUNT_ID = "env-admin"
 PORTFOLIO_META_CLEANUP = "cleanup_pending"
 PORTFOLIO_META_KEY_CHECK = "key_check"
-PORTFOLIO_META_TRACKING_DETACH = "tracking_detach_pending"
 
 
 def new_account_id() -> str:

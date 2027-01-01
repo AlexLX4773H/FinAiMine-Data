@@ -30,11 +30,7 @@ if __name__ == "__main__":
 '''
 
 
-@pytest.fixture
-def settings(settings, tmp_path):
-    nb = tmp_path / "nb"
-    nb.mkdir()
-    return dataclasses.replace(settings, notebooks_dir=nb)
+pytestmark = pytest.mark.usefixtures("notebooks_dir")
 
 
 def test_split_cells_order_and_kinds():

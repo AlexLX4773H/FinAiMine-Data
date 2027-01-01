@@ -36,7 +36,6 @@ logger = logging.getLogger(__name__)
 
 MFAPI_URL_TEMPLATE = "https://api.mfapi.in/mf/{code}"
 MAX_CODES = 2
-MAX_CODE_LEN = 10
 MAX_RANGE_YEARS = 40
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_ROWS_PER_SCHEME = 20_000

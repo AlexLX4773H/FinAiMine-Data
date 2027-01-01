@@ -6,10 +6,7 @@ import re
 from pathlib import Path
 
 import httpx
-import pandas as pd
-import pyarrow as pa
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from jobrunner.auth import make_need

@@ -1,9 +1,7 @@
-import dataclasses
 import json
 import re
 
 import pytest
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from jobrunner import notebooks as nbs
@@ -11,12 +9,9 @@ from jobrunner.auth import WRONG_LOGIN_MSG
 from jobrunner.db import RunRow, StepRow
 from jobrunner.ui_session import UI_SESSION_COOKIE
 from jobrunner.users import CurrentUser, sees_us
+from tests.jobrunner.web_helpers import api_routes
 
-@pytest.fixture
-def settings(settings, tmp_path):
-    nb = tmp_path / "nb"
-    nb.mkdir()
-    return dataclasses.replace(settings, notebooks_dir=nb)
+pytestmark = pytest.mark.usefixtures("notebooks_dir")
 
 
 PUBLIC = {
@@ -139,19 +134,9 @@ EXPECTED_ROLES = {
 }
 
 
-def _api_routes(routes):
-    """Yield every APIRoute, recursing into FastAPI's lazy _IncludedRouter wrappers."""
-    for route in routes:
-        inner = getattr(route, "original_router", None)
-        if inner is not None:
-            yield from _api_routes(inner.routes)
-        elif isinstance(route, APIRoute):
-            yield route
-
-
 def declared_roles(app):
     out = {}
-    for route in _api_routes(app.routes):
+    for route in api_routes(app.routes):
         roles = [getattr(d.dependency, "required_role", None) for d in route.dependencies]
         for method in route.methods:
             out[(method, route.path)] = next((r for r in roles if r), None)
@@ -270,7 +255,7 @@ def test_viewer_workspace_login_and_switch_are_refused_without_leaking_or_counti
 
 def test_api_tokens_work_only_on_the_config_and_state_api(app):
     token_routes = set()
-    for route in _api_routes(app.routes):
+    for route in api_routes(app.routes):
         if any(getattr(d.dependency, "allows_token", False) for d in route.dependencies):
             token_routes.add(route.path)
     assert token_routes and all(p.startswith(("/api/config", "/api/state")) for p in token_routes)

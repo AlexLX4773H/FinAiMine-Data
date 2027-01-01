@@ -3,20 +3,18 @@ Shared Spark SQL DDL, mirror backup, and column-aligned restore helpers for the 
 """
 
 import logging
-import re
 import shutil
 from dataclasses import dataclass, replace
 from importlib import import_module
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import List, Mapping, Optional, Sequence, Tuple
 
 from config import settings as cfg
 from config.spark_config import get_spark
 from workspace import catalog
+from workspace.catalog import quote_ident, sql_string
 
 logger = logging.getLogger(__name__)
-
-_PLAIN_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 @dataclass(frozen=True)
@@ -26,14 +24,6 @@ class TableDDL:
     key: str
     columns: Tuple[Tuple[str, str], ...]
     partition_by: Tuple[str, ...] = ()
-
-
-def quote_ident(name: str) -> str:
-    return name if _PLAIN_IDENT.match(name) else "`" + name.replace("`", "``") + "`"
-
-
-def sql_string(value: str) -> str:
-    return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def build_create_sql(table_name: str, spec: TableDDL, location: str) -> str:

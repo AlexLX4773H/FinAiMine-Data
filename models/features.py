@@ -243,7 +243,6 @@ def attach_horizon_label(
 
     cal_idx = panel["cal_idx"].to_numpy(dtype=int)
     adj = panel["adj_close"].to_numpy(dtype=float)
-    tickers = panel["ticker"].to_numpy()
 
     for ticker, arr_idx in panel.groupby("ticker", sort=False).indices.items():
         series = cal_adj_close.get(ticker)
@@ -262,3 +261,14 @@ def attach_horizon_label(
         labels[valid_rows[ok]] = (t_px[ok] / o_px[ok]) - 1.0
 
     return pd.Series(labels, index=panel.index, dtype=float)
+
+
+def usable_feature_cols(X: np.ndarray) -> list[int]:
+    """Column indices with at least two distinct finite values (guards sklearn binning on short histories)."""
+    usable: list[int] = []
+    for i in range(X.shape[1]):
+        col = X[:, i]
+        vals = col[np.isfinite(col)]
+        if vals.size >= 2 and np.any(vals != vals[0]):
+            usable.append(i)
+    return usable

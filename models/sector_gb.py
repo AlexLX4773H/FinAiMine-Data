@@ -7,7 +7,8 @@ import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
 from models.base import Forecaster, size_weight
-from models.context import MARKET_COLS, OWN_COLS, SECTOR_COLS, feature_matrix, usable_feature_cols
+from models.context import MARKET_COLS, OWN_COLS, SECTOR_COLS, feature_matrix
+from models.features import usable_feature_cols
 
 MIN_SECTOR_TRAIN_ROWS = 250
 SECTOR_FEATURE_COLS: tuple[str, ...] = OWN_COLS + SECTOR_COLS + MARKET_COLS

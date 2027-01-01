@@ -8,18 +8,15 @@ import datetime
 import io
 import json
 import logging
-from types import SimpleNamespace
-from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-import numpy as np
 import pandas as pd
 import pytest
 import yfinance as yf
 
 from config import settings, spark_config, store
 from config.markets import IN, US
-from config.spark_config import read_delta_table, write_delta_table
+from config.spark_config import read_delta_table
 from etl import (
     ingest_fundamentals as ifund,
     ingest_instruments as ii,

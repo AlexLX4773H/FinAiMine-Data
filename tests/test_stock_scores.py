@@ -1,7 +1,7 @@
 """Tests for etl.build_stock_scores (pure Piotroski and Magic Formula calculations + job)."""
 
 import logging
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd

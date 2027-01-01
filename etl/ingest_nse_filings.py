@@ -6,13 +6,12 @@ import math
 import re
 import sys
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from typing import Any, Mapping, Optional
 from zoneinfo import ZoneInfo
 
-import pandas as pd
 
-from config import settings, store
+from config import store
 from config.market_args import require_market
 from config.settings import TABLE_PATHS, equity_tickers, new_run_id, ticker_to_nse_symbol
 from config.spark_config import read_delta_table

@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from jobrunner.config import Settings, load_settings
 from jobrunner.db import Db
 from jobrunner.main import create_app
-from jobrunner.ui_session import EXPECTED_USER_HEADER, SESSION_SCOPE_HEADER, UI_SESSION_COOKIE, WORKSPACE_SESSION_COOKIE
+from jobrunner.ui_session import EXPECTED_USER_HEADER, SESSION_SCOPE_HEADER
 from jobrunner.users import PasswordBusyError
 
 TEST_PASSWORD = "test-password-123"

@@ -11,7 +11,6 @@ import argparse
 import datetime
 import logging
 import math
-import re
 import sys
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -23,6 +22,7 @@ from config.market_args import require_market
 from config.spark_config import read_delta_table, upsert_delta_table
 from config.store import KeyRange
 from etl import run_state
+from etl.currency import is_blank_currency, parse_currency_code
 from etl.us_profile import DEFAULT_WORKERS, run_yf_batch
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -36,8 +36,6 @@ MAX_WORKERS = DEFAULT_WORKERS  # 4
 _TIMESERIES_URL = "https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{symbol}"
 _TIMESERIES_ANCHORS = ("annualNetIncome", "annualTotalAssets", "annualOperatingRevenue", "annualTotalRevenue")
 _TIMESERIES_START = 1483142400  # 2016-12-31T00:00:00Z
-_CURRENCY_CODE_RE = re.compile(r"^[A-Z]{3}$")
-_MINOR_UNIT_CODES = frozenset({"GBX", "ZAC", "ILA"})
 _CONFLICT = "__CONFLICT__"
 
 _INCOME_LINES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
@@ -85,23 +83,6 @@ def _fnum(value: Any) -> Optional[float]:
     except (TypeError, ValueError):
         return None
     return n if math.isfinite(n) else None
-
-
-def _parse_currency_code(value: Any) -> Optional[str]:
-    if not isinstance(value, str):
-        return None
-    code = value.strip()
-    if not _CURRENCY_CODE_RE.match(code) or code in _MINOR_UNIT_CODES:
-        return None
-    return code
-
-
-def _is_blank_currency(value: Any) -> bool:
-    if value is None:
-        return True
-    if isinstance(value, float) and math.isnan(value):
-        return True
-    return isinstance(value, str) and not value.strip()
 
 
 def _col_period_end(col: Any) -> Optional[str]:
@@ -184,7 +165,7 @@ def _fetch_statement_currencies(ticker_obj: Any, symbol: str) -> Dict[str, str]:
             pe = str(entry.get("asOfDate") or "").strip()[:10]
             if len(pe) != 10:
                 continue
-            code = _parse_currency_code(entry.get("currencyCode"))
+            code = parse_currency_code(entry.get("currencyCode"))
             if code is not None:
                 seen.setdefault(pe, set()).add(code)
 
@@ -207,11 +188,11 @@ def _fallback_currency(ticker_obj: Any, symbol: str, *, is_us: bool) -> Optional
         return None
     raw_fin = info.get("financialCurrency")
     raw_quote = info.get("currency")
-    if _is_blank_currency(raw_fin):
+    if is_blank_currency(raw_fin):
         if not is_us and isinstance(raw_quote, str) and raw_quote.strip() == settings.CURRENCY:
             return settings.CURRENCY
         return None
-    code = _parse_currency_code(raw_fin)
+    code = parse_currency_code(raw_fin)
     if code is None:
         logger.warning("Unsupported financialCurrency %r for %s; storing null currency.", raw_fin, symbol)
     return code

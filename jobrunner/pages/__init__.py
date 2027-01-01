@@ -17,6 +17,15 @@ from jobrunner.db import Db
 from jobrunner.users import CurrentUser, Users
 from jobrunner.workspace_view import WorkspaceView
 
+MISMATCH_MSG = "The passwords don't match."
+
+
+def parse_request_id(raw: str) -> Optional[int]:
+    if not raw or not raw.isascii() or not raw.isdigit():
+        return None
+    value = int(raw)
+    return value if value >= 1 else None
+
 
 @dataclass
 class Web:

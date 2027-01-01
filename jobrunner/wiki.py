@@ -949,7 +949,6 @@ def build_catalog(settings: Settings, db: Db) -> list[dict]:
         is_us_table = market_of(key) == US
         layer = layer_of(key)
         base_layer = layer.removeprefix(US_PREFIX)
-        base_key = key.removeprefix(US_PREFIX)
         original = key.removeprefix("us_backup_") if key.startswith("us_backup_") else key.removeprefix("backup_")
         if key.startswith("us_backup_"):
             original = US_PREFIX + original

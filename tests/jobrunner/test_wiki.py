@@ -1,4 +1,3 @@
-import dataclasses
 import json
 import re
 
@@ -12,21 +11,7 @@ from jobrunner.ui_session import SESSION_SCOPE_HEADER
 from workspace.catalog import workspace_paths
 
 
-@pytest.fixture
-def settings(settings, tmp_path):
-    root = tmp_path / "notebooks"
-    root.mkdir()
-    return dataclasses.replace(settings, notebooks_dir=root)
-
-
-@pytest.fixture(autouse=True)
-def isolated_warehouse(monkeypatch, tmp_path):
-    monkeypatch.setattr(cfg, "TABLE_PATHS", {
-        key: str(tmp_path / "warehouse" / key) for key in cfg.TABLE_PATHS
-    })
-    monkeypatch.setattr(cfg, "BACKUP_TABLE_PATHS", {
-        key: str(tmp_path / "warehouse" / key) for key in cfg.BACKUP_TABLE_PATHS
-    })
+pytestmark = pytest.mark.usefixtures("isolated_warehouse", "notebooks_dir")
 
 
 def _payload(client):

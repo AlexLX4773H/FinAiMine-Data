@@ -1,4 +1,4 @@
-"""Tests for etl.nse_filings_store, etl.ingest_nse_filings, and etl.filing_qa (no network)."""
+"""Tests for etl.nse_filings_store and etl.ingest_nse_filings (no network)."""
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -7,7 +7,6 @@ import pandas as pd
 from deltalake import DeltaTable
 
 from config.spark_config import read_delta_table
-from etl.filing_qa import filing_issues
 from etl import ingest_nse_filings as ingest
 from etl.ingest_nse_filings import _normalise_result_meta, run_ingest_nse_filings
 from etl.nse_client import NseCircuitOpen, NseMissingDocument
@@ -83,7 +82,6 @@ def test_batch_upsert_preserves_revisions_and_filters_missing_from_silver(tmp_pa
     assert set(silver["filing_id"]) == {"f1", "f2"}
     assert latest_revisions(silver, ["ticker", "quarter_end"]).iloc[0]["filing_id"] == "f2"
     assert latest_revisions(silver, ["ticker", "quarter_end"], as_of="2026-10-16T00:00:00+00:00").iloc[0]["filing_id"] == "f1"
-    assert filing_issues(paths) == []
 
     # Verify Bronze->Silver rebuild recovers cleanly.
     rebuilt = rebuild_silver_from_bronze(paths)

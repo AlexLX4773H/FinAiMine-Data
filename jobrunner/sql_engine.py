@@ -18,7 +18,7 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Callable, Dict, List, Optional, Protocol, Set
+from typing import Callable, List, Optional, Protocol, Set
 
 from jupyter_client.manager import AsyncKernelManager
 

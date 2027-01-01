@@ -30,7 +30,7 @@ from jobrunner.platform.schemas import (
     StockGuessItem,
     StockPredictionsResponse,
 )
-from jobrunner.platform.universe import Universe, find_stock
+from jobrunner.platform.universe import Universe, UniverseStock, find_stock
 from jobrunner.platform.warehouse import COLUMNS, Warehouse, release_build_memory
 from models.horizons import HORIZON_BY_ID, HORIZONS, add_weekdays
 from models.registry import DEFAULT_MODEL_ID, ModelInfo, known_models
@@ -482,6 +482,17 @@ def get_board(wh: Warehouse) -> PredictionsBoard:
     )
 
 
+def _no_latest(model: str, horizon: str) -> PredictionsLatest:
+    return PredictionsLatest(
+        as_of=None,
+        source=PREDICTIONS_SOURCE,
+        model=model,
+        horizon=horizon,
+        run_at=None,
+        guesses=[],
+    )
+
+
 def get_latest(
     wh: Warehouse,
     uni: Universe,
@@ -494,25 +505,11 @@ def get_latest(
     h_sessions = HORIZON_BY_ID[chosen_horizon].sessions
 
     if snap.guesses.empty:
-        return PredictionsLatest(
-            as_of=None,
-            source=PREDICTIONS_SOURCE,
-            model=chosen_model,
-            horizon=chosen_horizon,
-            run_at=None,
-            guesses=[],
-        )
+        return _no_latest(chosen_model, chosen_horizon)
 
     sub = snap.guesses[(snap.guesses["model_id"] == chosen_model) & (snap.guesses["horizon"] == chosen_horizon)]
     if sub.empty:
-        return PredictionsLatest(
-            as_of=None,
-            source=PREDICTIONS_SOURCE,
-            model=chosen_model,
-            horizon=chosen_horizon,
-            run_at=None,
-            guesses=[],
-        )
+        return _no_latest(chosen_model, chosen_horizon)
 
     logos = logos_for(wh)
     rows_out: list[LatestGuessRow] = []
@@ -575,6 +572,18 @@ def get_latest(
     )
 
 
+def _no_stock_guesses(stock: UniverseStock, model: str, horizon: str) -> StockPredictionsResponse:
+    return StockPredictionsResponse(
+        symbol=stock.symbol,
+        name=stock.name,
+        model=model,
+        horizon=horizon,
+        source=PREDICTIONS_SOURCE,
+        score=_empty_score(),
+        guesses=[],
+    )
+
+
 def get_stock_predictions(
     wh: Warehouse,
     uni: Universe,
@@ -590,27 +599,11 @@ def get_stock_predictions(
         return None
 
     if snap.guesses.empty:
-        return StockPredictionsResponse(
-            symbol=stock.symbol,
-            name=stock.name,
-            model=chosen_model,
-            horizon=chosen_horizon,
-            source=PREDICTIONS_SOURCE,
-            score=_empty_score(),
-            guesses=[],
-        )
+        return _no_stock_guesses(stock, chosen_model, chosen_horizon)
 
     sub, outcomes = _history(snap, stock.ticker, chosen_model, chosen_horizon)
     if sub.empty:
-        return StockPredictionsResponse(
-            symbol=stock.symbol,
-            name=stock.name,
-            model=chosen_model,
-            horizon=chosen_horizon,
-            source=PREDICTIONS_SOURCE,
-            score=_empty_score(),
-            guesses=[],
-        )
+        return _no_stock_guesses(stock, chosen_model, chosen_horizon)
 
     score = _live_score(sub)
     ordered = _sort_guesses_newest_first(sub).iloc[:STOCK_HISTORY_LIMIT]

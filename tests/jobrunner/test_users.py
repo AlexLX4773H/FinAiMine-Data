@@ -4,7 +4,6 @@ import re
 
 import pytest
 
-from jobrunner.config import load_settings
 from jobrunner.db import UserRecord
 from jobrunner.users import (
     DB_ROLES, ENV_ADMIN_ACCOUNT_ID, ROLE_LABELS, ROLES, SESSION_MAX_AGE_S, TOKEN_ROLES, CurrentUser, Users,

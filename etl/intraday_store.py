@@ -165,7 +165,7 @@ def _finite_or_none(value: object) -> Optional[float]:
     return num if math.isfinite(num) else None
 
 
-def _is_conflict_error(exc: BaseException) -> bool:
+def is_conflict_error(exc: BaseException) -> bool:
     if isinstance(exc, CommitFailedError):
         return True
     if isinstance(exc, DeltaError):
@@ -222,7 +222,7 @@ def file_lock(path: Path, timeout_s: float = LOCK_TIMEOUT_S) -> Iterator[None]:
         tlock.release()
 
 
-def _has_delta_log(path: Path) -> bool:
+def has_delta_log(path: Path) -> bool:
     return (path / "_delta_log").is_dir()
 
 
@@ -230,7 +230,7 @@ def _empty_frame() -> pd.DataFrame:
     return pd.DataFrame({col: pd.Series(dtype="object") for col in COLUMNS})
 
 
-def _quote_sql_str(value: str) -> str:
+def quote_sql_str(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
@@ -289,7 +289,7 @@ def _to_arrow(df: pd.DataFrame) -> pa.Table:
     return pa.Table.from_pylist(records, schema=SCHEMA)
 
 
-def _retry_sleep(attempt: int) -> None:
+def retry_sleep(attempt: int) -> None:
     time_mod.sleep(min(1.0, 0.05 * (2 ** attempt)) + random.uniform(0.0, 0.04))
 
 
@@ -297,14 +297,14 @@ def _old_scale_predicate(
     split_replace: Mapping[str, date], replace_from: Optional[date], market: Market | None,
 ) -> str:
     tz = (market or settings.MARKET_PROFILE).tz
-    since = f" AND t.session_date >= {_quote_sql_str(replace_from.isoformat())}" if replace_from else ""
+    since = f" AND t.session_date >= {quote_sql_str(replace_from.isoformat())}" if replace_from else ""
     parts = []
     for ticker, split_date in sorted(split_replace.items()):
         day_after = datetime.combine(split_date + timedelta(days=1), time.min, tzinfo=tz)
         parts.append(
-            f"(t.ticker = {_quote_sql_str(ticker.upper())} "
-            f"AND t.session_date < {_quote_sql_str(split_date.isoformat())}{since} "
-            f"AND to_timestamp(t._ingested_at) < to_timestamp({_quote_sql_str(format_iso_utc(day_after))}))"
+            f"(t.ticker = {quote_sql_str(ticker.upper())} "
+            f"AND t.session_date < {quote_sql_str(split_date.isoformat())}{since} "
+            f"AND to_timestamp(t._ingested_at) < to_timestamp({quote_sql_str(format_iso_utc(day_after))}))"
         )
     return " OR ".join(parts)
 
@@ -380,7 +380,7 @@ def upsert_bars(
     path = Path(table_path) if table_path is not None else table_path_default()
     lpath = Path(lock_path) if lock_path is not None else lock_path_for(path)
     dates = sorted({str(d) for d in clean["session_date"].tolist()})
-    date_list = ", ".join(_quote_sql_str(_as_date(d).isoformat()) for d in dates)
+    date_list = ", ".join(quote_sql_str(_as_date(d).isoformat()) for d in dates)
     predicate = (
         f"t.session_date IN ({date_list}) "
         "AND t.ticker = s.ticker "
@@ -396,13 +396,13 @@ def upsert_bars(
         arrow_tbl = _to_arrow(clean)
         for attempt in range(MAX_COMMIT_RETRIES):
             try:
-                if not _has_delta_log(path):
+                if not has_delta_log(path):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     try:
                         write_deltalake(str(path), arrow_tbl, mode="error", partition_by=["session_date"])
                         return len(clean)
                     except (DeltaError, FileExistsError) as exc:
-                        if not _has_delta_log(path) and not _is_conflict_error(exc):
+                        if not has_delta_log(path) and not is_conflict_error(exc):
                             raise
                 dt = DeltaTable(str(path))
                 update_pred = (
@@ -421,17 +421,17 @@ def upsert_bars(
                 merge.execute()
                 return len(clean)
             except (CommitFailedError, DeltaError, TableNotFoundError) as exc:
-                if attempt + 1 >= MAX_COMMIT_RETRIES or not _is_conflict_error(exc):
+                if attempt + 1 >= MAX_COMMIT_RETRIES or not is_conflict_error(exc):
                     raise
                 logger.warning("Intraday Delta conflict on attempt %d; retrying (%s).", attempt + 1, exc)
-                _retry_sleep(attempt)
+                retry_sleep(attempt)
     return len(clean)
 
 
 def list_partitions(*, table_path: Optional[Path | str] = None) -> list[str]:
     """Return sorted ``session_date`` partition values from the Delta log (no data file scan)."""
     path = Path(table_path) if table_path is not None else table_path_default()
-    if not _has_delta_log(path):
+    if not has_delta_log(path):
         return []
     dt = DeltaTable(str(path))
     actions = pa.table(dt.get_add_actions(flatten=True))
@@ -454,7 +454,7 @@ def read_bars(
     if not wanted_tickers or not wanted_dates:
         return _empty_frame()
     path = Path(table_path) if table_path is not None else table_path_default()
-    if not _has_delta_log(path):
+    if not has_delta_log(path):
         return _empty_frame()
 
     # Push down only the partition column to deltalake: deltalake 1.6.6 can mix string and
@@ -586,14 +586,14 @@ def delete_older_than(
     """Delete partitions with ``session_date < cutoff_date``. Returns number of removed partitions."""
     cutoff_str = _as_date(cutoff_date).isoformat()
     path = Path(table_path) if table_path is not None else table_path_default()
-    if not _has_delta_log(path):
+    if not has_delta_log(path):
         return 0
     old = [p for p in list_partitions(table_path=path) if p < cutoff_str]
     if not old:
         return 0
 
     lpath = Path(lock_path) if lock_path is not None else lock_path_for(path)
-    predicate = f"session_date < {_quote_sql_str(cutoff_str)}"
+    predicate = f"session_date < {quote_sql_str(cutoff_str)}"
     with file_lock(lpath):
         for attempt in range(MAX_COMMIT_RETRIES):
             try:
@@ -603,10 +603,10 @@ def delete_older_than(
                 DeltaTable(str(path)).delete(predicate)
                 return len(old)
             except (CommitFailedError, DeltaError) as exc:
-                if attempt + 1 >= MAX_COMMIT_RETRIES or not _is_conflict_error(exc):
+                if attempt + 1 >= MAX_COMMIT_RETRIES or not is_conflict_error(exc):
                     raise
                 logger.warning("Intraday Delta delete conflict on attempt %d; retrying (%s).", attempt + 1, exc)
-                _retry_sleep(attempt)
+                retry_sleep(attempt)
     return 0
 
 
@@ -689,7 +689,7 @@ def read_daily_nifty_dates(
 ) -> list[date]:
     """Read the market index's session dates from ``bronze_prices`` using partition/ticker pushdown."""
     path = Path(prices_path) if prices_path is not None else Path(settings.TABLE_PATHS["bronze_prices"])
-    if not _has_delta_log(path):
+    if not has_delta_log(path):
         return []
     index = (market or settings.MARKET_PROFILE).index_ticker
     tbl = DeltaTable(str(path)).to_pyarrow_table(columns=["date"], filters=[("ticker", "=", index)])
@@ -724,7 +724,7 @@ def read_daily_splits(
     if not wanted:
         return {}
     path = Path(prices_path) if prices_path is not None else Path(settings.TABLE_PATHS["bronze_prices"])
-    if not _has_delta_log(path):
+    if not has_delta_log(path):
         return {}
     dt = DeltaTable(str(path))
     cols = set(field.name for field in dt.schema().fields)
@@ -762,7 +762,7 @@ def read_prev_daily_close(
     """Close price of ``ticker`` from the last session strictly before ``before_date``, or None."""
     target = _as_date(before_date).isoformat()
     path = Path(prices_path) if prices_path is not None else Path(settings.TABLE_PATHS["bronze_prices"])
-    if not _has_delta_log(path):
+    if not has_delta_log(path):
         return None
     clean_ticker = str(ticker).strip().upper()
     if not clean_ticker:

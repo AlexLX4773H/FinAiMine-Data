@@ -4,7 +4,6 @@ import re
 
 import pytest
 from fastapi.responses import PlainTextResponse
-from fastapi.routing import APIRoute
 from itsdangerous import TimestampSigner
 
 from jobrunner.auth import make_need, require_csrf, require_csrf_unless_token, require_ui_csrf
@@ -12,6 +11,7 @@ from jobrunner.db import RunRow, StepRow
 from jobrunner.platform.routes import require_json_write
 from jobrunner.tracking import _require_tracking_write
 from jobrunner.users import ROLES
+from tests.jobrunner.web_helpers import api_routes
 
 TEST_PASSWORD = "test-password-123"
 _CSRF_RE = re.compile(r'name="csrf-token" content="([^"]+)"')  # as in conftest
@@ -196,16 +196,6 @@ def test_login_page_sends_a_logged_in_user_home(logged_in):
     assert logged_in.get("/login", follow_redirects=False).headers["location"] == "/"
 
 
-def _api_routes(routes):
-    """Yield every APIRoute, recursing into FastAPI's lazy _IncludedRouter wrappers."""
-    for route in routes:
-        inner = getattr(route, "original_router", None)
-        if inner is not None:
-            yield from _api_routes(inner.routes)
-        elif isinstance(route, APIRoute):
-            yield route
-
-
 def test_every_route_goes_through_need(app):
     public = {"/api/health", "/login", "/switch-account", "/api/whoami", "/ui/whoami", "/ui/login", "/ui/switch",
               "/ui/signup-enabled", "/ui/signup"}
@@ -221,7 +211,7 @@ def test_every_route_goes_through_need(app):
         "/api/me/holdings/match",
         "/api/me/holdings/track",
     }
-    for route in _api_routes(app.routes):
+    for route in api_routes(app.routes):
         deps = [d.dependency for d in route.dependencies]
         roles = [getattr(d, "required_role", None) for d in deps]
         if route.path in public:

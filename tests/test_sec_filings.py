@@ -21,8 +21,6 @@ from etl.sec_client import (
     SecCircuitOpen,
     SecClient,
     SecDisallowedUrl,
-    SecInvalidResponse,
-    SecNotFound,
     SecTransientError,
     validate_sec_url,
 )

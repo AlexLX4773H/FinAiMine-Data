@@ -11,8 +11,6 @@ from datetime import datetime, timezone
 import logging
 import math
 from pathlib import Path
-import random
-import time as time_mod
 from typing import Optional, Sequence
 
 import pandas as pd
@@ -22,7 +20,16 @@ from deltalake import DeltaTable, write_deltalake
 from deltalake.exceptions import CommitFailedError, DeltaError, TableNotFoundError
 
 from config import settings
-from etl.intraday_store import file_lock, format_iso_utc, lock_path_for, parse_iso_utc
+from etl.intraday_store import (
+    file_lock,
+    format_iso_utc,
+    has_delta_log,
+    is_conflict_error,
+    lock_path_for,
+    parse_iso_utc,
+    quote_sql_str,
+    retry_sleep,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,27 +77,6 @@ def table_path_default() -> Path:
     return Path(settings.TABLE_PATHS[TABLE_KEY])
 
 
-def _has_delta_log(path: Path) -> bool:
-    return (path / "_delta_log").is_dir()
-
-
-def _quote_sql_str(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
-
-
-def _is_conflict_error(exc: BaseException) -> bool:
-    if isinstance(exc, CommitFailedError):
-        return True
-    if isinstance(exc, DeltaError):
-        msg = str(exc).lower()
-        return any(tok in msg for tok in ("conflict", "concurrent", "already exists", "version", "commit"))
-    return False
-
-
-def _retry_sleep(attempt: int) -> None:
-    time_mod.sleep(min(1.0, 0.05 * (2 ** attempt)) + random.uniform(0.0, 0.04))
-
-
 def _valid_nav(value: object) -> Optional[float]:
     if value is None:
         return None
@@ -113,7 +99,7 @@ def read_scheme_nav(
     if not code:
         return EMPTY_CACHE
     path = Path(table_path) if table_path is not None else table_path_default()
-    if not _has_delta_log(path):
+    if not has_delta_log(path):
         return EMPTY_CACHE
 
     dt = DeltaTable(str(path))
@@ -209,7 +195,7 @@ def upsert_scheme_nav(
     path = Path(table_path) if table_path is not None else table_path_default()
     lpath = Path(lock_path) if lock_path is not None else lock_path_for(path)
     predicate = (
-        f"t.scheme_code = {_quote_sql_str(code)} "
+        f"t.scheme_code = {quote_sql_str(code)} "
         "AND t.scheme_code = s.scheme_code "
         "AND t.date = s.date"
     )
@@ -220,13 +206,13 @@ def upsert_scheme_nav(
         # metadata when the incoming batch omits existing dates.
         for attempt in range(MAX_COMMIT_RETRIES):
             try:
-                if not _has_delta_log(path):
+                if not has_delta_log(path):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     try:
                         write_deltalake(str(path), arrow_tbl, mode="error")
                         return len(records)
                     except (DeltaError, FileExistsError) as exc:
-                        if not _has_delta_log(path) and not _is_conflict_error(exc):
+                        if not has_delta_log(path) and not is_conflict_error(exc):
                             raise
                 dt = DeltaTable(str(path))
                 (
@@ -237,12 +223,12 @@ def upsert_scheme_nav(
                 )
                 return len(records)
             except (CommitFailedError, DeltaError, TableNotFoundError) as exc:
-                if attempt + 1 >= MAX_COMMIT_RETRIES or not _is_conflict_error(exc):
+                if attempt + 1 >= MAX_COMMIT_RETRIES or not is_conflict_error(exc):
                     raise
                 logger.warning(
                     "Fund NAV cache Delta conflict on attempt %d; retrying (%s).",
                     attempt + 1,
                     exc,
                 )
-                _retry_sleep(attempt)
+                retry_sleep(attempt)
     return len(records)

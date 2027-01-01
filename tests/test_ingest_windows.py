@@ -11,7 +11,7 @@ import run_pipeline
 from config import spark_config, store
 from config.markets import IN
 from config.store import KeyRange, SourceState
-from etl import ingest_bhavcopy, ingest_mutual_funds, ingest_news, ingest_prices, intraday_store, run_state
+from etl import ingest_bhavcopy, ingest_mutual_funds, ingest_news, ingest_prices, run_state
 from jobrunner.jobs import JOBS, pipeline_steps
 from scripts import check_sources
 

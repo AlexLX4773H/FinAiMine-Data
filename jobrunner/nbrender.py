@@ -9,7 +9,7 @@ from typing import Any, List, Mapping, Optional
 
 import bleach
 import mistune
-from markupsafe import Markup, escape
+from markupsafe import Markup
 
 MD_TAGS = ["p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "code", "pre", "em", "strong", "a",
            "blockquote", "table", "thead", "tbody", "tr", "th", "td", "hr", "br"]

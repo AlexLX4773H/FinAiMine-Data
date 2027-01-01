@@ -19,6 +19,7 @@ BACKUP_LAYERS = (*LAYERS, "operations")
 # A word that starts with us_: every database, table and job of the US has such a name. The one rule for it, also for
 # SQL (jobrunner/sql_engine.py) and notebooks (jobrunner/us_access.py). `previous_close` and `status_us` don't match.
 US_NAME = re.compile(rf"(?<![a-z0-9]){US.db_prefix}", re.IGNORECASE)
+_PLAIN_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def workspace_paths() -> Dict[str, str]:
@@ -73,7 +74,11 @@ def sql_name(key: str) -> str:
     return f"{layer}.{key[len(layer) + 1:]}"
 
 
-def _sql_string(value: str) -> str:
+def quote_ident(name: str) -> str:
+    return name if _PLAIN_IDENT.match(name) else "`" + name.replace("`", "``") + "`"
+
+
+def sql_string(value: str) -> str:
     return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
@@ -119,11 +124,11 @@ def register_tables(spark, table_paths: Optional[Mapping[str, str]] = None) -> L
             prev = _LOG_V0_STAMPS.get((id(spark), name))
             if stamp is not None and prev is not None and stamp != prev:
                 spark.sql(f"DROP TABLE IF EXISTS {name}")
-                spark.sql(f"CREATE TABLE IF NOT EXISTS {name} USING DELTA LOCATION {_sql_string(path)}")
+                spark.sql(f"CREATE TABLE IF NOT EXISTS {name} USING DELTA LOCATION {sql_string(path)}")
                 _LOG_V0_STAMPS[(id(spark), name)] = stamp
                 added.append(name)
             continue
-        spark.sql(f"CREATE TABLE IF NOT EXISTS {name} USING DELTA LOCATION {_sql_string(path)}")
+        spark.sql(f"CREATE TABLE IF NOT EXISTS {name} USING DELTA LOCATION {sql_string(path)}")
         done.add(name)
         if stamp is not None:
             _LOG_V0_STAMPS[(id(spark), name)] = stamp

@@ -22,7 +22,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from config import store as config_store
 from config.markets import IN
-from jobrunner.auth import (check_expected_account, check_expected_user, make_platform_need,
+from jobrunner.auth import (check_expected_account, check_expected_user, declared_length, make_platform_need,
                             origin_allowed as _auth_origin_allowed)
 from jobrunner.config import Settings
 from jobrunner.country import Country, country, india_only, require_us, today_ist, us_country
@@ -161,11 +161,6 @@ def get_universe(request: Request, wh: Warehouse = Depends(get_warehouse)) -> Un
     return load_universe(root, wh)
 
 
-def own_origin(request: Request) -> str:
-    """The origin this request was made to (scheme honors X-Forwarded-Proto when trusted by uvicorn)."""
-    return f"{request.url.scheme}://{request.url.netloc}"
-
-
 def origin_allowed(request: Request) -> bool:
     """Delegate to the shared origin check (exact own HTTPS Origin on public hosts, return_origins internally)."""
     return _auth_origin_allowed(request)
@@ -192,13 +187,6 @@ def _check_key(key: str, request: Request) -> None:
         raise HTTPException(400, "Unknown state key.")
     if key.startswith(US_KEY_PREFIX):
         require_us(request)
-
-
-def _declared_length(request: Request) -> int:
-    try:
-        return int(request.headers.get("content-length", "0"))
-    except ValueError:
-        raise HTTPException(400, "Bad Content-Length.") from None
 
 
 def _not_tracked_stock(symbol: str) -> HTTPException:
@@ -266,7 +254,7 @@ def register(app: FastAPI, web: Web) -> None:
         store: StateStore = Depends(get_state_store),
     ):
         _check_key(key, request)
-        if _declared_length(request) > MAX_BODY_BYTES:
+        if declared_length(request) > MAX_BODY_BYTES:
             raise HTTPException(413, TOO_LARGE)
         chunks: list[bytes] = []
         received = 0

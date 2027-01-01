@@ -13,7 +13,6 @@ from pyspark.sql.utils import AnalysisException  # noqa: E402
 
 from config import settings as cfg  # noqa: E402
 from config import spark_config  # noqa: E402
-from config.markets import US  # noqa: E402
 from jobrunner.users import US_ACCESS_DENIED_MSG  # noqa: E402
 from workspace import catalog, notebook_helpers, sql_kernel  # noqa: E402
 from workspace.sql_kernel import BLOCKED_FUNCTIONS, check_plan, harden_session  # noqa: E402

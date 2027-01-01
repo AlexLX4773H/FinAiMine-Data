@@ -28,7 +28,7 @@ from jobrunner.auth import (
 )
 from jobrunner.db import AccessRequestRow
 from jobrunner.host_policy import NOT_FOUND_MSG, is_dashboard_host, is_public_host
-from jobrunner.pages import Web
+from jobrunner.pages import MISMATCH_MSG, Web, parse_request_id
 from jobrunner.platform.schemas import (
     AccessRequestIn,
     AccessRequestOut,
@@ -63,7 +63,6 @@ from jobrunner.users import (
     check_password_rules,
 )
 
-MISMATCH_MSG = "The passwords don't match."
 
 
 def _request_out(row: Optional[AccessRequestRow]) -> Optional[AccessRequestOut]:
@@ -76,13 +75,6 @@ def _request_out(row: Optional[AccessRequestRow]) -> Optional[AccessRequestOut]:
         status=row.status,  # type: ignore[arg-type]
         created_at=row.created_at,
     )
-
-
-def _parse_request_id(raw: str) -> Optional[int]:
-    if not raw or not raw.isascii() or not raw.isdigit():
-        return None
-    value = int(raw)
-    return value if value >= 1 else None
 
 
 def _dashboard_origins(request: Request, web: Web) -> tuple[str, ...]:
@@ -356,7 +348,7 @@ def register(app: FastAPI, web: Web) -> None:
         _require_db_user_write(request)
         raw = await read_bounded_body(request, MAX_ACCOUNT_BODY_BYTES)
         parse_strict_json(raw, EmptyBodyIn)
-        parsed_id = _parse_request_id(request_id)
+        parsed_id = parse_request_id(request_id)
         if parsed_id is None:
             raise HTTPException(status_code=409, detail=STALE_REQUEST_MSG)
         sess = ui_session(request)

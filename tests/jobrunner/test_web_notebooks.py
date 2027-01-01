@@ -1,6 +1,5 @@
 """The Notebooks page: tree, create, open (JupyterLab in a frame), run as a job, rendered output."""
 
-import dataclasses
 import json
 
 import pytest
@@ -9,11 +8,7 @@ from jobrunner import notebooks as nbs
 from jobrunner.db import RunRow
 
 
-@pytest.fixture
-def settings(settings, tmp_path):
-    nb = tmp_path / "nb"
-    nb.mkdir()
-    return dataclasses.replace(settings, notebooks_dir=nb)
+pytestmark = pytest.mark.usefixtures("notebooks_dir")
 
 
 def write_nb(settings, rel, title="x"):
