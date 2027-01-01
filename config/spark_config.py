@@ -418,8 +418,9 @@ def upsert_delta_table(
     try:
         dt = DeltaTable(table_path)
         predicate = " AND ".join([f"t.{c} = s.{c}" for c in key_cols])
+        source = pa.Table.from_pandas(df, preserve_index=False)  # a frame would bring its index along as a column
         (
-            dt.merge(df, predicate=predicate, source_alias="s", target_alias="t", merge_schema=True)
+            dt.merge(source, predicate=predicate, source_alias="s", target_alias="t", merge_schema=True)
             .when_matched_update_all()
             .when_not_matched_insert_all()
             .execute()

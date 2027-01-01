@@ -296,6 +296,8 @@ def test_every_reader_route_hides_us(busy, us_user):
 def test_a_link_to_a_us_item_answers_like_one_to_nothing(busy, us_user):
     reader, allowed = workspace_login(busy, "reader1"), workspace_login(busy, us_user)
     busy.ids.usrunning = "usrunning"
+    # Linux tells US_GOLD from us_gold, so there it is nobody's folder.
+    nobodys = () if (busy.root / "US_GOLD").exists() else ("/storage/warehouse?path=US_GOLD",)
     problems = []
     for (method, path), decision in DECISIONS.items():
         for us_url, missing_url in decision.items if isinstance(decision, Hides) else ():
@@ -308,7 +310,7 @@ def test_a_link_to_a_us_item_answers_like_one_to_nothing(busy, us_user):
                         for r in (got, nothing)]
                 if got.status_code != 404 or nothing.status_code != 404 or not same or kept[0] != kept[1]:
                     problems.append((us_url, got.status_code, got.text[:120], nothing.status_code, nothing.text[:120]))
-            if "/../" not in us_url and "/sql/cancel" not in us_url and "/usrunning" not in us_url:
+            if "/../" not in us_url and "/sql/cancel" not in us_url and "/usrunning" not in us_url and us_url not in nobodys:
                 answer = ask(allowed, method, us_url)
                 if answer.status_code not in (200, 404) or (answer.status_code == 404 and "can't be read" not in answer.text):
                     problems.append((us_url, us_user, answer.status_code, answer.text[:120]))
