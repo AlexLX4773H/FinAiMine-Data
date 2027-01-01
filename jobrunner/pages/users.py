@@ -15,7 +15,7 @@ from jobrunner.auth import OUTCOME_FAILURE, OUTCOME_NEITHER, OUTCOME_SUCCESS, cl
 from jobrunner.config import normalize_username
 from jobrunner.db import StaleAccountError, StaleRequestError, TrackingDetachError, UserRecord
 from jobrunner.host_policy import is_public_host
-from jobrunner.pages import Web
+from jobrunner.pages import MISMATCH_MSG, Web, parse_request_id
 from jobrunner.ui_session import SCOPE_WORKSPACE
 from jobrunner.users import (
     DB_ROLES,
@@ -31,20 +31,12 @@ from jobrunner.users import (
 )
 
 ENV_ADMIN_MSG = "The admin is set in deploy/casaos/.env."
-MISMATCH_MSG = "The passwords don't match."
 CONTRIBUTOR_OPTION = "Contributor — can run any code; give only to people you'd trust as admin"
 
 
 def _shown(message: str) -> Markup:
     """Fixed copy as element text: its quotes stay as written (the message holds no user input)."""
     return Markup(html.escape(message, quote=False))
-
-
-def _parse_request_id(raw: str) -> Optional[int]:
-    if not raw or not raw.isascii() or not raw.isdigit():
-        return None
-    value = int(raw)
-    return value if value >= 1 else None
 
 
 def register(app: FastAPI, web: Web) -> None:
@@ -120,7 +112,7 @@ def register(app: FastAPI, web: Web) -> None:
 
     @app.post("/users/access-requests/{request_id}/approve", dependencies=web.need("admin", csrf=True))
     def approve_access_request(request: Request, request_id: str):
-        parsed_id = _parse_request_id(request_id)
+        parsed_id = parse_request_id(request_id)
         if parsed_id is None:
             return after(request, STALE_REQUEST_MSG, status_code=409)
         try:
@@ -131,7 +123,7 @@ def register(app: FastAPI, web: Web) -> None:
 
     @app.post("/users/access-requests/{request_id}/reject", dependencies=web.need("admin", csrf=True))
     def reject_access_request(request: Request, request_id: str):
-        parsed_id = _parse_request_id(request_id)
+        parsed_id = parse_request_id(request_id)
         if parsed_id is None:
             return after(request, STALE_REQUEST_MSG, status_code=409)
         try:

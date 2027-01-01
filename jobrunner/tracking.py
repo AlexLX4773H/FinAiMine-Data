@@ -23,9 +23,11 @@ from config import store
 from config.markets import IN, Market
 from config.store import ConfigError
 from jobrunner.auth import (
+    CSRF_HEADER_VALUE,
     STALE_ACCOUNT_MSG,
     check_expected_account,
     check_expected_user,
+    declared_length,
     origin_allowed as _auth_origin_allowed,
 )
 from jobrunner.country import Country, country
@@ -47,7 +49,6 @@ SYMBOL_RE = re.compile(r"^[A-Z0-9][A-Z0-9.&\-]{0,31}$")
 HISTORY_STAMP_RE = re.compile(r"^universe\.(\d{8}T\d{12}Z)\.[a-z0-9._-]{1,40}\.json$")
 HISTORY_STAMP_FORMAT = "%Y%m%dT%H%M%S%fZ"
 
-CSRF_HEADER_VALUE = "FinAiMine"
 SEARCH_MAX_RESULTS = 20
 MAX_QUERY_LENGTH = 80
 MAX_REQUEST_BODY_BYTES = 4096
@@ -396,13 +397,6 @@ def _row_out(
     }
 
 
-def _declared_length(request: Request) -> int:
-    try:
-        return int(request.headers.get("content-length", "0"))
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Bad Content-Length.") from None
-
-
 def _refresh_membership(
     db: TrackingTable, symbols: List[str], snapshot: _UniverseSnapshot
 ) -> Dict[str, Tuple[bool, Optional[str]]]:
@@ -721,7 +715,7 @@ def list_tracking_requests(request: Request, c: Country = Depends(country)) -> L
     dependencies=[Depends(_require_user), Depends(country), Depends(_require_tracking_write)],
 )
 async def create_tracking_request(request: Request, c: Country = Depends(country)) -> JSONResponse:
-    if _declared_length(request) > MAX_REQUEST_BODY_BYTES:
+    if declared_length(request) > MAX_REQUEST_BODY_BYTES:
         raise HTTPException(status_code=413, detail="Request body is too large.")
     chunks: List[bytes] = []
     received = 0

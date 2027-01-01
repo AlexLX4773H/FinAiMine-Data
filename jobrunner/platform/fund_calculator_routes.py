@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from config import store as config_store
 from config.markets import IN
-from jobrunner.auth import check_expected_user, make_platform_need, origin_allowed
+from jobrunner.auth import check_expected_user, declared_length, make_platform_need, origin_allowed
 from jobrunner.country import india_only
 from jobrunner.platform.fund_calculator import (
     CalculatorBadRequest,
@@ -60,13 +60,6 @@ def _require_json_write(request: Request) -> None:
     check_expected_user(request)
 
 
-def _declared_length(request: Request) -> int:
-    try:
-        return int(request.headers.get("content-length", "0"))
-    except ValueError:
-        raise HTTPException(400, "Bad Content-Length.") from None
-
-
 def register_fund_calculator(app: FastAPI, web: Web) -> None:
     """Register /api/funds/calculator/search and /api/funds/calculator/nav."""
     if not hasattr(app.state, "fund_calculator_service"):
@@ -104,7 +97,7 @@ def register_fund_calculator(app: FastAPI, web: Web) -> None:
         service: FundCalculatorService = Depends(_get_service),
         today: date = Depends(_today_ist),
     ):
-        if _declared_length(request) > MAX_NAV_BODY_BYTES:
+        if declared_length(request) > MAX_NAV_BODY_BYTES:
             raise HTTPException(413, "Request body is too large.")
         chunks: list[bytes] = []
         received = 0

@@ -314,6 +314,13 @@ def origin_allowed(request: Request) -> bool:
     return origin == own or origin in return_origins
 
 
+def declared_length(request: Request) -> int:
+    try:
+        return int(request.headers.get("content-length", "0"))
+    except ValueError:
+        raise HTTPException(400, "Bad Content-Length.") from None
+
+
 def check_expected_user(request: Request) -> None:
     """Reject writes from a stale tab when ``X-FinAiMine-Expected-User`` disagrees with the active user."""
     raw = request.headers.get(EXPECTED_USER_HEADER)
