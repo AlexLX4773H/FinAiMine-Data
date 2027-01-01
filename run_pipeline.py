@@ -20,6 +20,8 @@ from typing import Callable, Iterator, List, Optional
 from config import settings, store
 from config.market_args import require_market
 from config.settings import new_run_id
+from etl.build_stock_scores import run_build_stock_scores
+from etl.ingest_annual_statements import run_ingest_annual_statements
 from etl.ingest_bhavcopy import run_ingest_bhavcopy
 from etl.ingest_fundamentals import run_ingest_fundamentals
 from etl.ingest_fx_rates import run_ingest_fx_rates
@@ -96,6 +98,7 @@ def _us_bronze(names: List[str], tickers: Optional[List[str]], rid: str, skip_ne
         except ProfileError:
             job.fail()
             logger.warning("Company profiles failed; continuing pipeline.", exc_info=True)
+    _optional("us_ingest_annual_statements", "Annual statements ingest", run_ingest_annual_statements, tickers=names, run_id=rid)
     _optional("us_ingest_sec_filings", "SEC filings ingest", run_ingest_sec_filings, tickers=tickers, run_id=rid)
     _optional("us_ingest_instruments", "Instrument lists", run_ingest_instruments, run_id=rid)
     _optional("us_update_stock_list", "US stock list", run_update_stock_list, run_id=rid)
@@ -114,6 +117,7 @@ def _india_bronze(names: List[str], rid: str, skip_news: bool, period: Optional[
             run_ingest_news(tickers=names, run_id=rid)
     with _job_marker("ingest_fundamentals"):
         run_ingest_fundamentals(tickers=names, run_id=rid)
+    _optional("ingest_annual_statements", "Annual statements ingest", run_ingest_annual_statements, tickers=names, run_id=rid)
     _optional("ingest_nse_filings", "NSE filings ingest", run_ingest_nse_filings, tickers=names, run_id=rid)
     with _job_marker("ingest_mutual_funds"):
         run_ingest_mutual_funds(run_id=rid, backfill=backfill)
@@ -153,6 +157,7 @@ def run_full_pipeline(
     logger.info(">>> STEP 3: GOLD")
     with _job_marker(f"{prefix}transform_gold"):
         run_gold_pipeline(run_id=rid)
+    _optional(f"{prefix}build_stock_scores", "Stock scores", run_build_stock_scores, run_id=rid)
 
     scoring_error: Optional[Exception] = None
     logger.info(">>> STEP 3.5: SCORE PREDICTIONS")

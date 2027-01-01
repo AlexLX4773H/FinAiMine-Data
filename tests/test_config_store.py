@@ -37,7 +37,10 @@ def test_defaults_are_valid_and_seeded(cfg):
 def test_defaults_keep_todays_lists(cfg):
     store.ensure_seeded(env={})
     u = store.load("universe")
-    assert len(u.stocks) == 56 and [i.ticker for i in u.indices] == ["^NSEI"]
+    assert len(u.stocks) == 62 and [i.ticker for i in u.indices] == ["^NSEI", "^NSEBANK", "^BSESN"]
+    by_ticker = {s.ticker: s for s in u.stocks}
+    for ticker in ("AUBANK.NS", "CANBK.NS", "IDFCFIRSTB.NS", "PNB.NS", "UNIONBANK.NS", "YESBANK.NS"):
+        assert ticker in by_ticker and by_ticker[ticker].enabled and by_ticker[ticker].name
     assert store.tracked_schemes(u) == ["120716", "119551", "102885", "122639", "118989", "125497", "120503",
                                         "107578"]
     assert store.load("ingestion").backfill_years == 10
@@ -61,7 +64,7 @@ def test_env_values_are_ignored_after_seeding_with_a_warning(cfg, monkeypatch, c
     monkeypatch.setenv("TRACKED_TICKERS", "TCS.NS")
     with caplog.at_level(logging.WARNING, logger="config.store"):
         u = store.load("universe")
-    assert len(u.stocks) == 56
+    assert len(u.stocks) == 62
     assert "TRACKED_TICKERS is set but ignored: this now comes from" in caplog.text
 
 

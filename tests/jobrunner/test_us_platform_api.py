@@ -43,6 +43,7 @@ US_ROUTES = [
     ("/api/stocks/AAPL/intraday", "AAPL"),
     ("/api/stocks/AAPL/shareholding", "AAPL"),
     ("/api/stocks/AAPL/financial-performance", "AAPL"),
+    ("/api/stocks/AAPL/scores", "AAPL"),
     ("/api/news", "AAPL"),
     ("/api/predictions/board", "pooled-gb"),
     ("/api/predictions/latest", "AAPL"),
@@ -502,7 +503,7 @@ def test_closes_read_the_quick_way_are_the_same_closes():
     calendar = pd.Index([date(2026, 12, d) for d in (3, 4, 7, 8)], dtype=object)
     old = dated(frame, "close")
     old = old[~old.index.duplicated(keep="last")].reindex(calendar)
-    pd.testing.assert_series_equal(stock_rows._on_calendar(frame, "close", calendar), old)
+    pd.testing.assert_series_equal(stock_rows.on_calendar(frame, "close", calendar), old)
     assert window_return_pct(old, days=1) == 100.0 and window_return_pct(old, days=5) is None
 
 

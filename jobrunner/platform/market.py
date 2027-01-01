@@ -9,13 +9,15 @@ import statistics
 
 import pandas as pd
 
+from config import indexes
 from jobrunner.config import Settings
-from jobrunner.platform.calc import num, round_price, round_value
+from jobrunner.platform.calc import num, prev_value, round_price, round_value, window_return_pct
 from jobrunner.platform.schemas import (
     Breadth,
     CloseBar,
     CoveredSymbol,
     DayCounts,
+    IndexOverview,
     MapEntry,
     MarketOverview,
     Movers,
@@ -34,6 +36,7 @@ from jobrunner.platform.stock_rows import (
     map_returns_for,
     model_for,
     nifty_quote,
+    on_calendar,
     sentiment_day_rows,
     stock_source,
     strip_row_predictions,
@@ -69,6 +72,42 @@ def _nifty(t: Snapshot) -> NiftyOverview:
         date=t.as_of if close is not None else None,
         bars_1y=_nifty_bars(t),
     )
+
+
+def _bars_1y(series: pd.Series, as_of: str | None) -> list[CloseBar]:
+    if as_of is None or series.empty:
+        return []
+    cutoff = (pd.Timestamp(as_of) - pd.DateOffset(years=1)).date()
+    window = series[series.index >= cutoff]
+    return [CloseBar(date=day.isoformat(), close=round_price(close)) for day, close in window.items()]
+
+
+def _index_overviews(wh: Warehouse, t: Snapshot) -> list[IndexOverview]:
+    """One entry per registry index of the country whose ticker has rows in the warehouse."""
+    out: list[IndexOverview] = []
+    for spec in indexes.indexes_for(wh.market.id):
+        if spec.ticker not in t.features:
+            continue
+        if spec.ticker == wh.market.index_ticker:
+            base = _nifty(t)
+        else:
+            series = on_calendar(t.features[spec.ticker], "close", t.calendar)
+            raw_close = num(series.iloc[-1]) if len(series) else None
+            if raw_close is None:
+                close = change = None
+            else:
+                prev = prev_value(series)
+                close = round_price(raw_close)
+                change = round_price(None if prev is None else raw_close - prev)
+            base = NiftyOverview(
+                close=close,
+                change=change,
+                change_pct=round_value(window_return_pct(series, days=1)),
+                date=t.as_of if close is not None else None,
+                bars_1y=_bars_1y(series, t.as_of),
+            )
+        out.append(IndexOverview(id=spec.id, name=spec.label, **base.model_dump()))
+    return out
 
 
 # ---- movers and breadth ----------------------------------------------------------------
@@ -205,6 +244,7 @@ def build_market_overview(
         as_of=t.as_of,
         source=stock_source(include_predictions),
         nifty=_nifty(t),
+        indexes=_index_overviews(wh, t),
         breadth=_breadth(rows),
         movers=Movers(
             gainers=_sorted_moves(rows, up=True),

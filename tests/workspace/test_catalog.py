@@ -79,7 +79,7 @@ def test_register_tables_refreshes_when_commit_zero_changes(tmp_path):
 def test_workspace_paths_are_country_independent(load_settings, country):
     load_settings({"MARKET": country})
     paths = catalog.workspace_paths()
-    assert len(paths) == len(set(paths.values())) == 59 + 51
+    assert len(paths) == len(set(paths.values())) == 65 + 57
     for key, path in paths.items():
         market = catalog.market_of(key)
         assert catalog.physical_key(key.removeprefix("us_"), market) == key

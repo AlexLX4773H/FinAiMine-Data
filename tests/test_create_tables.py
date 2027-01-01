@@ -44,7 +44,7 @@ def test_medallion_ddls_cover_every_table_in_table_paths():
     assert len(covered) == len(set(covered)) == len(TABLE_PATHS)
     assert set(covered) == set(TABLE_PATHS)
     assert set(BACKUP_TABLE_PATHS) == {f"backup_{k}" for k in TABLE_PATHS}
-    assert len(BRONZE_DDLS) == 11 and len(SILVER_DDLS) == 10 and len(GOLD_DDLS) == 7
+    assert len(BRONZE_DDLS) == 12 and len(SILVER_DDLS) == 10 and len(GOLD_DDLS) == 9
 
 
 def test_build_create_sql_includes_columns_partition_and_location(tmp_path):

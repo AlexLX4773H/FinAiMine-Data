@@ -49,9 +49,9 @@ def test_available_jobs_hides_missing_modules(tmp_path):
 def test_catalog_matches_plan_order():
     assert [i for i, spec in JOBS.items() if spec.market == "IN"] == [
         "pipeline_daily", "pipeline_train", "pipeline_models", "backfill_5y", "ingest_prices", "ingest_intraday",
-        "ingest_bhavcopy", "ingest_news", "ingest_fundamentals", "ingest_nse_filings", "ingest_mutual_funds",
+        "ingest_bhavcopy", "ingest_news", "ingest_fundamentals", "ingest_annual_statements", "ingest_nse_filings", "ingest_mutual_funds",
         "ingest_instruments", "update_stock_list", "ingest_logos", "ingest_fx_rates", "transform_silver",
-        "transform_gold", "score_predictions", "train_models", "qa_checks", "check_sources", "spark_smoke_test",
+        "transform_gold", "build_stock_scores", "score_predictions", "train_models", "qa_checks", "check_sources", "spark_smoke_test",
         "delta_maintenance", "reset_state", "rebuild_state", "create_bronze_tables", "create_silver_tables", "create_gold_tables",
         "backup_bronze_tables", "backup_silver_tables", "backup_gold_tables", "backup_operations_tables",
         "restore_bronze_tables", "restore_silver_tables", "restore_gold_tables", "restore_operations_tables",

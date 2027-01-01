@@ -117,8 +117,8 @@ def test_sources_and_state(monkeypatch):
     store.save_state("prices", store.SourceState(source="prices"))
     monkeypatch.setattr(settings, "MARKET_PROFILE", US)
     assert store.state_sources() == ("prices", "intraday", "news", "fundamentals", "sec_filings",
-                                     "instruments", "stocks", "logos", "fx_rates", "transform_silver",
-                                     "transform_gold", "train", "qa")
+                                     "instruments", "stocks", "logos", "fx_rates", "annual_statements",
+                                     "transform_silver", "transform_gold", "stock_scores", "train", "qa")
     assert store.windowed_sources() == ("prices", "intraday")
     assert not store.has_state("prices")
     store.save_state("prices", store.SourceState(source="prices", schema_version=1))

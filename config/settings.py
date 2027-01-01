@@ -123,6 +123,7 @@ _TABLE_KEYS = (
     "bronze_financial_results",
     "bronze_company_profile",
     "bronze_fx_rates",
+    "bronze_annual_statements",
     "silver_prices",
     "silver_news",
     "silver_fundamentals",
@@ -140,6 +141,8 @@ _TABLE_KEYS = (
     "gold_prediction_outcomes",
     "gold_prediction_backtests",
     "gold_portfolio_summary",
+    "gold_piotroski_scores",
+    "gold_magic_formula_ranks",
     "operations_stocks",
 )
 _INDIA_ONLY = {"bronze_bhavcopy", "bronze_mutual_funds", "silver_mutual_funds", "silver_fund_nav_cache"}

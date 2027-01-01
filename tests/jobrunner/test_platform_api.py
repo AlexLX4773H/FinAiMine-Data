@@ -585,7 +585,7 @@ def test_market_membership(api_client, wh_root):
 
 def test_market_overview_contract(api_client):
     body = api_client.get("/api/market/overview").json()
-    assert set(body) == {"as_of", "source", "nifty", "breadth", "movers", "map", "sentiment", "model"}
+    assert set(body) == {"as_of", "source", "nifty", "indexes", "breadth", "movers", "map", "sentiment", "model"}
     assert body["as_of"] == "2026-12-09"
     assert body["source"] == stock_rows.STOCK_SOURCE
     assert all(row["maps"] is None for row in body["map"])
@@ -593,6 +593,7 @@ def test_market_overview_contract(api_client):
     assert body["nifty"]["close"] == 20100.0
     assert body["nifty"]["change"] == 100.0
     assert body["nifty"]["change_pct"] == 0.5
+    assert body["indexes"] == [{"id": "nifty50", "name": "Nifty 50", **body["nifty"]}]
     assert [r["symbol"] for r in body["movers"]["gainers"]] == ["RELIANCE"]
     assert body["movers"]["losers"] == []
     assert [r["symbol"] for r in body["movers"]["delivery_spikes"]] == ["RELIANCE"]
@@ -727,7 +728,12 @@ def test_search_contract(api_client):
         {"kind": "stock", "id": "RELIANCE", "name": "Reliance Industries", "last": 2936.25, "ret_1d_pct": 1.25}
     ]
     nifty = api_client.get("/api/search", params={"q": "nifty"}).json()["results"]
-    assert [(r["kind"], r["id"]) for r in nifty] == [("index", "nifty50"), ("fund", "120716")]
+    assert [(r["kind"], r["id"], r["name"]) for r in nifty] == [
+        ("index", "nifty50", "NIFTY 50"),
+        ("index", "niftybank", "Bank Nifty"),
+        ("fund", "120716", nifty[2]["name"]),
+    ]
+    assert nifty[1]["last"] is None and nifty[1]["ret_1d_pct"] is None
     assert api_client.get("/api/search", params={"q": "wipro"}).json() == {"results": []}
 
 
@@ -1069,3 +1075,93 @@ def test_prepared_us_news_matches_delta_through_a_swap(tmp_path, monkeypatch):
     assert len(news.load_articles(successor, uni, prepare=True).facts) == 2
     assert news.load_articles(prepared, uni) is old
     assert old.page(old.facts["time"].argsort()[:1], {})[0].headline == "first & only"
+
+
+def test_overview_indexes_search_and_benchmark_with_three_indexes(
+    tmp_path, platform_settings, fake_queue, fake_scheduler, fake_sql
+):
+    wh_dir = tmp_path / "wh_idx"
+    cfg_dir = tmp_path / "cfg_idx"
+    cfg_dir.mkdir()
+    write_table(
+        wh_dir,
+        "gold_stock_features",
+        [
+            {"ticker": "^NSEI", "date": "2026-12-08", "close": 20000.0},
+            {"ticker": "^NSEI", "date": "2026-12-09", "close": 20200.0},
+            {"ticker": "^NSEBANK", "date": "2026-12-08", "close": 50000.0},
+            {"ticker": "^NSEBANK", "date": "2026-12-09", "close": 50500.0},
+            # A later date only on ^NSEBANK must not move as_of or the Nifty 50 calendar.
+            {"ticker": "^NSEBANK", "date": "2026-12-10", "close": 52000.0},
+            {"ticker": "^BSESN", "date": "2026-12-08", "close": 80000.0},
+            {"ticker": "^BSESN", "date": "2026-12-09", "close": None},
+            {"ticker": "HDFCBANK.NS", "date": "2026-12-08", "close": 100.0},
+            {"ticker": "HDFCBANK.NS", "date": "2026-12-09", "close": 103.0},
+        ],
+        STOCK_FEATURES_SCHEMA,
+        ["ticker"],
+    )
+    write_deltalake(str(wh_dir / TABLES["operations_stocks"]), pa.table({
+        "ticker": ["HDFCBANK.NS"], "indexes": [["nifty50", "niftybank", "sensex"]],
+    }))
+    (cfg_dir / "universe.json").write_text(
+        json.dumps({
+            "stocks": [{"ticker": "HDFCBANK.NS", "enabled": True, "name": "HDFC Bank"}],
+            "indices": [
+                {"ticker": "^NSEI", "enabled": True, "name": "Nifty 50"},
+                {"ticker": "^NSEBANK", "enabled": True, "name": "Bank Nifty"},
+                {"ticker": "^BSESN", "enabled": True, "name": "SENSEX"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    db = Db(platform_settings.db_path)
+    db.init()
+    app = create_app(
+        platform_settings, queue=fake_queue, scheduler=fake_scheduler, db=db,
+        sql_engine=fake_sql, warehouse=Warehouse(wh_dir), config_store_path=cfg_dir, start_background=False,
+    )
+    client = _login_client(app)
+
+    overview = client.get("/api/market/overview").json()
+    assert overview["as_of"] == "2026-12-09"
+    assert overview["nifty"]["close"] == 20200.0
+    assert overview["nifty"]["change"] == 200.0
+    assert overview["nifty"]["change_pct"] == 1.0
+    assert [(i["id"], i["name"]) for i in overview["indexes"]] == [
+        ("nifty50", "Nifty 50"), ("niftybank", "Bank Nifty"), ("sensex", "SENSEX"),
+    ]
+    assert overview["indexes"][0] == {"id": "nifty50", "name": "Nifty 50", **overview["nifty"]}
+    bank = overview["indexes"][1]
+    assert (bank["close"], bank["change"], bank["change_pct"], bank["date"]) == (50500.0, 500.0, 1.0, "2026-12-09")
+    assert [b["date"] for b in bank["bars_1y"]] == ["2026-12-08", "2026-12-09"]
+    sensex = overview["indexes"][2]
+    assert (sensex["close"], sensex["change"], sensex["change_pct"], sensex["date"]) == (None, None, None, None)
+    assert sensex["bars_1y"] == [{"date": "2026-12-08", "close": 80000.0}, {"date": "2026-12-09", "close": None}]
+    assert overview["map"][0]["maps"] == ["nifty50", "niftybank", "sensex"]
+
+    # Benchmark stays Nifty 50 (+1%), and neither ^NSEBANK nor ^BSESN appears as a stock.
+    stocks = client.get("/api/stocks").json()["stocks"]
+    assert [s["symbol"] for s in stocks] == ["HDFCBANK"]
+    assert stocks[0]["excess_1d_pts"] == 2.0
+
+    # Search rules and exact names.
+    def ids(q):
+        return [(r["kind"], r["id"]) for r in client.get("/api/search", params={"q": q}).json()["results"]]
+
+    nifty = client.get("/api/search", params={"q": "nifty"}).json()["results"]
+    assert [(r["kind"], r["id"], r["name"]) for r in nifty] == [
+        ("index", "nifty50", "NIFTY 50"),
+        ("index", "niftybank", "Bank Nifty"),
+    ]
+    for q in ("bank nifty", "nifty bank", "banknifty", "NIFTY  BANK"):
+        assert ids(q) == [("index", "niftybank")], q
+    assert ids("nifty 50") == [("index", "nifty50")]
+    assert ids("nifty50") == [("index", "nifty50")]
+    assert ids("sensex") == [("index", "sensex")]
+    assert ids("bse sensex") == [("index", "sensex")]
+    assert ids("bank") == [("index", "niftybank"), ("stock", "HDFCBANK")]
+    bn = client.get("/api/search", params={"q": "banknifty"}).json()["results"][0]
+    assert (bn["last"], bn["ret_1d_pct"]) == (50500.0, 1.0)
+    sx = client.get("/api/search", params={"q": "sensex"}).json()["results"][0]
+    assert (sx["last"], sx["ret_1d_pct"]) == (None, None)

@@ -208,14 +208,14 @@ def test_builtin_pipeline_run_pages_and_step_views(logged_in, db, settings):
     # Finished step of an active run: full lines, no streaming.
     done_step = logged_in.get("/runs/run_us_live?step=us_ingest_prices").text
     assert "← US full pipeline (incremental)" in done_step
-    assert "Job 1 of 13" in done_step
+    assert "Job 1 of 15" in done_step
     assert "Full log" in done_step
     assert "prices ok" in done_step
     assert "data-stream=" not in done_step
 
     # Running step of an active run: streams its own log and refreshes its own header.
     live_step = logged_in.get("/runs/run_us_live?step=us_ingest_news").text
-    assert "Job 3 of 13" in live_step
+    assert "Job 3 of 15" in live_step
     assert 'data-stream="/runs/run_us_live/stream?step=us_ingest_news"' in live_step
     assert 'data-header="/runs/run_us_live/partials/header?step=us_ingest_news"' in live_step
 

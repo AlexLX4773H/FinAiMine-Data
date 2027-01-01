@@ -128,13 +128,15 @@ _STOCK_DETAILS = (
     "Each run replaces the rows from universe.json, including disabled stocks. The dashboard reads map membership "
     "from indexes. An empty list means no match and null means no list has loaded. Each list is checked again after "
     "seven days. Download errors and implausible counts leave its previous list in use. To add an index, add an "
-    "Index entry in config/indexes.py with its ID, label, country, source, URL and minimum and maximum counts. "
+    "Index entry in config/indexes.py with its ID, label, country, source, URL, minimum and maximum counts, and price ticker. "
 )
 TABLE_DOCS = {
     "operations_stocks": (
         "Tracked Indian stocks and their index memberships",
-        _STOCK_DETAILS + "Use IN and nifty for an NSE index constituent CSV. Nifty 50 uses nifty50.",
-        ("source:nifty_lists", "table:bronze_instruments", "table:silver_company_profile"), "update_stock_list",
+        _STOCK_DETAILS
+        + "Use IN and nifty for an NSE index constituent CSV (nifty50, niftybank), or bse for a BSE Indices JSON list (sensex). "
+        "BSE lists cache raw scrip codes and map them on each run through bronze_instruments (NSE row with the same ISIN as .NS, otherwise BSE symbol as .BO); unmapped codes are logged and skipped.",
+        ("source:nifty_lists", "source:bse_indices", "table:bronze_instruments", "table:silver_company_profile"), "update_stock_list",
     ),
     "bronze_prices": (
         "Daily OHLCV and corporate actions per ticker and session",
@@ -251,6 +253,17 @@ TABLE_DOCS = {
         "USD/INR is stored once per finished day; INR/USD is one divided by it.",
         ("source:yahoo_finance",), "ingest_fx_rates",
     ),
+    "bronze_annual_statements": (
+        "Annual income statement, balance sheet and cash flow lines from Yahoo Finance",
+        "Keyed by (ticker, period_end), storing only the lines needed by Piotroski F-score and the Magic Formula "
+        "in the currency they were reported in (using Yahoo's statement currency code per period before falling back "
+        "to financialCurrency; conflicting codes stay null). Prefers Operating Revenue when Total Revenue is absent, "
+        "lease-inclusive long-term and current debt lines, combined cash and short-term investments, and Ordinary Shares "
+        "Number. Drops years with neither net income nor total assets, and empty or failed answers never overwrite stored "
+        "rows. Follows the fundamentals switch; re-asks a stock when never asked, asked over 7 days ago, or after a split. "
+        "Uses at most 4 threads with shared rate-limit pauses.",
+        ("source:yahoo_finance", "table:bronze_prices"), "ingest_annual_statements",
+    ),
     "silver_fx_rates": (
         "Daily USD/INR exchange rates for currency conversion",
         "Mirrors valid finished USD/INR closes from bronze.fx_rates keyed by (rate_date, base, quote) with no transform step. "
@@ -327,10 +340,41 @@ TABLE_DOCS = {
         "Keeps the latest full row per ticker, adds the summary date and ranks by daily return.",
         ("table:gold_stock_features",), "transform_gold",
     ),
+    "gold_piotroski_scores": (
+        "Yearly Piotroski F-score (0 to 9) and all nine checks per ticker and year",
+        "Rebuilt in full after transform_gold. Compares year t against t-1 only when the two year ends are 350 to 380 days "
+        "apart; otherwise the six comparing checks stay null. score is null unless all nine checks are known (so banks "
+        "have no score). known_from is the earliest published_at of that year's result in silver.financial_results, or "
+        "year end + 60 days (known_from_estimated = true). Stock rows show the newest score with known_from on or before "
+        "as_of and not older than 18 months.",
+        ("table:bronze_annual_statements", "table:silver_financial_results"), "build_stock_scores",
+    ),
+    "gold_magic_formula_ranks": (
+        "Point-in-time Greenblatt Magic Formula ranks per ranking day and ticker",
+        "Rebuilt in full after transform_gold over today's tracked stocks (so stocks that left the list are missing from "
+        "past ranking days). Excludes Financial Services, Power utilities, ETFs, stocks without a known sector, missing "
+        "figures (minority interest may be missing), non-positive capital or EV, missing exchange rates for foreign "
+        "reporting currencies (average rate for EBIT, year-end rate for balances), and stocks whose shares times latest "
+        "close differs from warehouse market cap by more than a factor of 2. Emits the last session of each month and the "
+        "latest session whenever at least 10 stocks qualify, each at its close on that day or up to a week before, "
+        "using only statements with known_from on or before the day "
+        "and not older than 18 months. Ties break by higher earnings yield, then ticker.",
+        (
+            "table:bronze_annual_statements",
+            "table:silver_financial_results",
+            "table:gold_stock_features",
+            "table:silver_company_profile",
+            "table:silver_fundamentals",
+            "table:silver_fx_rates",
+            "table:operations_stocks",
+        ),
+        "build_stock_scores",
+    ),
 }
 
 SOURCES = {
-    "nifty_lists": ("Nifty index members", "NSE Indices publishes the Nifty 50 symbols in ind_nifty50list.csv at niftyindices.com."),
+    "nifty_lists": ("Nifty index members", "NSE Indices publishes constituent symbols in ind_nifty50list.csv and ind_niftybanklist.csv at niftyindices.com."),
+    "bse_indices": ("BSE index members", "BSE Indices publishes SENSEX scrip codes as JSON at bseindices.com (with Referer header). Codes are mapped via bronze.instruments on each run."),
     "yahoo_finance": ("Yahoo Finance", "Yfinance supplies daily prices and corporate actions, news and fallback fundamentals."),
     "nse_index": ("NSE index close archive", "Official NSE index closes supply missing Nifty 50 sessions."),
     "nse_bhavcopy": ("NSE Bhavcopy", "Official NSE daily files supply trade totals and delivery statistics."),
@@ -358,6 +402,8 @@ API_READERS = {
     "gold_prediction_guesses": "Predictions leaderboard, latest guesses, stock guess history and StockDetail forecasts.",
     "gold_prediction_outcomes": "Predictions leaderboard and stock guess history.",
     "gold_prediction_backtests": "Predictions leaderboard backtest comparisons.",
+    "gold_piotroski_scores": "Stock list F-score column and stock score history.",
+    "gold_magic_formula_ranks": "Stock list Magic rank column and stock score history.",
 }
 
 REPO_NOTEBOOKS = {
@@ -480,6 +526,15 @@ US_TABLE_DOCS = {
         "The reverse rate (INR/USD) is one divided by the stored rate.",
         ("source:us_yahoo_finance",), "us_ingest_fx_rates",
     ),
+    "us_bronze_annual_statements": (
+        "Annual US income statement, balance sheet and cash flow lines from Yahoo Finance",
+        "Keyed by (ticker, period_end) in us_bronze/annual_statements, storing only the lines needed by Piotroski F-score "
+        "and the Magic Formula in the currency they were reported in (using Yahoo's per-period statement currency code "
+        "before falling back to financialCurrency; conflicting codes stay null). Drops years with neither net income nor "
+        "total assets, and empty or failed answers never overwrite stored rows. Follows the fundamentals switch; re-asks "
+        "a stock when never asked, asked over 7 days ago, or after a split. Uses at most 4 threads with shared rate-limit pauses.",
+        ("source:us_yahoo_finance", "table:us_bronze_prices"), "us_ingest_annual_statements",
+    ),
     "us_silver_prices": (
         "Clean daily US equity and index bars per ticker and session",
         "Types OHLCV, deduplicates (ticker, date) keeping latest _ingested_at, repairs unadjusted share-split breaks (divisor recorded in split_factor, "
@@ -585,6 +640,36 @@ US_TABLE_DOCS = {
         "(etl/transform_gold.py). Legacy column nifty_return holds the S&P 500 daily return. Contains no delivery columns.",
         ("table:us_gold_stock_features",), "us_transform_gold",
     ),
+    "us_gold_piotroski_scores": (
+        "Yearly US Piotroski F-score (0 to 9) and all nine checks per ticker and year",
+        "Rebuilt in full after us_transform_gold. Compares year t against t-1 only when the two year ends are 350 to 380 days "
+        "apart; otherwise the six comparing checks stay null. score is null unless all nine checks are known (so banks "
+        "have no score). known_from is the earliest published_at of that year's result in us_silver.financial_results, or "
+        "year end + 90 days (known_from_estimated = true). Stock rows show the newest score with known_from on or before "
+        "as_of and not older than 18 months.",
+        ("table:us_bronze_annual_statements", "table:us_silver_financial_results"), "us_build_stock_scores",
+    ),
+    "us_gold_magic_formula_ranks": (
+        "Point-in-time US Greenblatt Magic Formula ranks per ranking day and ticker",
+        "Rebuilt in full after us_transform_gold over today's tracked US stocks (so stocks that left the list are missing "
+        "from past ranking days). Excludes Financial Services, Utilities, ETFs, stocks without a known sector, missing "
+        "figures (minority interest may be missing), non-positive capital or EV, missing exchange rates for foreign "
+        "reporting currencies (average rate for EBIT, year-end rate for balances), and stocks whose shares times latest "
+        "close differs from warehouse market cap by more than a factor of 2. Emits the last session of each month and the "
+        "latest session whenever at least 10 stocks qualify, each at its close on that day or up to a week before, "
+        "using only statements with known_from on or before the day "
+        "and not older than 18 months. Ties break by higher earnings yield, then ticker.",
+        (
+            "table:us_bronze_annual_statements",
+            "table:us_silver_financial_results",
+            "table:us_gold_stock_features",
+            "table:us_silver_company_profile",
+            "table:us_silver_fundamentals",
+            "table:us_silver_fx_rates",
+            "table:us_operations_stocks",
+        ),
+        "us_build_stock_scores",
+    ),
 }
 
 US_SOURCES = {
@@ -643,6 +728,8 @@ US_API_READERS = {
     "us_gold_prediction_guesses": "The dashboard's US Predictions page and stock pages read this table.",
     "us_gold_prediction_outcomes": "The dashboard's US Predictions page and stock pages read this table.",
     "us_gold_prediction_backtests": "The dashboard's US Predictions page compares the models with these results.",
+    "us_gold_piotroski_scores": "The dashboard shows the latest F-score in the US stock list and full check history on stock pages.",
+    "us_gold_magic_formula_ranks": "The dashboard shows the latest Magic rank in the US stock list and rank history on stock pages.",
 }
 
 _US_GUIDE_DETAILS = (

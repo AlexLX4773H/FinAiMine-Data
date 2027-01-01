@@ -27,6 +27,8 @@ TABLES: dict[str, str] = {
     "gold_prediction_guesses": "gold/prediction_guesses",
     "gold_prediction_outcomes": "gold/prediction_outcomes",
     "gold_prediction_backtests": "gold/prediction_backtests",
+    "gold_piotroski_scores": "gold/piotroski_scores",
+    "gold_magic_formula_ranks": "gold/magic_formula_ranks",
     "silver_news": "silver/news",
     "silver_fundamentals": "silver/fundamentals",
     "silver_mutual_funds": "silver/mutual_funds",
@@ -73,6 +75,14 @@ COLUMNS: dict[str, tuple[str, ...]] = {
     "gold_prediction_backtests": (
         "model_id", "model_version", "run_id", "horizon", "tested_from", "tested_to", "n", "right_pct",
         "always_up_pct", "up_said", "up_right", "down_said", "down_right", "mae", "periods", "created_at",
+    ),
+    "gold_piotroski_scores": (
+        "ticker", "period_end", "known_from", "known_from_estimated", "score",
+        "profit", "cash_flow", "roa_up", "cash_over_profit", "debt_down",
+        "liquidity_up", "no_new_shares", "margin_up", "turnover_up",
+    ),
+    "gold_magic_formula_ranks": (
+        "date", "ticker", "rank", "ranked", "earnings_yield", "return_on_capital",
     ),
     "silver_news": (
         "ticker", "headline", "source", "url", "published_at_ist", "content", "sentiment_label", "sentiment_compound",

@@ -15,6 +15,7 @@ from jobrunner.platform.instruments import load_instruments
 from jobrunner.platform.logos import logos_for
 from jobrunner.platform.news import load_articles
 from jobrunner.platform.predictions import load_prediction_snapshot
+from jobrunner.platform.scores import load_scores_snapshot
 from jobrunner.platform.stock_rows import load_snapshot
 from jobrunner.platform.universe import load_universe
 from jobrunner.platform.warehouse import TABLES, Warehouse
@@ -107,7 +108,7 @@ def test_all_builders_preserve_cached_tables(tmp_path):
     wh = Warehouse(tmp_path)
     uni = load_universe(tmp_path / "config", wh)
     before = {key: wh.table(key) for key in TABLES}
-    for builder in (load_snapshot, load_prediction_snapshot, logos_for, company_financials.load_profiles_map,
+    for builder in (load_snapshot, load_prediction_snapshot, load_scores_snapshot, logos_for, company_financials.load_profiles_map,
                     company_financials.load_results_map, company_financials.load_shareholding_map,
                     funds._fund_frames, load_scheme_index, load_instruments):
         builder(wh)

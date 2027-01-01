@@ -64,6 +64,9 @@ class StockRow(_Contract):
     pos_52w: float | None
     above_sma_200: bool | None
     spark_30: Spark
+    f_score: int | None = None
+    magic_rank: int | None = None
+    magic_ranked: int | None = None
 
 
 class FundRow(_Contract):
@@ -172,6 +175,11 @@ class NiftyOverview(_Contract):
     bars_1y: list[CloseBar]
 
 
+class IndexOverview(NiftyOverview):
+    id: str
+    name: str
+
+
 class Breadth(_Contract):
     up: int
     down: int
@@ -222,6 +230,7 @@ class MarketOverview(_Contract):
     as_of: str | None
     source: str
     nifty: NiftyOverview
+    indexes: list[IndexOverview]
     breadth: Breadth
     movers: Movers
     map: list[MapEntry]
@@ -369,6 +378,46 @@ class FinancialPerformanceResponse(_Contract):
     available_scopes: list[Literal["consolidated", "standalone"]]
     quarters: list[FinancialPeriod]
     years: list[FinancialPeriod]
+
+
+class PiotroskiChecks(_Contract):
+    profit: bool | None
+    cash_flow: bool | None
+    roa_up: bool | None
+    cash_over_profit: bool | None
+    debt_down: bool | None
+    liquidity_up: bool | None
+    no_new_shares: bool | None
+    margin_up: bool | None
+    turnover_up: bool | None
+
+
+class PiotroskiPoint(_Contract):
+    period_end: str
+    known_from: str
+    known_from_estimated: bool
+    score: int | None
+    checks: PiotroskiChecks
+
+
+class MagicPoint(_Contract):
+    date: str
+    rank: int
+    ranked: int
+    earnings_yield_pct: float
+    return_on_capital_pct: float
+
+
+class MagicScores(_Contract):
+    reason: Literal["sector", "no_data"] | None
+    points: list[MagicPoint]
+
+
+class StockScoresResponse(_Contract):
+    symbol: str
+    source: str
+    piotroski: list[PiotroskiPoint]
+    magic: MagicScores
 
 
 class StockForecast(_Contract):

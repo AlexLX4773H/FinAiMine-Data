@@ -264,7 +264,7 @@ def test_start_prepares_both_countries_without_visitors(world, monkeypatch):
         assert order == ["IN", "US"]
         for wh in (world.state.warehouse, world.state.us_warehouse):
             for name in ("stock_views", "sector_pes", "map_returns", "articles", "predictions_snapshot",
-                         "shareholding_by_ticker"):
+                         "scores_snapshot", "shareholding_by_ticker"):
                 assert wh.remembers(name)
         before = dict(world.state.warehouse._memos)
         open_pages(world)

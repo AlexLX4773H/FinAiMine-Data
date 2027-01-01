@@ -27,6 +27,7 @@ from jobrunner.platform.instruments import load_instruments
 from jobrunner.platform.market import build_market_overview
 from jobrunner.platform.news import load_articles
 from jobrunner.platform.predictions import load_prediction_snapshot
+from jobrunner.platform.scores import load_scores_snapshot
 from jobrunner.platform.stock_rows import build_stocks_response, load_snapshot, sector_pes
 from jobrunner.platform.universe import load_universe
 from jobrunner.platform.warehouse import Warehouse, release_build_memory
@@ -60,6 +61,8 @@ def prepare(wh: Warehouse, config_root: Path, settings: Settings, *, first: bool
         load_articles(wh, uni, prepare=True)
     if first or wh.remembers("predictions_snapshot"):
         load_prediction_snapshot(wh)
+    if first or wh.remembers("scores_snapshot"):
+        load_scores_snapshot(wh)
     if first:
         load_shareholding_map(wh)
         if wh.market == IN:

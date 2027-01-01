@@ -16,11 +16,11 @@ def test_india_default(load_settings, tmp_path, value):
     assert list(cfg.TABLE_PATHS) == (
         "bronze_prices bronze_prices_intraday bronze_bhavcopy bronze_news bronze_fundamentals "
         "bronze_mutual_funds bronze_instruments bronze_shareholding bronze_financial_results bronze_company_profile "
-        "bronze_fx_rates "
+        "bronze_fx_rates bronze_annual_statements "
         "silver_prices silver_news silver_fundamentals silver_mutual_funds silver_company_logos silver_shareholding "
         "silver_financial_results silver_company_profile silver_fund_nav_cache silver_fx_rates gold_stock_features gold_sentiment_agg "
         "gold_predictions gold_prediction_guesses gold_prediction_outcomes gold_prediction_backtests "
-        "gold_portfolio_summary operations_stocks"
+        "gold_portfolio_summary gold_piotroski_scores gold_magic_formula_ranks operations_stocks"
     ).split()
     for key, path in cfg.TABLE_PATHS.items():
         relative = Path(*key.split("_", 1))
@@ -43,7 +43,7 @@ def test_us_paths(load_settings, tmp_path):
     assert cfg.TABLE_PATHS["bronze_prices"] == str(root / "us_bronze/prices")
     assert cfg.BACKUP_TABLE_PATHS["backup_bronze_prices"] == str(tmp_path / "bak/us_bronze/prices")
     assert cfg.TRACKING_REQUESTS_PATH == root / "us_operations/tracking_requests"
-    assert len(cfg.TABLE_PATHS) == 25
+    assert len(cfg.TABLE_PATHS) == 28
     assert not any(s in k for k in cfg.TABLE_PATHS for s in ("bhavcopy", "mutual_funds", "fund_nav_cache"))
     assert {p.name for p in root.iterdir()} == {"us_bronze", "us_silver", "us_gold"}
 

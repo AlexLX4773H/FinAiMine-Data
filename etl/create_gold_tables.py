@@ -184,6 +184,43 @@ GOLD_DDLS = (
             ("_transformed_at", "STRING"),
         ),
     ),
+    TableDDL(
+        key="gold_piotroski_scores",
+        columns=(
+            ("ticker", "STRING"),
+            ("period_end", "STRING"),
+            ("known_from", "STRING"),
+            ("known_from_estimated", "BOOLEAN"),
+            ("score", "BIGINT"),
+            ("profit", "BOOLEAN"),
+            ("cash_flow", "BOOLEAN"),
+            ("roa_up", "BOOLEAN"),
+            ("cash_over_profit", "BOOLEAN"),
+            ("debt_down", "BOOLEAN"),
+            ("liquidity_up", "BOOLEAN"),
+            ("no_new_shares", "BOOLEAN"),
+            ("margin_up", "BOOLEAN"),
+            ("turnover_up", "BOOLEAN"),
+            ("computed_at", "STRING"),
+            ("_run_id", "STRING"),
+        ),
+    ),
+    TableDDL(
+        key="gold_magic_formula_ranks",
+        columns=(
+            ("date", "STRING"),
+            ("ticker", "STRING"),
+            ("period_end", "STRING"),
+            ("rank", "BIGINT"),
+            ("ranked", "BIGINT"),
+            ("earnings_yield", "DOUBLE"),
+            ("return_on_capital", "DOUBLE"),
+            ("earnings_yield_rank", "BIGINT"),
+            ("return_on_capital_rank", "BIGINT"),
+            ("computed_at", "STRING"),
+            ("_run_id", "STRING"),
+        ),
+    ),
 )
 
 

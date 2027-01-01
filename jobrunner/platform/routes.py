@@ -40,6 +40,7 @@ from jobrunner.platform.predictions import (
     get_latest,
     get_stock_predictions,
 )
+from jobrunner.platform.scores import build_stock_scores_response
 from jobrunner.platform.schemas import (
     FinancialPerformanceResponse,
     FundDetail,
@@ -61,6 +62,7 @@ from jobrunner.platform.schemas import (
     StockHistory,
     StockIntraday,
     StockPredictionsResponse,
+    StockScoresResponse,
     StocksResponse,
     USShareholdingResponse,
 )
@@ -75,7 +77,14 @@ from jobrunner.platform.state_store import (
     nesting_depth,
     serialise,
 )
-from jobrunner.platform.stock_rows import build_detail, build_nifty_history, build_stock_history, build_stocks_response, normalise_symbol
+from jobrunner.platform.stock_rows import (
+    build_detail,
+    build_nifty_history,
+    build_stock_history,
+    build_stocks_response,
+    load_snapshot,
+    normalise_symbol,
+)
 from jobrunner.platform.universe import Universe, find_stock, load_universe
 from jobrunner.platform.warehouse import Warehouse
 from jobrunner.users import sees_predictions, sees_us
@@ -388,6 +397,21 @@ def register(app: FastAPI, web: Web) -> None:
         c: Country = Depends(country),
     ) -> FinancialPerformanceResponse:
         result = build_financial_performance(c.warehouse, c.universe, symbol)
+        if result is None:
+            raise _not_tracked_stock(symbol)
+        return result
+
+    @app.get(
+        "/api/stocks/{symbol}/scores",
+        response_model=StockScoresResponse,
+        dependencies=of_country,
+    )
+    def stock_scores(
+        symbol: str,
+        c: Country = Depends(country),
+    ) -> StockScoresResponse:
+        as_of = load_snapshot(c.warehouse).as_of
+        result = build_stock_scores_response(c.warehouse, c.universe, symbol, as_of=as_of)
         if result is None:
             raise _not_tracked_stock(symbol)
         return result

@@ -44,6 +44,7 @@ INDIA = [
     ("ingest_bhavcopy", "Ingest", "Bhavcopy + delivery % (NSE)", "python -m etl.ingest_bhavcopy", (), 30),
     ("ingest_news", "Ingest", "News (RSS + yfinance)", "python -m etl.ingest_news", (), 30),
     ("ingest_fundamentals", "Ingest", "Fundamentals (yfinance)", "python -m etl.ingest_fundamentals", (), 30),
+    ("ingest_annual_statements", "Ingest", "Annual statements (yfinance)", "python -m etl.ingest_annual_statements", (), 30),
     ("ingest_nse_filings", "Ingest", "NSE filings (shareholding, results, profile)", "python -m etl.ingest_nse_filings", (), 30),
     ("ingest_mutual_funds", "Ingest", "Mutual fund NAVs (mftool)", "python -m etl.ingest_mutual_funds", (), 15),
     ("ingest_instruments", "Ingest", "Instrument lists (NSE, BSE, AMFI)", "python -m etl.ingest_instruments", (), 15),
@@ -51,6 +52,7 @@ INDIA = [
     ("ingest_logos", "Ingest", "Company logos (Wikidata, Wikipedia, websites)", "python -m etl.ingest_logos", (), 15),
     ("transform_silver", "Transform", "Build Silver tables", "python -m etl.transform_silver", (), 30),
     ("transform_gold", "Transform", "Build Gold tables", "python -m etl.transform_gold", (), 30),
+    ("build_stock_scores", "Transform", "Build stock scores", "python -m etl.build_stock_scores", (), 15),
     ("score_predictions", "Model", "Score past predictions", "python -m etl.score_predictions", (), 15),
     ("train_models", "Model", "Train models + predictions", "python -m models.train", (), 120),
     ("qa_checks", "Checks", "Data quality checks", "python -m etl.qa", (), 10),
@@ -72,7 +74,8 @@ INDIA = [
     ("restore_operations_tables", "Backup", "Restore stock list", "python -m etl.restore_tables --layer operations", (), 30),
 ]
 INDIA_DOWNLOADS = ["ingest_prices", "ingest_intraday", "ingest_bhavcopy", "ingest_news", "ingest_fundamentals",
-                   "ingest_nse_filings", "ingest_mutual_funds", "ingest_instruments", "update_stock_list", "ingest_logos"]
+                   "ingest_annual_statements", "ingest_nse_filings", "ingest_mutual_funds", "ingest_instruments",
+                   "update_stock_list", "ingest_logos"]
 US_JOBS = [spec for spec in JOBS.values() if spec.market == "US"]
 
 
@@ -88,7 +91,7 @@ def test_indias_jobs_are_unchanged_and_come_first():
 def test_india_gains_only_the_exchange_rates():
     spec = JOBS["ingest_fx_rates"]
     assert (spec.group, spec.argv, spec.market) == ("Ingest", ("python", "-m", "etl.ingest_fx_rates"), "IN")
-    after = ["transform_silver", "transform_gold", "score_predictions"]
+    after = ["transform_silver", "transform_gold", "build_stock_scores", "score_predictions"]
     for job_id, train in (("pipeline_daily", []), ("backfill_5y", []), ("pipeline_train", ["train_models"])):
         assert [s.id for s in pipeline_steps(job_id)] == [
             *INDIA_DOWNLOADS, "ingest_fx_rates", *after, *train, "qa_checks"]
@@ -308,9 +311,11 @@ def test_a_us_pipeline_with_the_wrong_market_writes_nothing(tmp_path, market, er
 US_FUNCTIONS = {
     "run_ingest_prices": "us_ingest_prices", "run_ingest_intraday": "us_ingest_intraday",
     "run_ingest_news": "us_ingest_news", "run_ingest_fundamentals": "us_ingest_fundamentals",
+    "run_ingest_annual_statements": "us_ingest_annual_statements",
     "run_ingest_sec_filings": "us_ingest_sec_filings", "run_ingest_instruments": "us_ingest_instruments",
     "run_update_stock_list": "us_update_stock_list", "run_ingest_logos": "us_ingest_logos", "run_ingest_fx_rates": "us_ingest_fx_rates",
     "run_silver_pipeline": "us_transform_silver", "run_gold_pipeline": "us_transform_gold",
+    "run_build_stock_scores": "us_build_stock_scores",
     "run_score_predictions": "us_score_predictions", "train_and_predict_all": "us_train_models", "run_qa": "us_qa_checks",
 }
 INDIA_ONLY = ("run_ingest_bhavcopy", "run_ingest_nse_filings", "run_ingest_mutual_funds")
@@ -378,8 +383,9 @@ def test_named_tickers_and_skip_news_reach_the_us_steps(ran, caplog):
         assert kwargs[f"us_ingest_{step}"]["tickers"] == ["AAPL", "BRK-B"], step
 
 
-@pytest.mark.parametrize("name", ["run_ingest_intraday", "run_ingest_sec_filings", "run_ingest_instruments",
-                                  "run_ingest_logos", "run_ingest_fx_rates"])
+@pytest.mark.parametrize("name", ["run_ingest_intraday", "run_ingest_annual_statements", "run_ingest_sec_filings",
+                                  "run_ingest_instruments", "run_ingest_logos", "run_ingest_fx_rates",
+                                  "run_build_stock_scores"])
 def test_an_optional_us_source_never_stops_the_run(ran, monkeypatch, caplog, name):
     monkeypatch.setattr(run_pipeline, name, _fails(RuntimeError("down")))
     with caplog.at_level(logging.INFO, logger="FinAiMine-Data"):
@@ -428,7 +434,7 @@ def test_failed_exchange_rates_dont_stop_or_fail_india(load_settings, monkeypatc
     monkeypatch.setattr(run_pipeline, "run_ingest_sec_filings", lambda **kw: pytest.fail("a US source in an Indian run"))
     monkeypatch.setattr(run_pipeline, "run_ingest_fx_rates", _fails(RuntimeError("no rates")))
     run_pipeline.main(["--tickers", "TCS.NS"])
-    assert calls[-4:] == ["run_silver_pipeline", "run_gold_pipeline", "run_score_predictions", "run_qa"]
+    assert calls[-5:] == ["run_silver_pipeline", "run_gold_pipeline", "run_build_stock_scores", "run_score_predictions", "run_qa"]
 
 
 def test_one_yahoo_lookup_serves_fundamentals_and_profiles(load_settings, monkeypatch):

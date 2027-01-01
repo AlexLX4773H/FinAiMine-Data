@@ -23,6 +23,11 @@
       "name": "Asian Paints"
     },
     {
+      "ticker": "AUBANK.NS",
+      "enabled": true,
+      "name": "AU Small Finance Bank"
+    },
+    {
       "ticker": "AXISBANK.NS",
       "enabled": true,
       "name": "Axis Bank"
@@ -67,6 +72,11 @@
       "ticker": "BSE.NS",
       "enabled": true,
       "name": "BSE"
+    },
+    {
+      "ticker": "CANBK.NS",
+      "enabled": true,
+      "name": "Canara Bank"
     },
     {
       "ticker": "CIPLA.NS",
@@ -134,6 +144,11 @@
       "ticker": "ICICIBANK.NS",
       "enabled": true,
       "name": "ICICI Bank"
+    },
+    {
+      "ticker": "IDFCFIRSTB.NS",
+      "enabled": true,
+      "name": "IDFC First Bank"
     },
     {
       "ticker": "INDIGO.NS",
@@ -208,6 +223,11 @@
       "ticker": "ONGC.NS",
       "enabled": true,
       "name": "Oil and Natural Gas Corporation"
+    },
+    {
+      "ticker": "PNB.NS",
+      "enabled": true,
+      "name": "Punjab National Bank"
     },
     {
       "ticker": "POWERGRID.NS",
@@ -288,9 +308,19 @@
       "name": "UltraTech Cement"
     },
     {
+      "ticker": "UNIONBANK.NS",
+      "enabled": true,
+      "name": "Union Bank of India"
+    },
+    {
       "ticker": "WIPRO.NS",
       "enabled": true,
       "name": "Wipro"
+    },
+    {
+      "ticker": "YESBANK.NS",
+      "enabled": true,
+      "name": "Yes Bank"
     }
   ],
   "indices": [
@@ -298,6 +328,16 @@
       "ticker": "^NSEI",
       "enabled": true,
       "name": "Nifty 50"
+    },
+    {
+      "ticker": "^NSEBANK",
+      "enabled": true,
+      "name": "Bank Nifty"
+    },
+    {
+      "ticker": "^BSESN",
+      "enabled": true,
+      "name": "SENSEX"
     }
   ],
   "mutual_funds": [

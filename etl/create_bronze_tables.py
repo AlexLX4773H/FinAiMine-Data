@@ -242,6 +242,32 @@ BRONZE_DDLS = (
             ("_ingested_at", "STRING"),
         ),
     ),
+    TableDDL(
+        key="bronze_annual_statements",
+        columns=(
+            ("ticker", "STRING"),
+            ("period_end", "STRING"),
+            ("currency", "STRING"),
+            ("net_income", "DOUBLE"),
+            ("total_revenue", "DOUBLE"),
+            ("gross_profit", "DOUBLE"),
+            ("ebit", "DOUBLE"),
+            ("total_assets", "DOUBLE"),
+            ("long_term_debt", "DOUBLE"),
+            ("total_debt", "DOUBLE"),
+            ("current_assets", "DOUBLE"),
+            ("current_liabilities", "DOUBLE"),
+            ("current_debt", "DOUBLE"),
+            ("cash_and_st_investments", "DOUBLE"),
+            ("net_ppe", "DOUBLE"),
+            ("minority_interest", "DOUBLE"),
+            ("shares", "DOUBLE"),
+            ("operating_cash_flow", "DOUBLE"),
+            ("source", "STRING"),
+            ("_run_id", "STRING"),
+            ("_ingested_at", "STRING"),
+        ),
+    ),
 )
 
 

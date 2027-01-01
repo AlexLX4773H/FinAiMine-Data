@@ -49,6 +49,7 @@ from jobrunner.platform.company_financials import (
 )
 from jobrunner.platform.logos import logos_for
 from jobrunner.platform.predictions import forecasts_for
+from jobrunner.platform.scores import SCORE_TABLES, ScoresSnapshot, latest_scores_for, load_scores_snapshot
 from jobrunner.platform.schemas import (
     CloseBar,
     Fundamentals,
@@ -138,7 +139,7 @@ def _day(iso: str) -> date:
     return date.fromisoformat(iso)
 
 
-def _on_calendar(frame: pd.DataFrame, column: str, calendar: pd.Index) -> pd.Series:
+def on_calendar(frame: pd.DataFrame, column: str, calendar: pd.Index) -> pd.Series:
     """``column`` as a float series on exactly the calendar's dates; NaN where the stock has no value."""
     if frame.empty or column not in frame.columns:
         return pd.Series(np.nan, index=calendar, dtype=float)
@@ -153,7 +154,7 @@ def _on_calendar(frame: pd.DataFrame, column: str, calendar: pd.Index) -> pd.Ser
 
 def _nifty_close(features: pd.DataFrame, calendar: pd.Index, index_ticker: str) -> pd.Series:
     nifty_rows = features[features["ticker"] == index_ticker] if "ticker" in features.columns else features
-    return _on_calendar(nifty_rows, "close", calendar)
+    return on_calendar(nifty_rows, "close", calendar)
 
 
 # ---- tables, loaded once per table version -------------------------------------------
@@ -277,7 +278,7 @@ class _Latest:
 
 def _latest(t: Snapshot, ticker: str, s: Settings) -> _Latest:
     frame = t.features.get(ticker, pd.DataFrame())
-    closes = _on_calendar(frame, "close", t.calendar)
+    closes = on_calendar(frame, "close", t.calendar)
     row = t.latest_rows.get(ticker, _EMPTY_ROW)
 
     close = num(closes.iloc[-1]) if len(closes) else None
@@ -449,12 +450,18 @@ class StockView:
     delivery_ratio: float | None  # the warehouse's unrounded ratio, for ranking spikes
 
 
-def _view(t: Snapshot, stock: UniverseStock, s: Settings, logo_url: str | None) -> StockView:
+def _view(
+    t: Snapshot, stock: UniverseStock, s: Settings, logo_url: str | None,
+    scores: ScoresSnapshot | None = None,
+) -> StockView:
     latest = _latest(t, stock.ticker, s)
     row = latest.row
     fundamentals = _latest_fundamentals(t, stock.ticker)
     closes = latest.closes
     ret_1m = window_return_pct(closes, months=1)
+    f_score, magic_rank, magic_ranked = (
+        latest_scores_for(scores, stock.ticker, t.as_of) if scores is not None else (None, None, None)
+    )
     row_out = StockRow(
         symbol=stock.symbol,
         ticker=stock.ticker,
@@ -481,6 +488,9 @@ def _view(t: Snapshot, stock: UniverseStock, s: Settings, logo_url: str | None) 
         pos_52w=round_value(latest.pos_52w),
         above_sma_200=_above_sma_200(latest.close, _field(row, "sma_200")),
         spark_30=[round_price(v) for v in spark_30(closes)],
+        f_score=f_score,
+        magic_rank=magic_rank,
+        magic_ranked=magic_ranked,
     )
     return StockView(row=row_out, delivery_ratio=latest.delivery_ratio)
 
@@ -489,16 +499,20 @@ def _above_sma_200(close: float | None, sma_200: float | None) -> bool | None:
     return None if close is None or sma_200 is None else close > sma_200
 
 
-def stock_views(t: Snapshot, uni: Universe, s: Settings, logos: Mapping[str, str]) -> tuple[StockView, ...]:
+def stock_views(
+    t: Snapshot, uni: Universe, s: Settings, logos: Mapping[str, str],
+    scores: ScoresSnapshot | None = None,
+) -> tuple[StockView, ...]:
     """One view per enabled stock, sorted by symbol."""
-    return tuple(_view(t, stock, s, logos.get(stock.ticker)) for stock in sorted(uni.stocks, key=lambda x: x.symbol))
+    return tuple(_view(t, stock, s, logos.get(stock.ticker), scores) for stock in sorted(uni.stocks, key=lambda x: x.symbol))
 
 
 def views_for(wh: Warehouse, t: Snapshot, uni: Universe, s: Settings) -> tuple[StockView, ...]:
-    """``stock_views``, memoised per (table versions, universe, spike ratio, logos). Shared: never mutate a view or its row."""
+    """``stock_views``, memoised per (table versions, universe, spike ratio, logos, scores). Shared: never mutate a view or its row."""
     logos = logos_for(wh)
-    token = (t.versions, tuple(uni.stocks), s.delivery_spike_ratio, tuple(logos.items()))
-    return wh.memo("stock_views", token, lambda: stock_views(t, uni, s, logos))
+    score_versions = wh.versions(SCORE_TABLES)
+    token = (t.versions, tuple(uni.stocks), s.delivery_spike_ratio, tuple(logos.items()), score_versions)
+    return wh.memo("stock_views", token, lambda: stock_views(t, uni, s, logos, load_scores_snapshot(wh)))
 
 
 def rows_for(wh: Warehouse, t: Snapshot, uni: Universe, s: Settings) -> tuple[list[StockRow], list[float | None]]:
@@ -511,7 +525,7 @@ def _build_map_returns(t: Snapshot, tickers: tuple[str, ...]) -> Mapping[str, Ma
     out: dict[str, Mapping[MapRange, float | None]] = {}
     for ticker in tickers:
         frame = t.features.get(ticker, pd.DataFrame())
-        closes = _on_calendar(frame, "close", t.calendar)
+        closes = on_calendar(frame, "close", t.calendar)
         ret_1d = window_return_pct(closes, days=1)
         out[ticker] = MappingProxyType(round_returns(returns_by_range(closes, ret_1d=ret_1d)))
     return MappingProxyType(out)

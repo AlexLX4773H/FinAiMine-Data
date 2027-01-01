@@ -185,6 +185,7 @@ DECISIONS: dict[tuple[str, str], Hides | ByMarket | Nothing] = {
     ("GET", "/api/stocks/{symbol}/intraday"): ByMarket("/api/stocks/NOTHING.NS/intraday"),
     ("GET", "/api/stocks/{symbol}/shareholding"): ByMarket("/api/stocks/RELIANCE.NS/shareholding"),
     ("GET", "/api/stocks/{symbol}/financial-performance"): ByMarket("/api/stocks/RELIANCE.NS/financial-performance"),
+    ("GET", "/api/stocks/{symbol}/scores"): ByMarket("/api/stocks/RELIANCE.NS/scores"),
     ("GET", "/api/index/nifty50/history"): Nothing("the Nifty 50, India's index, whatever is asked"),
     ("GET", "/api/index/sp500/history"): Hides(),  # 403 for a Reader: test_the_us_index_is_refused
     ("GET", "/api/news"): ByMarket("/api/news"),

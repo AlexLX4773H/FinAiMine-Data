@@ -75,9 +75,9 @@ def test_all_us_tables_sources_jobs_and_models_have_real_entries(client_as):
     entries, _ = _payload(client_as("writer"))
     by_id = _by_id(entries)
 
-    # All 26 active US tables + their 25 backup mirrors
+    # All 29 active US tables + their 28 backup mirrors
     us_active = _all_us_table_keys()
-    assert len(us_active) == 26
+    assert len(us_active) == 29
     for key in us_active:
         entry = by_id[f"table:{key}"]
         assert entry["market"] == "us", key
