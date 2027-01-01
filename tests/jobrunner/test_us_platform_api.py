@@ -192,13 +192,10 @@ def test_no_api_route_gives_a_reader_anything_of_the_us(world):
                 # The Wiki is this repository's own text about models and tables, not US data.
                 assert route.path == "/api/wiki" or not any(word in r.text for word in ("Apple", "Berkshire", "BRK-B", "^GSPC", "us_gold")), path
                 if _depends_on(route.dependant, country):
-                    if method == "HEAD":
-                        expected = 405
-                    elif route.path in CONFIG_ROUTES and asker is c:
-                        expected = 401
-                    else:
-                        expected = 403
-                    assert r.status_code == expected, f"{method} {route.path}"
+                    refused = 401 if route.path in CONFIG_ROUTES and asker is c else 403
+                    # Newer FastAPI answers HEAD like GET, older versions with 405.
+                    expected = (refused, 405) if method == "HEAD" else (refused,)
+                    assert r.status_code in expected, f"{method} {route.path}"
                     seen.add(route.path)
         reads_market = "market" in {p.alias for p in route.dependant.query_params}
         assert not reads_market, f"{route.path} reads market itself; use jobrunner.country.country"
