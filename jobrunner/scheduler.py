@@ -17,7 +17,7 @@ import logging
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Mapping, Optional, Set, Tuple
+from typing import FrozenSet, List, Mapping, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -105,6 +105,7 @@ class JobScheduler:
         self._scheduler: Optional[AsyncIOScheduler] = None
         self._last_look = self._settled_at = datetime.now(timezone.utc)
         self._given_up: Set[str] = set()  # run ids already reported
+        self._waiting_for: Optional[str] = None  # what the last look found missing
 
     def start(self) -> None:
         # India's defaults come back whenever none of the owner's schedules are left; ours for the US don't count.
@@ -165,6 +166,12 @@ class JobScheduler:
             return None
         return next_fire_time(schedule.cron, datetime.now(_IST), self.settings.tz)
 
+    def waiting(self) -> Tuple[Optional[str], FrozenSet[int]]:
+        """Why schedules that are due haven't started, and their ids. (None, nothing) when none waits."""
+        reason = self._waiting_for
+        ids = frozenset(m[1] for m in self._missed(datetime.now(timezone.utc))) if reason else frozenset()
+        return (reason, ids) if ids else (None, ids)
+
     def run_now(self, schedule_id: int, started_by: Optional[str] = None) -> str:
         schedule = self.db.get_schedule(schedule_id)
         if schedule is None:
@@ -215,7 +222,9 @@ class JobScheduler:
             last = _parse(schedule.last_due_at)
             if schedule.enabled and (last is None or last > now):
                 self._mark_handled(schedule.id, now)
-        if self._missed(now) and await self._ready():
+        if not self._missed(now):
+            self._waiting_for = None
+        elif await self._ready():
             self._queue_missed()
 
     def _look(self, now: datetime) -> None:
@@ -229,8 +238,9 @@ class JobScheduler:
 
     async def _ready(self) -> bool:
         if datetime.now(timezone.utc) < self._settled_at:
+            self._waiting_for = "the computer just woke up"
             return False
-        reason = await asyncio.to_thread(readiness.not_ready_reason, self.settings)
+        reason = self._waiting_for = await asyncio.to_thread(readiness.not_ready_reason, self.settings)
         if reason is not None:
             logger.warning("Scheduled runs are waiting: %s. Looking again within %d minutes.", reason,
                            CATCH_UP_EVERY.total_seconds() // 60)

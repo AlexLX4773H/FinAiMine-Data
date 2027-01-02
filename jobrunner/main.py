@@ -939,13 +939,15 @@ def create_app(settings: Optional[Settings] = None, *, queue=None, scheduler=Non
     def schedules_view(request: Request, status_code: int = 200, error: Optional[str] = None):
         rows = []
         view = web.view(request)
+        reason, waiting = scheduler.waiting()
         for s in view.schedules():
             nxt = scheduler.next_run(s.id)
-            rows.append({"s": s, "title": view.title(s.job_id),
+            rows.append({"s": s, "title": view.title(s.job_id), "waiting": s.id in waiting,
                          "next": format_ist(nxt) if nxt else "—"})
         groups = view.target_groups()
         known = {value for _, items in groups for value, _ in items}
         return render(request, "schedules.html", status_code, active="/schedules", rows=rows, error=error,
+                      waiting_for=reason if any(row["waiting"] for row in rows) else None,  # only for rows shown here
                       target_groups=groups, known_targets=known, presets=CRON_PRESETS)
 
     async def save_schedule(request: Request, schedule_id: Optional[int]):

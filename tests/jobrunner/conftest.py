@@ -123,6 +123,10 @@ class FakeScheduler:
         self.upserts = []
         self.run_now_calls = []
         self.run_now_users = []
+        self.waits = (None, frozenset())  # why schedules wait, and the ids of those that do
+
+    def waiting(self):
+        return self.waits
 
     def start(self):
         pass

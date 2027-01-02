@@ -289,3 +289,15 @@ def test_runs_page_refresh_keeps_the_filters_and_says_what_is_running(logged_in,
     assert "2 running or waiting" in page
     assert 'hx-get="/runs?job=qa_checks&amp;status=RUNNING&amp;page=1"' in page
     assert 'hx-select="#runs-list"' in page and page.count('id="runs-list"') == 1
+
+
+def test_schedules_page_says_what_waits_and_why(logged_in, db, fake_scheduler):
+    waiting = db.insert_schedule("Nightly", "pipeline_daily", "0 19 * * *", {})
+    db.insert_schedule("Weekly", "delta_maintenance", "0 8 * * sun", {})
+    page = logged_in.get("/schedules").text
+    assert "Waiting" not in page
+    fake_scheduler.waits = ("no internet connection", frozenset({waiting}))
+    page = logged_in.get("/schedules").text
+    assert "Waiting to start: no internet connection." in page
+    rows = {name: page.split(f"<td>{name}", 1)[1].split("</tr>", 1)[0] for name in ("Nightly", "Weekly")}
+    assert "◌</span> Waiting" in rows["Nightly"] and "Waiting" not in rows["Weekly"]
