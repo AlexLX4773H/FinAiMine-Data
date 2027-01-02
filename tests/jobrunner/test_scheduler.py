@@ -426,3 +426,38 @@ async def test_recreating_tables_is_not_repeated(scheduler, db, fake_queue, targ
     add_run(db, target, timedelta(minutes=10), spec=spec)
     await scheduler._catch_up()
     assert fake_queue.enqueued == []
+
+
+@pytest.mark.anyio
+async def test_it_says_which_schedules_wait_and_for_what(scheduler, db, not_ready):
+    first, second = db.list_schedules()[:2]
+    assert scheduler.waiting() == (None, frozenset())
+    last_handled(db, first.id, timedelta(days=8))
+    not_ready.append("no internet connection")
+    await scheduler._catch_up()
+    assert scheduler.waiting() == ("no internet connection", {first.id})
+    not_ready[0] = "Spark has no worker"
+    await scheduler._fire(first.id)
+    assert scheduler.waiting() == ("Spark has no worker", {first.id})
+    not_ready.clear()
+    await scheduler._catch_up()
+    assert scheduler.waiting() == (None, frozenset())
+
+
+@pytest.mark.anyio
+async def test_a_schedule_switched_off_while_waiting_waits_no_more(scheduler, db, not_ready):
+    first = db.list_schedules()[0]
+    last_handled(db, first.id, timedelta(days=8))
+    not_ready.append("no internet connection")
+    await scheduler._catch_up()
+    db.update_schedule(first.id, enabled=False)
+    assert scheduler.waiting() == (None, frozenset())
+
+
+@pytest.mark.anyio
+async def test_after_a_sleep_it_says_that_the_computer_just_woke_up(scheduler, db):
+    first = db.list_schedules()[0]
+    last_handled(db, first.id, timedelta(days=8))
+    scheduler._last_look = datetime.now(timezone.utc) - timedelta(hours=8)
+    await scheduler._catch_up()
+    assert scheduler.waiting() == ("the computer just woke up", {first.id})

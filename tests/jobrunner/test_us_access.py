@@ -416,6 +416,14 @@ def test_a_reader_finds_every_indian_item(workspace, username):
     assert "gold.stock_features" in reader.get("/sql").text and "Yankee mix" in writer.get("/schedules").text
 
 
+def test_a_waiting_us_schedule_is_not_mentioned_to_a_reader(workspace, fake_scheduler):
+    us = [s.id for s in workspace.db.list_schedules() if s.job_id.startswith("us_")]
+    assert us
+    fake_scheduler.waits = ("no internet connection", frozenset(us))
+    assert "Waiting to start" not in workspace_login(workspace, "reader1").get("/schedules").text
+    assert "Waiting to start" in workspace_login(workspace, "writer1").get("/schedules").text
+
+
 def test_a_filter_on_a_us_job_is_a_filter_on_an_unknown_one(workspace):
     reader = workspace_login(workspace, "reader1")
     for us, unknown in (("us_ingest_prices", "xx_ingest_prices"), ("notebook:Yankee.ipynb", "notebook:Nobody.ipynb"),
