@@ -111,6 +111,19 @@ class TrainingReport:
         return self.gold_usable and not self.failed and bool(self.succeeded)
 
 
+def training_failures(report: TrainingReport) -> List[str]:
+    """Why a training run counts as failed; empty if it went well."""
+    failures: List[str] = []
+    if not report.gold_usable:
+        failures.append("train (gold_stock_features is empty or unusable)")
+    if report.failed:
+        failures.append("train (failed model(s): " + ", ".join(report.failed) + ")")
+    if report.gold_usable and not report.failed and not report.succeeded:
+        skipped_msg = ", ".join(report.skipped) if report.skipped else "none"
+        failures.append(f"train (no model produced any guesses; skipped: {skipped_msg})")
+    return failures
+
+
 def _atomic_dump_joblib(obj: Any, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.stem}.", suffix=".tmp", dir=str(dest.parent))
@@ -667,6 +680,13 @@ def _train_and_predict_all(
     return preds_df, report
 
 
+def main() -> None:
+    _preds, report = train_and_predict_with_report()
+    failures = training_failures(report)
+    if failures:
+        raise RuntimeError("Training failed: " + "; ".join(failures))
+
+
 if __name__ == "__main__":
     require_market()
-    train_and_predict_all()
+    main()

@@ -143,7 +143,8 @@ TABLE_DOCS = {
         "Loads unadjusted bars, adjusted close, dividends and splits. Today's daily price is stored only after 15:45 IST. The ingestion can fill missing Nifty 50 closes from the official NSE index archive. "
         "After a dividend Yahoo lowers all earlier adjusted closes. When a stock's stored adj_close no longer agrees with "
         "its closes and dividends, the job asks for the stock's history again and corrects adj_close only. If Yahoo's "
-        "answer doesn't agree either, nothing changes and the next run tries again.",
+        "answer doesn't agree either, nothing changes and the next run tries again. "
+        "If Yahoo answers with a blank close for a day that already has one, the stored row is kept.",
         ("source:yahoo_finance", "source:nse_index"), "ingest_prices",
     ),
     "bronze_prices_intraday": (

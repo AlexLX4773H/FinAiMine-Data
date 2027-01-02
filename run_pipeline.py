@@ -39,7 +39,7 @@ from etl.transform_gold import run_gold_pipeline
 from etl.transform_silver import run_silver_pipeline
 from etl.update_stock_list import run_update_stock_list
 from etl.us_profile import ProfileError
-from models.train import TrainingReport, train_and_predict_all, train_and_predict_with_report
+from models.train import TrainingReport, train_and_predict_with_report, training_failures
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("FinAiMine-Data")
@@ -160,19 +160,25 @@ def run_full_pipeline(
     _optional(f"{prefix}build_stock_scores", "Stock scores", run_build_stock_scores, run_id=rid)
 
     scoring_error: Optional[Exception] = None
+    failures: List[str] = []
     logger.info(">>> STEP 3.5: SCORE PREDICTIONS")
     with _job_marker(f"{prefix}score_predictions") as job:
         try:
             run_score_predictions(run_id=rid)
         except Exception as exc:
             scoring_error = exc
+            failures.append(f"score_predictions ({type(exc).__name__}: {exc})")
             job.fail()
             logger.warning("Scoring past predictions failed; continuing pipeline.", exc_info=True)
 
     if train:
         logger.info(">>> STEP 4: TRAIN / PREDICT")
-        with _job_marker(f"{prefix}train_models"):
-            train_and_predict_all(tickers=names, run_id=rid, score_first=False)
+        with _job_marker(f"{prefix}train_models") as job:
+            _preds, report = train_and_predict_with_report(tickers=names, run_id=rid, score_first=False)
+            not_trained = training_failures(report)
+            if not_trained:
+                failures += not_trained
+                job.fail()
     else:
         logger.info(">>> STEP 4: skipped (pass --train to fit return models)")
 
@@ -180,8 +186,8 @@ def run_full_pipeline(
     with _job_marker(f"{prefix}qa_checks"):
         run_qa(run_id=rid)
 
-    if scoring_error is not None:
-        msg = f"Pipeline failed at step score_predictions ({type(scoring_error).__name__}: {scoring_error})"
+    if failures:
+        msg = "Pipeline failed at step " + "; ".join(failures)
         logger.error(msg)
         raise RuntimeError(msg) from scoring_error
 
@@ -213,20 +219,14 @@ def run_model_pipeline(run_id: Optional[str] = None) -> TrainingReport:
     logger.info(">>> STEP 2: TRAIN / PREDICT")
     with _job_marker(f"{prefix}train_models") as job:
         _preds, report = train_and_predict_with_report(run_id=rid, score_first=False)
-        if not report.gold_usable or report.failed or not report.succeeded:
+        not_trained = training_failures(report)
+        if not_trained:
+            failures += not_trained
             job.fail()
 
     logger.info(">>> STEP 3: QA")
     with _job_marker(f"{prefix}qa_checks"):
         run_qa(run_id=rid, expect_predictions=True)
-
-    if not report.gold_usable:
-        failures.append("train (gold_stock_features is empty or unusable)")
-    if report.failed:
-        failures.append("train (failed model(s): " + ", ".join(report.failed) + ")")
-    if report.gold_usable and not report.failed and not report.succeeded:
-        skipped_msg = ", ".join(report.skipped) if report.skipped else "none"
-        failures.append(f"train (no model produced any guesses; skipped: {skipped_msg})")
 
     if failures:
         msg = "Model pipeline failed: " + "; ".join(failures)

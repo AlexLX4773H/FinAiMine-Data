@@ -112,6 +112,36 @@ def test_a_ticker_without_rows_keeps_its_state(cfg, yahoo, upserts):
     assert set(upserts[0]["ticker"]) == {"TCS.NS"}
 
 
+def _stored_prices():
+    df = spark_config.read_delta_table(ingest_prices.TABLE_PATHS["bronze_prices"])
+    return df.assign(date=df["date"].astype(str).str.slice(0, 10)).set_index(["ticker", "date"])
+
+
+def test_a_blank_answer_keeps_the_stored_price(cfg, yahoo, monkeypatch, tmp_path):
+    """On 2027-01-02 Yahoo answered with blank closes for a day it had given the evening before."""
+    monkeypatch.setitem(ingest_prices.TABLE_PATHS, "bronze_prices", str(tmp_path / "bronze_prices"))
+    store.save_state("prices", SourceState(source="prices", keys=dict(KNOWN_TCS)))
+    ingest_prices.run_ingest_prices(tickers=["TCS.NS"], run_id="r1")
+
+    def with_blank_today(tickers, **kw):
+        frame = yahoo(tickers, **kw)
+        for t in tickers:
+            frame.loc[pd.Timestamp(TODAY), [(t, "Open"), (t, "High"), (t, "Low")]] = 99.0
+            frame.loc[pd.Timestamp(TODAY), [(t, "Close"), (t, "Adj Close")]] = np.nan
+            frame.loc[pd.Timestamp(TODAY), (t, "Volume")] = 0.0
+        return frame
+
+    monkeypatch.setattr(ingest_prices.yf, "download", with_blank_today)
+    ingest_prices.run_ingest_prices(tickers=["TCS.NS", "INFY.NS"], run_id="r2")
+    stored = _stored_prices()
+    kept = stored.loc[("TCS.NS", str(TODAY))]
+    assert (kept["close"], kept["adj_close"], kept["volume"], kept["_run_id"]) == (100.0, 100.0, 1000.0, "r1")
+    # Without a stored price the row is kept: Silver can take its close from the NSE file.
+    new = stored.loc[("INFY.NS", str(TODAY))]
+    assert pd.isna(new["close"]) and new["high"] == 99.0
+    assert store.load_state("prices").keys["TCS.NS"].last_date == TODAY
+
+
 def test_a_failed_upsert_changes_no_dates(cfg, yahoo, monkeypatch):
     store.save_state("prices", SourceState(source="prices", keys=dict(KNOWN_TCS)))
 
@@ -260,15 +290,17 @@ def test_the_pipeline_pages_list_what_run_pipeline_really_does(cfg, monkeypatch,
                  "run_silver_pipeline": "transform_silver",
                  "run_gold_pipeline": "transform_gold", "run_build_stock_scores": "build_stock_scores",
                  "run_score_predictions": "score_predictions",
-                 "train_and_predict_all": "train_models", "run_qa": "qa_checks"}
+                 "train_and_predict_with_report": "train_models", "run_qa": "qa_checks"}
+    trained = run_pipeline.TrainingReport(run_id="r", gold_usable=True, succeeded=["pooled-gb"])
     ran = []
     score_first_flags = []
     for name, job_id in functions.items():
-        if name == "train_and_predict_all":
+        if name == "train_and_predict_with_report":
             monkeypatch.setattr(
                 run_pipeline,
                 name,
-                lambda job_id=job_id, **kw: (ran.append(job_id), score_first_flags.append(kw.get("score_first"))),
+                lambda job_id=job_id, **kw: (ran.append(job_id), score_first_flags.append(kw.get("score_first")),
+                                             (pd.DataFrame(), trained))[2],
             )
         else:
             monkeypatch.setattr(run_pipeline, name, lambda job_id=job_id, **kw: ran.append(job_id))
@@ -353,6 +385,24 @@ def test_models_only_exits_nonzero_on_failed_model_or_missing_gold(cfg, monkeypa
         run_pipeline.main(["--models-only", "--tickers", "TCS.NS"])
 
 
+@pytest.mark.parametrize("report, said", [
+    (dict(gold_usable=True, skipped=["pooled-gb"]), "no model produced any guesses"),
+    (dict(gold_usable=True, succeeded=["pooled-gb"], failed=["stock-gb"]), "stock-gb"),
+    (dict(gold_usable=False), "gold_stock_features"),
+])
+def test_the_full_pipeline_fails_when_training_does(cfg, monkeypatch, caplog, report, said):
+    for name in [n for n in vars(run_pipeline) if n.startswith("run_") and n not in ("run_state", "run_full_pipeline")]:
+        monkeypatch.setattr(run_pipeline, name, lambda **kw: None)
+    checked = []
+    monkeypatch.setattr(run_pipeline, "run_qa", lambda **kw: checked.append("qa"))
+    monkeypatch.setattr(run_pipeline, "train_and_predict_with_report",
+                        lambda **kw: (pd.DataFrame(), run_pipeline.TrainingReport(run_id="r", **report)))
+    with caplog.at_level(logging.INFO, logger="FinAiMine-Data"), pytest.raises(RuntimeError, match=said):
+        run_pipeline.run_full_pipeline(tickers=["TCS.NS"], train=True)
+    assert checked == ["qa"] and "<<< JOB train_models failed" in caplog.text
+    assert "PIPELINE COMPLETE" not in caplog.text
+
+
 def test_score_predictions_failure_still_runs_train_and_qa_then_fails(cfg, monkeypatch):
     def fail_score(**kw):
         raise OSError("outcomes table write failed")
@@ -380,7 +430,6 @@ def test_score_predictions_failure_still_runs_train_and_qa_then_fails(cfg, monke
         "run_gold_pipeline", "run_build_stock_scores",
     ):
         monkeypatch.setattr(run_pipeline, name, lambda **kw: None)
-    monkeypatch.setattr(run_pipeline, "train_and_predict_all", lambda **kw: sequence.append("train"))
     with pytest.raises(RuntimeError, match="score_predictions"):
         run_pipeline.run_full_pipeline(tickers=["TCS.NS"], train=True)
     assert sequence == ["train", "qa"]

@@ -649,6 +649,8 @@ def test_model_with_zero_guesses_is_skipped_and_models_only_fails(warehouse, mon
     assert report.per_model["pooled-gb"]["status"] == "skipped"
     assert report.per_model["pooled-gb"]["reason"] == "insufficient_history"
     assert not report.ok
+    with pytest.raises(RuntimeError, match="no model produced any guesses"):
+        train.main()  # the Train models job
 
     monkeypatch.setattr(run_pipeline, "run_score_predictions", lambda **kw: None)
     monkeypatch.setattr(run_pipeline, "run_qa", lambda **kw: [])

@@ -316,7 +316,7 @@ US_FUNCTIONS = {
     "run_update_stock_list": "us_update_stock_list", "run_ingest_logos": "us_ingest_logos", "run_ingest_fx_rates": "us_ingest_fx_rates",
     "run_silver_pipeline": "us_transform_silver", "run_gold_pipeline": "us_transform_gold",
     "run_build_stock_scores": "us_build_stock_scores",
-    "run_score_predictions": "us_score_predictions", "train_and_predict_all": "us_train_models", "run_qa": "us_qa_checks",
+    "run_score_predictions": "us_score_predictions", "train_and_predict_with_report": "us_train_models", "run_qa": "us_qa_checks",
 }
 INDIA_ONLY = ("run_ingest_bhavcopy", "run_ingest_nse_filings", "run_ingest_mutual_funds")
 
@@ -328,6 +328,9 @@ def ran(monkeypatch, load_settings):
     calls = []
     for name, job_id in US_FUNCTIONS.items():
         monkeypatch.setattr(run_pipeline, name, lambda job_id=job_id, **kw: calls.append((job_id, kw)))
+    trained = run_pipeline.TrainingReport(run_id="r", gold_usable=True, succeeded=["pooled-gb"])
+    monkeypatch.setattr(run_pipeline, "train_and_predict_with_report",
+                        lambda **kw: (calls.append(("us_train_models", kw)), (pd.DataFrame(), trained))[1])
     for name in INDIA_ONLY:
         monkeypatch.setattr(run_pipeline, name, lambda **kw: pytest.fail("an Indian source in a US run"))
     return calls
