@@ -277,6 +277,28 @@ def _drop_unfinished_today(
     return df, dropped_tickers
 
 
+def _keep_stored_closes(df: pd.DataFrame, table_path: str) -> pd.DataFrame:
+    """``df`` without the rows that have no close where the table has one.
+
+    Yahoo can answer with a blank close for a day it gave before. A day without a stored close keeps its blank row:
+    Silver can take that close from the NSE file.
+    """
+    blank = df["close"].isna()
+    if not blank.any():
+        return df
+    stored = read_delta_table(table_path, columns=["ticker", "date", "source", "close"])
+    if stored.empty:
+        return df
+    stored = stored[stored["source"].eq("yfinance") & stored["close"].gt(0)]
+    have = pd.MultiIndex.from_arrays([stored["ticker"], stored["date"].astype(str).str.slice(0, 10)])
+    asked = pd.MultiIndex.from_arrays([df["ticker"], df["date"].astype(str).str.slice(0, 10)])
+    kept = blank & asked.isin(have)
+    if kept.any():
+        logger.warning("Yahoo gave no close for %d stored price(s), newest %s; the stored ones are kept.",
+                       kept.sum(), df.loc[kept, "date"].max())
+    return df[~kept].reset_index(drop=True)
+
+
 def _last_actions(df: pd.DataFrame) -> Dict[str, str]:
     """Ticker -> date of its last dividend, split or spin-off (Yahoo lists it as a split) in these rows."""
     if df.empty:
@@ -720,8 +742,9 @@ def run_ingest_prices(
             return df
 
         now_iso = now_utc.isoformat()
-        df = attach_meta(df, source="yfinance", run_id=rid, ingested_at=now_iso)
         table_path = TABLE_PATHS["bronze_prices"]
+        df = _keep_stored_closes(df, table_path)
+        df = attach_meta(df, source="yfinance", run_id=rid, ingested_at=now_iso)
         logger.info("Upserting %d price rows into %s", len(df), table_path)
         upsert_delta_table(df, table_path, key_cols=["ticker", "date", "source"], partition_by=["ticker"])
         rec.rows = len(df)
