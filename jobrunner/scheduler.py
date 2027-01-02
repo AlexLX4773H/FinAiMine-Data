@@ -6,23 +6,27 @@ APScheduler keeps nothing on disk, so what came due while the computer was off o
 schedule therefore stores when it was last handled (schedules.last_due_at), and a check shortly after the start and
 every few minutes queues what was missed: once per schedule, however many times it was missed.
 
+Nothing is queued while the internet or Spark is missing (readiness.py): the schedule isn't marked as handled, so the
+same check queues it later. The check also starts a scheduled run again that a restart cut off.
+
 Day-of-week must use names (mon..sun): APScheduler 3 numbers days from Monday=0, unlike crontab.
 """
 
+import asyncio
 import logging
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import List, Mapping, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from jobrunner import targets
+from jobrunner import jobs, readiness, targets
 from jobrunner.config import Settings
-from jobrunner.db import Db, ScheduleRow
+from jobrunner.db import INTERRUPTED, Db, RunRow, ScheduleRow
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +46,10 @@ US_SCHEDULES = (
 # After a reboot Docker starts every container at once: give the network and Spark a moment first.
 CATCH_UP_DELAY = timedelta(minutes=2)
 CATCH_UP_EVERY = timedelta(minutes=5)
+# No look at the schedules for this long means that the computer slept: it gets the same moment as after a reboot.
+SLEPT_AFTER = CATCH_UP_EVERY + timedelta(minutes=1)
+# A run cut off by this many restarts in a row isn't started again: it may be what takes the computer down.
+MAX_CUT_OFF = 3
 
 _DAY = r"(mon|tue|wed|thu|fri|sat|sun)"
 _DOW_RE = re.compile(rf"^(\*|{_DAY}(-{_DAY})?(,{_DAY}(-{_DAY})?)*)$")
@@ -95,6 +103,8 @@ class JobScheduler:
         self.queue = queue
         self.settings = settings
         self._scheduler: Optional[AsyncIOScheduler] = None
+        self._last_look = self._settled_at = datetime.now(timezone.utc)
+        self._given_up: Set[str] = set()  # run ids already reported
 
     def start(self) -> None:
         # India's defaults come back whenever none of the owner's schedules are left; ours for the US don't count.
@@ -102,6 +112,7 @@ class JobScheduler:
             for name, job_id, cron in DEFAULT_SCHEDULES:
                 self.db.insert_schedule(name, job_id, cron, {})
         self.db.add_schedules_once("us", US_SCHEDULES)
+        self._last_look = self._settled_at = datetime.now(timezone.utc)
         self._scheduler = AsyncIOScheduler(
             timezone=self.settings.tz,
             job_defaults={"coalesce": True, "misfire_grace_time": 3600, "max_instances": 1},
@@ -188,33 +199,100 @@ class JobScheduler:
     async def _fire(self, schedule_id: int) -> None:
         # A coroutine on purpose: AsyncIOScheduler runs plain functions in a worker thread, and
         # RunQueue.enqueue wakes the queue with an asyncio.Event, which is only safe on the loop.
-        schedule = self.db.get_schedule(schedule_id)
-        if schedule is None or not schedule.enabled:
-            return
-        now = datetime.now(timezone.utc)
-        last = _parse(schedule.last_due_at)
-        # The catch-up check may have queued this one already. A time in the future (the clock was wrong) proves nothing.
-        if last is not None and last <= now and _first_due(schedule.cron, last, self.settings.tz) > now:
-            return
-        self._enqueue(schedule, now)
+        self._look(datetime.now(timezone.utc))
+        if self._due(schedule_id) is None or not await self._ready():
+            return  # not ready: the catch-up check finds it
+        self._queue_missed()  # one that waited for the internet goes before one that is due just now
+        schedule = self._due(schedule_id)
+        if schedule is not None:
+            self._enqueue(schedule, datetime.now(timezone.utc))
 
     async def _catch_up(self) -> None:
-        """Queue every schedule that came due since it was last handled, oldest first and each only once."""
+        """Queue every schedule that came due since it was last handled, or whose run was cut off by a restart."""
         now = datetime.now(timezone.utc)
+        self._look(now)
+        for schedule in self.db.list_schedules():
+            last = _parse(schedule.last_due_at)
+            if schedule.enabled and (last is None or last > now):
+                self._mark_handled(schedule.id, now)
+        if self._missed(now) and await self._ready():
+            self._queue_missed()
+
+    def _look(self, now: datetime) -> None:
+        """Notice that the computer slept, and come back a moment later."""
+        slept = now - self._last_look > SLEPT_AFTER
+        self._last_look = now
+        if slept:
+            self._settled_at = now + CATCH_UP_DELAY
+            if self._scheduler is not None:
+                self._scheduler.modify_job("catch-up", next_run_time=self._settled_at)
+
+    async def _ready(self) -> bool:
+        if datetime.now(timezone.utc) < self._settled_at:
+            return False
+        reason = await asyncio.to_thread(readiness.not_ready_reason, self.settings)
+        if reason is not None:
+            logger.warning("Scheduled runs are waiting: %s. Looking again within %d minutes.", reason,
+                           CATCH_UP_EVERY.total_seconds() // 60)
+        return reason is None
+
+    def _due(self, schedule_id: int) -> Optional[ScheduleRow]:
+        """The schedule, unless it is off or was handled already (the catch-up check may have queued it)."""
+        schedule = self.db.get_schedule(schedule_id)
+        if schedule is None or not schedule.enabled:
+            return None
+        now, last = datetime.now(timezone.utc), _parse(schedule.last_due_at)
+        # A time in the future (the clock was wrong) proves nothing.
+        if last is not None and last <= now and _first_due(schedule.cron, last, self.settings.tz) > now:
+            return None
+        return schedule
+
+    def _missed(self, now: datetime) -> List[Tuple[datetime, int, str, ScheduleRow]]:
+        """(since when, id, what happened, schedule), oldest first and each schedule once."""
         missed = []
         for schedule in self.db.list_schedules():
-            if not schedule.enabled:
-                continue
             last = _parse(schedule.last_due_at)
-            if last is None or last > now:
-                self._mark_handled(schedule.id, now)
+            if not schedule.enabled or last is None or last > now:
                 continue
             due = _first_due(schedule.cron, last, self.settings.tz)
-            if due <= now:
-                missed.append((due, schedule.id, schedule))
-        for due, _, schedule in sorted(missed, key=lambda m: m[:2]):
-            logger.warning("Schedule %r was due %s and did not run; starting it now.", schedule.name, format_ist(due))
+            cut_off = self._cut_off(schedule, last)
+            if cut_off is not None:
+                missed.append((cut_off, schedule.id, "was cut off by a restart", schedule))
+            elif due <= now:
+                missed.append((due, schedule.id, f"was due {format_ist(due)} and did not run", schedule))
+        return sorted(missed, key=lambda m: m[:2])
+
+    def _queue_missed(self) -> None:
+        now = datetime.now(timezone.utc)
+        for _, _, what, schedule in self._missed(now):
+            logger.warning("Schedule %r %s; starting it now.", schedule.name, what)
             self._enqueue(schedule, now)
+
+    def _cut_off(self, schedule: ScheduleRow, last: datetime) -> Optional[datetime]:
+        """When the schedule's run that a restart cut off was queued, if that run should be started again."""
+        runs = self.db.list_runs(job_id=schedule.job_id, limit=MAX_CUT_OFF)
+        if not runs:
+            return None
+        run = runs[0]
+        queued = datetime.fromisoformat(run.queued_at)
+        if (run.trigger, run.status, run.message) != ("schedule", "FAILED", INTERRUPTED) or run.params != schedule.params:
+            return None
+        # Handled or changed since (a run's time has no fractions of a second), or not safe to do twice.
+        if queued < last.replace(microsecond=0) or self._recreates_tables(run):
+            return None
+        if len(runs) == MAX_CUT_OFF and all(r.message == INTERRUPTED and r.started_at for r in runs):
+            if run.id not in self._given_up:
+                self._given_up.add(run.id)
+                logger.warning("Schedule %r was cut off by a restart %d times in a row; waiting for its next time.",
+                               schedule.name, MAX_CUT_OFF)
+            return None
+        return queued
+
+    @staticmethod
+    def _recreates_tables(run: RunRow) -> bool:
+        """Such a job can back up the tables first: a second try would replace the good backup with emptied tables."""
+        targets_run = [step["target"] for step in run.spec["steps"]] if run.spec else [run.job_id]
+        return any(target in jobs.JOBS and jobs.JOBS[target].recreates_tables for target in targets_run)
 
     def _enqueue(self, schedule: ScheduleRow, now: datetime) -> None:
         self._mark_handled(schedule.id, now)

@@ -7,6 +7,7 @@ import pytest
 from jobrunner import jobs
 from jobrunner.db import RunRow
 from jobrunner.jobs import JobSpec
+from jobrunner.spark_status import ClusterStatus
 
 
 pytestmark = [
@@ -166,3 +167,51 @@ async def test_enqueue_records_who_started_it(queue, db):
     other = queue.enqueue("hello", {}, "manual")
     assert db.get_run(mine).started_by == "alice"
     assert db.get_run(other).started_by is None
+
+
+@pytest.fixture
+def cluster(monkeypatch):
+    """What the Spark master answers, one status per look (the last one repeats). Looks come every 0.1 s, 3 in a row count."""
+    from jobrunner import runner
+
+    answers = []
+    monkeypatch.setattr(runner, "fetch_cluster_status", lambda url: answers.pop(0) if len(answers) > 1 else answers[0])
+    monkeypatch.setattr(runner, "SPARK_LOOK_EVERY_S", 0.1)
+    monkeypatch.setattr(runner, "SPARK_LOOKS", 3)
+    return answers
+
+
+STARVED = ClusterStatus(online=True, alive_workers=0, cores_used=0, active_apps=1)
+WORKING = ClusterStatus(online=True, alive_workers=1, cores_used=12, active_apps=1)
+NO_SPARK_YET = ClusterStatus(online=True, alive_workers=0, cores_used=0, active_apps=0)  # downloading
+
+
+@pytest.mark.parametrize("status", [STARVED, ClusterStatus(online=False)])
+async def test_a_job_that_spark_gives_nothing_is_stopped(queue, db, cluster, status):
+    cluster.append(status)
+    r = queue.enqueue("sleepy", {}, "manual")
+    await wait_done(db, r, timeout=10)
+    run = db.get_run(r)
+    assert run.status == "FAILED" and run.message.startswith("Spark gave it no worker for")
+    assert "# finished status=FAILED" in Path(run.log_path).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("answers", [[WORKING], [NO_SPARK_YET], [STARVED, STARVED, WORKING, STARVED, STARVED, WORKING]])
+async def test_a_job_keeps_running_while_spark_works_or_recovers(queue, db, cluster, answers):
+    cluster.extend(answers)
+    r = queue.enqueue("hello", {}, "manual")  # takes a second: about ten looks
+    await wait_done(db, r)
+    assert db.get_run(r).status == "SUCCEEDED"
+    assert len(cluster) == 1  # it did look
+
+
+async def test_a_notebook_may_run_without_the_cluster(queue, db, cluster, settings, monkeypatch):
+    from jobrunner import targets
+
+    settings.notebooks_dir.mkdir()
+    (settings.notebooks_dir / "a.ipynb").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(targets, "child_argv", lambda *a: ["python", "-c", "import time; time.sleep(1)"])
+    cluster.append(ClusterStatus(online=False))
+    r = queue.enqueue("notebook:a.ipynb", {}, "manual")
+    await wait_done(db, r)
+    assert db.get_run(r).status == "SUCCEEDED"

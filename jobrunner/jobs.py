@@ -14,6 +14,7 @@ from config.markets import MARKETS, MarketId
 
 LOCK_BUSY_EXIT_CODE = 75  # flock --conflict-exit-code: another write job holds the lock
 PIPELINE_GROUP = "Pipelines"  # shown on the Pipelines tab, not the Jobs page
+SCHEMA_GROUP = "Schema"
 US_PREFIX = "us_"  # of a US job's id; its group is India's with "US " in front
 
 
@@ -32,6 +33,10 @@ class JobSpec:
     @property
     def is_pipeline(self) -> bool:
         return self.group.removeprefix("US ") == PIPELINE_GROUP
+
+    @property
+    def recreates_tables(self) -> bool:
+        return self.group.removeprefix("US ") == SCHEMA_GROUP
 
 
 _PIPELINE = ("python", "run_pipeline.py")

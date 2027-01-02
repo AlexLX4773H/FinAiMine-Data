@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from jobrunner.db import RunRow
+from jobrunner.db import INTERRUPTED, RunRow
 from jobrunner.scheduler import CATCH_UP_DELAY, JobScheduler, format_ist, housekeeping, next_fire_time, validate_cron
 
 
@@ -297,3 +297,132 @@ async def test_a_time_in_the_future_does_not_block_a_schedule(db, fake_queue, se
         assert datetime.fromisoformat(db.get_schedule(second.id).last_due_at) <= datetime.now(timezone.utc)
     finally:
         s.shutdown()
+
+
+@pytest.fixture
+async def scheduler(db, fake_queue, settings):
+    """A started scheduler; its first schedule is India's daily refresh, the second the weekly retrain."""
+    s = JobScheduler(db, fake_queue, settings)
+    s.start()
+    yield s
+    s.shutdown()
+
+
+@pytest.mark.anyio
+async def test_missed_schedules_wait_until_the_internet_and_spark_are_there(scheduler, db, fake_queue, not_ready, caplog):
+    first = db.list_schedules()[0]
+    last_handled(db, first.id, timedelta(days=8))
+    before = db.get_schedule(first.id).last_due_at
+    not_ready.append("no internet connection")
+    await scheduler._catch_up()
+    assert fake_queue.enqueued == [] and db.get_schedule(first.id).last_due_at == before
+    assert "no internet connection" in caplog.text
+    not_ready.clear()
+    await scheduler._catch_up()
+    assert fake_queue.enqueued == [("pipeline_daily", {}, "schedule")]
+
+
+@pytest.mark.anyio
+async def test_a_schedule_due_while_not_ready_is_left_for_the_catch_up(scheduler, db, fake_queue, not_ready):
+    first = db.list_schedules()[0]
+    last_handled(db, first.id, timedelta(days=8))
+    not_ready.append("Spark has no worker")
+    await scheduler._fire(first.id)
+    assert fake_queue.enqueued == []
+    not_ready.clear()
+    await scheduler._catch_up()
+    assert fake_queue.enqueued == [("pipeline_daily", {}, "schedule")]
+
+
+@pytest.mark.anyio
+async def test_a_firing_schedule_lets_the_ones_that_waited_go_first(scheduler, db, fake_queue):
+    """The refresh was due at 06:00 without internet, the retrain at 06:30 with it: still refresh, then retrain."""
+    now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    for x in db.list_schedules():
+        db.update_schedule(x.id, enabled=False)
+    refresh, retrain = now - timedelta(hours=2, minutes=30), now - timedelta(hours=2)
+    ids = [scheduler.upsert(None, job, job, f"{at.minute} {at.hour} * * *", {}, True)
+           for job, at in (("train_models", retrain), ("pipeline_daily", refresh))]
+    for sid in ids:
+        last_handled(db, sid, timedelta(hours=10))
+    await scheduler._fire(ids[0])
+    assert [job for job, *_ in fake_queue.enqueued] == ["pipeline_daily", "train_models"]
+
+
+@pytest.mark.anyio
+async def test_after_a_sleep_the_network_and_spark_get_a_moment(scheduler, db, fake_queue):
+    """On waking, the worker may still be listed though it is about to be dropped."""
+    first = db.list_schedules()[0]
+    last_handled(db, first.id, timedelta(days=8))
+    scheduler._last_look = datetime.now(timezone.utc) - timedelta(hours=8)
+    await scheduler._catch_up()
+    await scheduler._fire(first.id)
+    assert fake_queue.enqueued == []
+    wait = scheduler._scheduler.get_job("catch-up").next_run_time - datetime.now(timezone.utc)
+    assert timedelta(0) < wait <= CATCH_UP_DELAY
+    scheduler._settled_at = datetime.now(timezone.utc)
+    await scheduler._catch_up()
+    assert fake_queue.enqueued == [("pipeline_daily", {}, "schedule")]
+
+
+def add_run(db, job_id, ago, status="FAILED", message=INTERRUPTED, trigger="schedule", started=True, params=None, spec=None):
+    at = (datetime.now(timezone.utc) - ago).isoformat(timespec="seconds")
+    db.insert_run(RunRow(id=f"{job_id}-{ago.total_seconds():g}"[:40], job_id=job_id, params=params or {}, status=status,
+                         trigger=trigger, queued_at=at, started_at=at if started else None, message=message, log_path="x",
+                         spec=spec))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("started", [True, False])
+async def test_a_scheduled_run_cut_off_by_a_restart_runs_again_once(scheduler, db, fake_queue, started):
+    first = db.list_schedules()[0]
+    last_handled(db, first.id, timedelta(minutes=10))
+    add_run(db, "pipeline_daily", timedelta(minutes=10), started=started)
+    await scheduler._catch_up()
+    await scheduler._catch_up()
+    assert fake_queue.enqueued == [("pipeline_daily", {}, "schedule")]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change", ["manual", "failed by itself", "other params", "ran since", "edited since", "off"])
+async def test_runs_that_a_restart_does_not_bring_back(scheduler, db, fake_queue, change):
+    first = db.list_schedules()[0]
+    last_handled(db, first.id, timedelta(minutes=10) if change != "edited since" else timedelta(minutes=2))
+    add_run(db, "pipeline_daily", timedelta(minutes=10),
+            trigger="manual" if change == "manual" else "schedule",
+            message="exit code 1" if change == "failed by itself" else INTERRUPTED,
+            params={"skip_news": "true"} if change == "other params" else {})
+    if change == "ran since":
+        add_run(db, "pipeline_daily", timedelta(minutes=5), status="SUCCEEDED", message=None, trigger="manual")
+    if change == "off":
+        db.update_schedule(first.id, enabled=False)
+    await scheduler._catch_up()
+    assert fake_queue.enqueued == []
+
+
+@pytest.mark.anyio
+async def test_a_run_that_restarts_keep_cutting_off_is_given_up(scheduler, db, fake_queue, caplog):
+    """A job that takes the computer down with it must not do so after every start."""
+    first = db.list_schedules()[0]
+    last_handled(db, first.id, timedelta(minutes=10))
+    for minutes in (30, 20, 10):
+        add_run(db, "pipeline_daily", timedelta(minutes=minutes))
+    await scheduler._catch_up()
+    assert fake_queue.enqueued == [] and "3 times in a row" in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("target", ["create_gold_tables", "us_create_gold_tables", "pipeline"])
+async def test_recreating_tables_is_not_repeated(scheduler, db, fake_queue, target):
+    """It backs up first: a second try would put the emptied tables over the good backup."""
+    from jobrunner.db import StepRow
+
+    spec = None
+    if target == "pipeline":
+        target = f"pipeline:{db.save_pipeline(None, 'Reset', '', [StepRow('job', 'create_gold_tables', {}, 15.0)])}"
+        spec = {"name": "Reset", "steps": [{"kind": "job", "target": "create_gold_tables", "params": {}}]}
+    sid = scheduler.upsert(None, "Reset", target, "0 22 1 1 *", {}, True)
+    last_handled(db, sid, timedelta(minutes=10))
+    add_run(db, target, timedelta(minutes=10), spec=spec)
+    await scheduler._catch_up()
+    assert fake_queue.enqueued == []

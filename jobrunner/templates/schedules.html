@@ -27,7 +27,7 @@
 <div class="page-head">
   <div class="page-head-main">
     <h1>Schedules</h1>
-    <p class="muted">Times are India time (IST). Day-of-week uses names: <span class="mono">mon-fri</span>, <span class="mono">sat</span>, <span class="mono">sun</span>. Tickers, period and skip news are for jobs that take them; leave them empty for pipelines and notebooks. If the computer was off or asleep when a run was due, it starts a few minutes after the computer is back, once per schedule.</p>
+    <p class="muted">Times are India time (IST). Day-of-week uses names: <span class="mono">mon-fri</span>, <span class="mono">sat</span>, <span class="mono">sun</span>. Tickers, period and skip news are for jobs that take them; leave them empty for pipelines and notebooks. If the computer was off or asleep when a run was due, it starts a few minutes after the computer is back, once per schedule. A scheduled run that a restart cut off starts again too. Runs wait until the internet and Spark are available.</p>
   </div>
   {{ search_field("schedules", "Search schedules", "Name, job or cron", "schedules", "schedule") }}
 </div>

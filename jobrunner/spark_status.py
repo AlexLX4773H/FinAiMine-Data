@@ -15,6 +15,11 @@ class ClusterStatus:
     memory_mb: int = 0
     active_apps: int = 0
 
+    @property
+    def starving(self) -> bool:
+        """A job is waiting for an executor and has none (or nobody can tell: the master doesn't answer)."""
+        return not self.online or (self.active_apps > 0 and self.cores_used == 0)
+
 
 def fetch_cluster_status(master_ui_url: str, client: Optional[httpx.Client] = None,
                          timeout_s: float = 2.0) -> ClusterStatus:
