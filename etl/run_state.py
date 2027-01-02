@@ -24,6 +24,7 @@ from config.store import Attempt, ConfigError, KeyRange, RunMark, SourceState
 logger = logging.getLogger(__name__)
 
 BHAVCOPY_KEY = "NSE"
+MANY = 10  # one stock may have no data; this many without any between them means that the source didn't answer
 # source -> (TABLE_PATHS key, key column or None for the one market key, date column)
 _BOOTSTRAP_TABLES = {
     "prices": ("bronze_prices", "ticker", "date"),
@@ -205,6 +206,16 @@ def load_or_bootstrap(source: str) -> SourceState:
         store.save_state(source, state)
         logger.info("Bootstrapped %s run state from %s (%d keys).", source, bootstrap_tables()[source][0], len(state.keys))
     return state
+
+
+class NothingLoaded(RuntimeError):
+    """A source answered for none of the many stocks asked for."""
+
+
+def refuse_nothing(what: str, asked: int) -> None:
+    """For a step that got no rows at all: an error when it asked for many stocks, so the run doesn't pass as good."""
+    if asked >= MANY:
+        raise NothingLoaded(f"no {what} came back for any of {asked} stocks: no internet, or the source is refusing")
 
 
 @dataclass

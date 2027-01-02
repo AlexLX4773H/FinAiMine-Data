@@ -34,6 +34,7 @@ from etl.ingest_nse_filings import run_ingest_nse_filings
 from etl.ingest_prices import run_ingest_prices
 from etl.ingest_sec_filings import run_ingest_sec_filings
 from etl.qa import run_qa
+from etl.run_state import NothingLoaded
 from etl.score_predictions import run_score_predictions
 from etl.transform_gold import run_gold_pipeline
 from etl.transform_silver import run_silver_pipeline
@@ -83,21 +84,35 @@ def _optional(job_id: str, what: str, step: Callable[..., object], **kwargs) -> 
             logger.warning("%s failed; continuing pipeline.", what, exc_info=True)
 
 
+def _go_on_without(job_id: str, failures: List[str], step: Callable[..., object], **kwargs) -> None:
+    """Run a step; when its source answers nothing the later steps still run, and the pipeline fails at its end."""
+    with _job_marker(job_id) as job:
+        try:
+            step(**kwargs)
+        except NothingLoaded as exc:
+            job.fail()
+            failures.append(f"{job_id} ({exc})")
+            logger.warning("%s: %s; continuing pipeline.", job_id, exc)
+
+
 def _us_bronze(names: List[str], tickers: Optional[List[str]], rid: str, skip_news: bool, period: Optional[str],
-               backfill: bool) -> None:
+               backfill: bool, failures: List[str]) -> None:
     """The US downloads. As in India, the run stops when prices, news or fundamentals can't be stored."""
     with _job_marker("us_ingest_prices"):
         run_ingest_prices(tickers=names, period=period, run_id=rid, backfill=backfill)
     _optional("us_ingest_intraday", "Intraday ingest", run_ingest_intraday, tickers=names, run_id=rid)
     if not skip_news:
-        with _job_marker("us_ingest_news"):
-            run_ingest_news(tickers=names, run_id=rid)
+        _go_on_without("us_ingest_news", failures, run_ingest_news, tickers=names, run_id=rid)
     with _job_marker("us_ingest_fundamentals") as job:
         try:  # also stores the company profiles and ownership, from the same Yahoo answers
             run_ingest_fundamentals(tickers=names, run_id=rid)
         except ProfileError:
             job.fail()
             logger.warning("Company profiles failed; continuing pipeline.", exc_info=True)
+        except NothingLoaded as exc:
+            job.fail()
+            failures.append(f"us_ingest_fundamentals ({exc})")
+            logger.warning("us_ingest_fundamentals: %s; continuing pipeline.", exc)
     _optional("us_ingest_annual_statements", "Annual statements ingest", run_ingest_annual_statements, tickers=names, run_id=rid)
     _optional("us_ingest_sec_filings", "SEC filings ingest", run_ingest_sec_filings, tickers=tickers, run_id=rid)
     _optional("us_ingest_instruments", "Instrument lists", run_ingest_instruments, run_id=rid)
@@ -106,17 +121,16 @@ def _us_bronze(names: List[str], tickers: Optional[List[str]], rid: str, skip_ne
     _optional("us_ingest_fx_rates", "Exchange rates", run_ingest_fx_rates, run_id=rid, backfill=backfill)
 
 
-def _india_bronze(names: List[str], rid: str, skip_news: bool, period: Optional[str], backfill: bool) -> None:
+def _india_bronze(names: List[str], rid: str, skip_news: bool, period: Optional[str], backfill: bool,
+                  failures: List[str]) -> None:
     with _job_marker("ingest_prices"):
         run_ingest_prices(tickers=names, period=period, run_id=rid, backfill=backfill)
     _optional("ingest_intraday", "Intraday ingest", run_ingest_intraday, tickers=names, run_id=rid)
     with _job_marker("ingest_bhavcopy"):
         run_ingest_bhavcopy(run_id=rid)
     if not skip_news:
-        with _job_marker("ingest_news"):
-            run_ingest_news(tickers=names, run_id=rid)
-    with _job_marker("ingest_fundamentals"):
-        run_ingest_fundamentals(tickers=names, run_id=rid)
+        _go_on_without("ingest_news", failures, run_ingest_news, tickers=names, run_id=rid)
+    _go_on_without("ingest_fundamentals", failures, run_ingest_fundamentals, tickers=names, run_id=rid)
     _optional("ingest_annual_statements", "Annual statements ingest", run_ingest_annual_statements, tickers=names, run_id=rid)
     _optional("ingest_nse_filings", "NSE filings ingest", run_ingest_nse_filings, tickers=names, run_id=rid)
     with _job_marker("ingest_mutual_funds"):
@@ -144,11 +158,12 @@ def run_full_pipeline(
     logger.info("   tickers=%d  train=%s  skip_news=%s  backfill=%s", len(names), train, skip_news, backfill)
     logger.info("==========================================")
 
+    failures: List[str] = []
     logger.info(">>> STEP 1: BRONZE")
     if settings.MARKET == "US":
-        _us_bronze(names, tickers, rid, skip_news, period, backfill)
+        _us_bronze(names, tickers, rid, skip_news, period, backfill, failures)
     else:
-        _india_bronze(names, rid, skip_news, period, backfill)
+        _india_bronze(names, rid, skip_news, period, backfill, failures)
 
     logger.info(">>> STEP 2: SILVER")
     with _job_marker(f"{prefix}transform_silver"):
@@ -160,7 +175,6 @@ def run_full_pipeline(
     _optional(f"{prefix}build_stock_scores", "Stock scores", run_build_stock_scores, run_id=rid)
 
     scoring_error: Optional[Exception] = None
-    failures: List[str] = []
     logger.info(">>> STEP 3.5: SCORE PREDICTIONS")
     with _job_marker(f"{prefix}score_predictions") as job:
         try:

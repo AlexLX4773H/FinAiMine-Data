@@ -25,11 +25,17 @@ from typing import Any, AsyncIterator, Callable, Deque, Dict, List, Mapping, Opt
 from jobrunner import jobs as jobs_module
 from jobrunner import targets
 from jobrunner.config import Settings
-from jobrunner.db import ACTIVE_STATUSES, Db, RunRow, StepRow, utc_now_iso
+from jobrunner.db import ACTIVE_STATUSES, INTERRUPTED, Db, RunRow, StepRow, utc_now_iso
 from jobrunner.hardening import child_env
 from jobrunner.run_steps import parse_end_marker, parse_start_marker
+from jobrunner.spark_status import fetch_cluster_status
 
 logger = logging.getLogger(__name__)
+
+# Spark waits for a worker for ever. A job that has none this many looks in a row is stopped. Looks are counted, not
+# minutes: the time a sleeping computer loses must not count.
+SPARK_LOOK_EVERY_S = 30.0
+SPARK_LOOKS = 10
 
 
 def child_environment(target: str, run_id: str, extra: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
@@ -275,7 +281,7 @@ class RunQueue:
                     if status is None and parent.id in self._cancel_requested:
                         status, message = "CANCELLED", "cancelled by user"
                     elif status is None and self._stopping:
-                        status, message = "FAILED", "interrupted by restart"
+                        status, message = "FAILED", INTERRUPTED
                     if status is not None:
                         self._insert_step(parent, index, step, "SKIPPED", finished=True,
                                           message="skipped: an earlier step didn't succeed")
@@ -301,7 +307,7 @@ class RunQueue:
                     if child_status == "CANCELLED" or parent.id in self._cancel_requested:
                         status, message = "CANCELLED", "cancelled by user"
                     elif self._stopping:
-                        status, message = "FAILED", "interrupted by restart"
+                        status, message = "FAILED", INTERRUPTED
                     else:
                         word = "timed out" if child_status == "TIMED_OUT" else "failed"
                         status, message = "FAILED", f"step {index + 1} ({step['title']}) {word}"
@@ -310,7 +316,7 @@ class RunQueue:
                 log.write(f"# finished status={status} duration={round(time.monotonic() - started)}s\n")
         finally:
             if status is None:
-                status, message = "FAILED", "interrupted by restart" if self._stopping else message
+                status, message = "FAILED", INTERRUPTED if self._stopping else message
             self.db.update_run(parent.id, status=status, finished_at=utc_now_iso(), message=message)
             self._cancel_requested.discard(parent.id)
             self._current = self._current_child = self._step = None
@@ -357,16 +363,13 @@ class RunQueue:
                     if run.id in self._cancel_requested:  # cancelled while it was starting
                         asyncio.create_task(self._terminate(proc))
                     try:
-                        await asyncio.wait_for(proc.wait(), timeout=timeout_min * 60)
-                    except asyncio.TimeoutError:
-                        await self._terminate(proc)
-                        status, message = "TIMED_OUT", f"timed out after {timeout_min:g} min"
+                        status, message = await self._watch(run, proc, timeout_min)
                     finally:
                         self._proc = None
                     exit_code = proc.returncode
                     if status is None:
                         if self._stopping:
-                            status, message = "FAILED", "interrupted by restart"
+                            status, message = "FAILED", INTERRUPTED
                         elif run.id in self._cancel_requested:
                             status, message = "CANCELLED", "cancelled by user"
                         elif exit_code == 0:
@@ -380,11 +383,33 @@ class RunQueue:
                 log.write(f"# finished status={status} exit={shown_exit} duration={duration}s\n")
         finally:
             if status is None and self._stopping:
-                status, message = "FAILED", "interrupted by restart"
+                status, message = "FAILED", INTERRUPTED
             self.db.update_run(run.id, status=status or "FAILED", finished_at=utc_now_iso(),
                                exit_code=exit_code, message=message)
             self._cancel_requested.discard(run.id)
         return status or "FAILED"
+
+    async def _watch(self, run: RunRow, proc: asyncio.subprocess.Process,
+                     timeout_min: float) -> Tuple[Optional[str], Optional[str]]:
+        """Wait until the child ends. The status and message if it had to be stopped, else (None, None)."""
+        uses_cluster = targets.parse(run.job_id)[0] == "job"  # a notebook may do without Spark, or run its own
+        deadline = time.monotonic() + timeout_min * 60
+        starving = 0
+        while True:
+            left = max(0.0, deadline - time.monotonic())
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=min(left, SPARK_LOOK_EVERY_S) if uses_cluster else left)
+                return None, None
+            except asyncio.TimeoutError:
+                pass
+            if time.monotonic() >= deadline:
+                await self._terminate(proc)
+                return "TIMED_OUT", f"timed out after {timeout_min:g} min"
+            cluster = await asyncio.to_thread(fetch_cluster_status, self.settings.spark_master_ui_url)
+            starving = starving + 1 if cluster.starving else 0
+            if starving >= SPARK_LOOKS:
+                await self._terminate(proc)
+                return "FAILED", f"Spark gave it no worker for {SPARK_LOOKS * SPARK_LOOK_EVERY_S / 60:g} min"
 
     async def _terminate(self, proc: asyncio.subprocess.Process) -> None:
         """SIGTERM the whole process group (flock, python, the Spark JVM), then SIGKILL after the grace."""

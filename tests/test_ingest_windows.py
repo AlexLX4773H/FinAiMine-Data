@@ -11,7 +11,7 @@ import run_pipeline
 from config import spark_config, store
 from config.markets import IN
 from config.store import KeyRange, SourceState
-from etl import ingest_bhavcopy, ingest_mutual_funds, ingest_news, ingest_prices, run_state
+from etl import ingest_bhavcopy, ingest_fundamentals, ingest_mutual_funds, ingest_news, ingest_prices, run_state
 from jobrunner.jobs import JOBS, pipeline_steps
 from scripts import check_sources
 
@@ -504,3 +504,75 @@ def test_unfinished_today_rows_are_dropped_before_state_and_upsert(cfg, upserts,
     assert set(df_final["date"]) == {TODAY.isoformat()}
     assert set(upserts[0]["date"]) == {TODAY.isoformat()}
     assert store.load_state("prices").keys["TCS.NS"].last_date == TODAY
+
+
+# ------------------------------------------------------------------ nothing came back at all
+MANY = [f"S{i}.NS" for i in range(run_state.MANY)]
+
+
+def test_no_prices_for_many_stocks_is_a_failure(cfg, upserts, monkeypatch):
+    monkeypatch.setattr(ingest_prices.yf, "download", lambda *a, **kw: pd.DataFrame())
+    with pytest.raises(run_state.NothingLoaded, match="prices"):
+        ingest_prices.run_ingest_prices(tickers=MANY, run_id="r")
+    attempt = store.load_state("prices").last_attempt
+    assert attempt.status == "failed" and "NothingLoaded" in attempt.error
+    assert ingest_prices.run_ingest_prices(tickers=MANY[1:], run_id="r").empty  # a few stocks may have nothing
+
+
+def test_only_unfinished_prices_are_no_failure(cfg, yahoo, upserts, monkeypatch):
+    store.save_state("prices", SourceState(source="prices", keys={
+        t: KeyRange(covered_from=date(2016, 12, 9), last_date=TODAY) for t in MANY}))
+    _set("ingestion", '"overlap_days": 5', '"overlap_days": 0')
+    morning = datetime.combine(TODAY, time(11, 0), tzinfo=IN.tz).astimezone(timezone.utc)
+    assert ingest_prices.run_ingest_prices(tickers=MANY, run_id="r", now_fn=lambda: morning).empty
+    assert store.load_state("prices").last_attempt.status == "succeeded"
+
+
+@pytest.mark.parametrize("market", ["IN", "US"])
+def test_no_news_for_many_companies_is_a_failure(cfg, monkeypatch, market):
+    monkeypatch.setattr(ingest_news.settings, "MARKET", market)
+    monkeypatch.setattr(ingest_news, "fetch_rss_news", lambda *a, **kw: [])
+    monkeypatch.setattr(ingest_news, "fetch_google_news", lambda *a, **kw: [])
+    monkeypatch.setattr(ingest_news, "fetch_yfinance_news", lambda ticker: [])
+    monkeypatch.setattr(ingest_news.us_profile, "run_yf_batch", lambda names, *a, **kw: ({}, list(names)))
+    monkeypatch.setattr(ingest_news, "NEWSAPI_KEY", "")
+    with pytest.raises(run_state.NothingLoaded, match="news"):
+        ingest_news.run_ingest_news(tickers=MANY, run_id="r")
+    assert ingest_news.run_ingest_news(tickers=MANY[1:], run_id="r").empty
+
+
+@pytest.mark.parametrize("market", ["IN", "US"])
+def test_no_fundamentals_for_many_companies_is_a_failure(cfg, monkeypatch, market):
+    monkeypatch.setattr(ingest_fundamentals.settings, "MARKET", market)
+    monkeypatch.setattr(ingest_fundamentals, "FMP_KEY", "")
+    monkeypatch.setattr(ingest_fundamentals, "fetch_yfinance_fundamentals", lambda *a, **kw: [])
+    monkeypatch.setattr(ingest_fundamentals.us_profile, "fetch_infos", lambda names: ({}, list(names)))
+    monkeypatch.setattr(ingest_fundamentals.us_profile, "store_profiles", lambda *a, **kw: None)
+    with pytest.raises(run_state.NothingLoaded, match="fundamentals"):
+        ingest_fundamentals.run_ingest_fundamentals(tickers=MANY, run_id="r")
+    assert ingest_fundamentals.run_ingest_fundamentals(tickers=MANY[1:], run_id="r").empty
+
+
+@pytest.mark.parametrize("market, prefix", [("IN", ""), ("US", "us_")])
+def test_the_pipeline_stops_without_prices_and_fails_at_the_end_without_news(cfg, monkeypatch, caplog, market, prefix):
+    done = []
+    for name in [n for n in vars(run_pipeline) if n.startswith("run_") and n not in ("run_state", "run_full_pipeline")]:
+        monkeypatch.setattr(run_pipeline, name, lambda name=name, **kw: done.append(name))
+    monkeypatch.setattr(run_pipeline.settings, "MARKET", market)
+
+    def nothing(**kw):
+        raise run_state.NothingLoaded("nothing came back")
+
+    monkeypatch.setattr(run_pipeline, "run_ingest_news", nothing)
+    monkeypatch.setattr(run_pipeline, "run_ingest_fundamentals", nothing)
+    with caplog.at_level(logging.INFO, logger="FinAiMine-Data"), pytest.raises(RuntimeError) as failed:
+        run_pipeline.run_full_pipeline(tickers=["TCS.NS"])
+    assert f"{prefix}ingest_news" in str(failed.value) and f"{prefix}ingest_fundamentals" in str(failed.value)
+    assert {"run_silver_pipeline", "run_gold_pipeline", "run_qa"} <= set(done)
+    assert f"<<< JOB {prefix}ingest_news failed" in caplog.text and "PIPELINE COMPLETE" not in caplog.text
+
+    done.clear()
+    monkeypatch.setattr(run_pipeline, "run_ingest_prices", nothing)
+    with pytest.raises(run_state.NothingLoaded):
+        run_pipeline.run_full_pipeline(tickers=["TCS.NS"])
+    assert done == []

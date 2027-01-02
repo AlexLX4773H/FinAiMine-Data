@@ -387,6 +387,8 @@ QUERY_HISTORY_KEEP = 500
 _RUN_FIELDS = ("job_id", "params", "status", "trigger", "queued_at", "started_at",
                "finished_at", "exit_code", "message", "log_path", "parent_run_id", "step_index",
                "output_path", "spec", "started_by")
+INTERRUPTED = "interrupted by restart"  # the message of a run that a restart of the app or the computer cut off
+
 _SCHEDULE_FIELDS = ("name", "job_id", "cron", "params", "enabled", "last_due_at")
 _USER_FIELDS = ("role", "password_hash", "disabled", "session_epoch", "updated_at", "last_login_at", "email")
 _COLUMNS = {"params": "params_json", "trigger": '"trigger"', "spec": "spec_json"}
@@ -972,9 +974,9 @@ class Db(TrackingStore):
     def mark_interrupted(self) -> int:
         with self._conn() as conn:
             cur = conn.execute(
-                "UPDATE runs SET status = 'FAILED', message = 'interrupted by restart', finished_at = ? "
+                "UPDATE runs SET status = 'FAILED', message = ?, finished_at = ? "
                 "WHERE status IN ('QUEUED', 'RUNNING')",
-                (utc_now_iso(),),
+                (INTERRUPTED, utc_now_iso()),
             )
             return cur.rowcount
 

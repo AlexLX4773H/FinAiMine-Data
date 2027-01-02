@@ -748,6 +748,16 @@ def test_us_nothing_loaded_behaves_like_india(us_env, monkeypatch, upserts, capl
     assert st.keys == {} and st.last_success.rows == 0
 
 
+def test_us_no_prices_for_many_stocks_is_a_failure(us_env, monkeypatch, upserts):
+    monkeypatch.setattr(ingest_prices.yf, "download", lambda *a, **kw: pd.DataFrame())
+    old = KeyRange(covered_from=date(2022, 1, 3), last_date=date(2025, 1, 3))
+    store.save_state("prices", SourceState(source="prices", keys={"S0": old}))
+    with pytest.raises(run_state.NothingLoaded, match="prices"):
+        ingest_prices.run_ingest_prices(tickers=[f"S{i}" for i in range(run_state.MANY)], run_id="r", sleep_fn=lambda _: None)
+    st = store.load_state("prices")
+    assert st.last_attempt.status == "failed" and st.keys == {"S0": old} and upserts == []
+
+
 # ------------------------------------------------------------------ parser equivalence (column-wise vs iterrows)
 def _reference_iterrows_parse(raw: pd.DataFrame, tickers: list[str]) -> pd.DataFrame:
     if raw is None or raw.empty:

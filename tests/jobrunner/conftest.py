@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from config import settings as cfg
+from jobrunner import readiness
 from jobrunner.config import Settings
 from jobrunner.db import Db
 from jobrunner.main import create_app
@@ -14,6 +15,22 @@ from jobrunner.sql_engine import EngineBusy, QueryResult, check_query
 from tests.jobrunner.web_helpers import CSRF_RE, TEST_PASSWORD
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+_not_ready_reason = readiness.not_ready_reason
+
+
+@pytest.fixture(autouse=True)
+def not_ready(monkeypatch):
+    """Scheduled runs find the internet and Spark ready, without looking. Put a reason in the list to change that."""
+    reasons = []
+    monkeypatch.setattr(readiness, "not_ready_reason", lambda settings: reasons[0] if reasons else None)
+    return reasons
+
+
+@pytest.fixture
+def real_readiness(monkeypatch, not_ready):
+    monkeypatch.setattr(readiness, "not_ready_reason", _not_ready_reason)
 
 
 @pytest.fixture
