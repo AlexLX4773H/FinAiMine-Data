@@ -361,6 +361,8 @@ def run_ingest_fundamentals(
         else:
             df = _ingest_fundamentals(names, rid)
             rec.rows = len(df)
+        if df.empty:
+            run_state.refuse_nothing("fundamentals", len(names))
     return df
 
 

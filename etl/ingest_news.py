@@ -708,6 +708,8 @@ def run_ingest_news(tickers: Optional[List[str]] = None, run_id: Optional[str] =
     logger.info("Starting bronze news ingest for %d equity tickers.", len(names))
     with run_state.recording("news", rid) as rec:
         df = _ingest_news(names, rid, src.google_news_rss, src.lookback_days)
+        if df.empty:
+            run_state.refuse_nothing("news", len(names))
         rec.rows = len(df)
     return df
 

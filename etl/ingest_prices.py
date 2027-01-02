@@ -652,6 +652,8 @@ def _run_us_ingest_prices(
             logger.info("Only unfinished rows for %s were returned; nothing written.", today_str)
         else:
             logger.warning("No price data ingested.")
+            if not held_back:
+                run_state.refuse_nothing("prices", len(all_targets))
         return pd.DataFrame()
     return pd.concat(frames, ignore_index=True)
 
@@ -738,6 +740,7 @@ def run_ingest_prices(
                 logger.info("Only unfinished rows for %s were returned; nothing written.", today_str)
             else:
                 logger.warning("No price data ingested.")
+                run_state.refuse_nothing("prices", len(target_tickers))
             rec.rows = 0
             return df
 
